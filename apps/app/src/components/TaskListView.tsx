@@ -14,8 +14,9 @@ import {
 import type { Priority, Task } from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
-import { AnimatedCheckbox, SPRING_SNAPPY } from "./MotionPrimitives";
+import { AnimatedCheckbox, SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
+import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
 
 interface TaskTreeNode {
   task: Task;
@@ -118,6 +119,9 @@ export function TaskListView() {
   const [quickTitle, setQuickTitle] = useState("");
   const [quickPriority, setQuickPriority] = useState<Priority>("none");
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [activeSubtaskParentId, setActiveSubtaskParentId] = useState<string | null>(null);
+  const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState("");
+  const [inlineSubtaskError, setInlineSubtaskError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const isTrash = activeView.key === "trash";
@@ -193,11 +197,38 @@ export function TaskListView() {
     }
   }
 
+  function closeInlineSubtaskComposer() {
+    setActiveSubtaskParentId(null);
+    setInlineSubtaskTitle("");
+    setInlineSubtaskError(null);
+  }
+
+  async function handleInlineSubtaskSubmit(e: FormEvent, parentTask: Task) {
+    e.preventDefault();
+    const trimmed = inlineSubtaskTitle.trim();
+    if (!trimmed) return;
+    setInlineSubtaskError(null);
+    try {
+      await createTask({
+        title: trimmed,
+        parent_task_id: parentTask.id,
+        list_id: parentTask.list_id,
+        is_all_day: true,
+      });
+      setCollapsedIds((prev) => ({ ...prev, [parentTask.id]: false }));
+      setInlineSubtaskTitle("");
+      setActiveSubtaskParentId(null);
+    } catch (err) {
+      setInlineSubtaskError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function renderNode(node: TaskTreeNode, depth: number) {
     const { task, children } = node;
     const hasChildren = children.length > 0;
     const isCollapsed = Boolean(collapsedIds[task.id]);
     const isSelected = selectedTaskId === task.id;
+    const isComposerOpen = !isTrash && activeSubtaskParentId === task.id;
     const dueBadge = formatDueBadge(task);
     const dueAnchor = task.end_date ?? task.start_date;
     const isOverdue =
@@ -205,6 +236,14 @@ export function TaskListView() {
       dueAnchor !== null &&
       dueAnchor < todayDate;
     const subtaskStats = hasChildren ? countSubtasks(node) : null;
+    const parsedRecurrence = task.recurrence_rule_json
+      ? parseRecurrenceRule(task.recurrence_rule_json)
+      : null;
+    const recurrenceSummary = task.recurrence_rule_json
+      ? parsedRecurrence
+        ? formatRecurrenceSummary(parsedRecurrence)
+        : "重复"
+      : null;
 
     return (
       <motion.div
@@ -304,13 +343,13 @@ export function TaskListView() {
                     {dueBadge}
                   </span>
                 )}
-                {task.recurrence_rule_json && (
+                {recurrenceSummary && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5"
                     style={{ backgroundColor: "var(--bg-hover)" }}
                   >
                     <Repeat size={11} />
-                    重复
+                    {recurrenceSummary}
                   </span>
                 )}
                 {task.reminders.length > 0 && (
@@ -351,8 +390,35 @@ export function TaskListView() {
             )}
           </div>
 
-          {/* Row actions: inline priority switcher + delete/restore */}
+          {/* Row actions: inline subtask + priority switcher + delete/restore */}
           <div className="flex shrink-0 items-center gap-1">
+            {!isTrash && (
+              <button
+                type="button"
+                aria-label={`添加子任务 ${task.title}`}
+                title="添加子任务"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setInlineSubtaskError(null);
+                  setInlineSubtaskTitle("");
+                  setActiveSubtaskParentId((prev) =>
+                    prev === task.id ? null : task.id,
+                  );
+                }}
+                className={`dida-transition inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-[0.6875rem] hover:bg-black/5 dark:hover:bg-white/10 ${
+                  isComposerOpen
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                }`}
+                style={{
+                  color: isComposerOpen ? "var(--accent)" : "var(--text-tertiary)",
+                  backgroundColor: isComposerOpen ? "var(--accent-soft)" : undefined,
+                }}
+              >
+                <Plus size={12} />
+                <span>子任务</span>
+              </button>
+            )}
             <PriorityPicker
               compact
               disabled={isTrash}
@@ -391,6 +457,63 @@ export function TaskListView() {
             )}
           </div>
         </div>
+
+        <SmoothCollapse open={isComposerOpen}>
+          <form
+            onSubmit={(e) => void handleInlineSubtaskSubmit(e, task)}
+            className="mt-1 flex flex-col gap-1"
+            style={{ marginLeft: `${Math.min(depth + 1, 6) * 24}px` }}
+          >
+            <div
+              className="flex items-center gap-2 px-3 py-1.5"
+              style={{
+                borderRadius: "var(--radius-card)",
+                backgroundColor: "var(--bg-glass)",
+                border: "1px solid var(--accent)",
+              }}
+            >
+              <Plus size={13} style={{ color: "var(--accent)" }} />
+              <input
+                type="text"
+                autoFocus
+                value={inlineSubtaskTitle}
+                onChange={(e) => setInlineSubtaskTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeInlineSubtaskComposer();
+                  }
+                }}
+                placeholder={`为「${task.title}」添加子任务，回车创建...`}
+                className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              <button
+                type="submit"
+                disabled={!inlineSubtaskTitle.trim()}
+                className="dida-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                添加
+              </button>
+              <button
+                type="button"
+                aria-label="取消添加子任务"
+                onClick={closeInlineSubtaskComposer}
+                className="dida-transition flex h-6 w-6 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            {inlineSubtaskError && (
+              <p className="px-1 text-[0.6875rem] text-rose-500">
+                {inlineSubtaskError}
+              </p>
+            )}
+          </form>
+        </SmoothCollapse>
 
         {hasChildren && !isCollapsed && (
           <div className="space-y-1">

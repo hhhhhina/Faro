@@ -898,4 +898,325 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       );
     });
   });
+
+  it("allows adding a subtask directly inline on a main task row in TaskListView", async () => {
+    const parent = makeTask({
+      id: "inline-parent",
+      title: "季度发布",
+      list_id: "list-work",
+      recurrence_rule_json: JSON.stringify({
+        type: "weekly",
+        interval: 1,
+        weekdays: [1, 3],
+      }),
+    });
+    const existingChild = makeTask({
+      id: "inline-child-0",
+      parent_task_id: "inline-parent",
+      root_task_id: "inline-parent",
+      depth: 1,
+      list_id: "list-work",
+      title: "写变更日志",
+    });
+    const createdChild = makeTask({
+      id: "inline-child-1",
+      parent_task_id: "inline-parent",
+      root_task_id: "inline-parent",
+      depth: 1,
+      list_id: "list-work",
+      title: "准备回滚预案",
+    });
+
+    mockApi.taskCreate.mockResolvedValue(createdChild);
+    mockApi.tasksList.mockResolvedValue([parent, existingChild, createdChild]);
+
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [parent, existingChild],
+    });
+
+    render(<TaskListView />);
+
+    const parentRow = screen.getByTestId("task-row-inline-parent");
+    // Recurring badge shows concise summary instead of generic "重复"
+    expect(parentRow.textContent).toContain("每周一、三");
+    expect(parentRow.textContent).not.toContain("重复");
+
+    // Collapse parent so we verify inline subtask creation auto-expands it
+    fireEvent.click(
+      within(parentRow).getByRole("button", { name: "收起子任务 季度发布" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("task-row-inline-child-0")).toBeNull();
+    });
+
+    // Open inline composer, Escape cancels cleanly
+    const addSubBtn = within(parentRow).getByRole("button", {
+      name: "添加子任务 季度发布",
+    });
+    fireEvent.click(addSubBtn);
+    const inputToCancel = await screen.findByPlaceholderText(/添加子任务/);
+    fireEvent.keyDown(inputToCancel, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByPlaceholderText(/添加子任务/)).toBeNull();
+    });
+    expect(mockApi.taskCreate).not.toHaveBeenCalled();
+
+    // Re-open, type subtask title, and submit
+    fireEvent.click(addSubBtn);
+    const inlineInput = await screen.findByPlaceholderText(/添加子任务/);
+    fireEvent.change(inlineInput, { target: { value: "准备回滚预案" } });
+    fireEvent.submit(inlineInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "准备回滚预案",
+          parent_task_id: "inline-parent",
+          list_id: "list-work",
+          is_all_day: true,
+        }),
+      );
+      expect(screen.getByTestId("task-row-inline-child-0")).toBeTruthy();
+      expect(screen.getByTestId("task-row-inline-child-1")).toBeTruthy();
+    });
+  });
+
+  it("TaskDetailDrawer merges subtasks and Markdown notes into one unified section supporting interactive checklists and inline subtask creation", async () => {
+    const parent = makeTask({
+      id: "uni-parent",
+      title: "产品评审",
+      list_id: "list-product",
+      notes_md: "- [ ] 准备演示文稿\n- [x] 发送会议邀请\n普通说明",
+    });
+    const existingSub = makeTask({
+      id: "uni-sub-1",
+      parent_task_id: "uni-parent",
+      root_task_id: "uni-parent",
+      depth: 1,
+      list_id: "list-product",
+      title: "整理数据附录",
+      status: "done",
+    });
+    const promotedSub = makeTask({
+      id: "uni-sub-2",
+      parent_task_id: "uni-parent",
+      root_task_id: "uni-parent",
+      depth: 1,
+      list_id: "list-product",
+      title: "准备演示文稿",
+    });
+
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.parent_task_id === "uni-parent") {
+        return [existingSub];
+      }
+      return [parent];
+    });
+    mockApi.taskCreate.mockResolvedValue(promotedSub);
+    mockApi.taskUpdate.mockImplementation(async (_id, patch) => ({
+      ...parent,
+      ...patch,
+      updated_at: 1735000010000,
+    }));
+
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [parent],
+      selectedTaskId: "uni-parent",
+      selectedTaskFallback: parent,
+      selectedTaskSubtasks: [existingSub],
+    });
+
+    render(<TaskDetailDrawer />);
+
+    const unified = screen.getByTestId("unified-content-section");
+    expect(within(unified).getByText("内容与子任务")).toBeTruthy();
+    expect(within(unified).getByText("1/1")).toBeTruthy();
+    expect(screen.queryByText("Markdown 备注")).toBeNull();
+    expect(screen.queryByText(/^子任务（/)).toBeNull();
+
+    // Quick-focus + 子任务 button focuses the inline subtask input
+    const subInput = within(unified).getByPlaceholderText("+ 添加子任务...");
+    fireEvent.click(within(unified).getByRole("button", { name: "+ 子任务" }));
+    expect(document.activeElement).toBe(subInput);
+
+    // Promote unchecked Markdown - [ ] items to real subtasks
+    const promoteBtn = within(unified).getByRole("button", {
+      name: /将 Markdown 待办转为子任务/,
+    });
+    fireEvent.click(promoteBtn);
+
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "准备演示文稿",
+          parent_task_id: "uni-parent",
+          list_id: "list-product",
+          is_all_day: true,
+        }),
+      );
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("uni-parent", {
+        notes_md: "- [x] 发送会议邀请\n普通说明",
+      });
+    });
+
+    // Switch to preview mode and toggle an interactive checklist item
+    mockApi.taskUpdate.mockClear();
+    const notesWithTodo = "- [ ] 确认会议纪要\n- [x] 发送会议邀请\n普通说明";
+    act(() => {
+      useAppStore.setState({
+        tasks: [{ ...parent, notes_md: notesWithTodo, updated_at: 1735000020000 }],
+        selectedTaskFallback: {
+          ...parent,
+          notes_md: notesWithTodo,
+          updated_at: 1735000020000,
+        },
+      });
+    });
+
+    fireEvent.click(within(unified).getByRole("button", { name: "预览" }));
+    const todoCheckbox = within(unified).getByRole("checkbox", {
+      name: "确认会议纪要",
+    }) as HTMLInputElement;
+    expect(todoCheckbox.checked).toBe(false);
+    expect(todoCheckbox.readOnly).toBe(false);
+
+    fireEvent.click(todoCheckbox);
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("uni-parent", {
+        notes_md: "- [x] 确认会议纪要\n- [x] 发送会议邀请\n普通说明",
+      });
+    });
+  });
+
+  it("CustomRecurrencePicker opens custom builder without preset wall and applies custom weekly/lunar/after-completion rules", async () => {
+    let currentTask = makeTask({
+      id: "rec-builder-1",
+      title: "定期回顾",
+      start_date: "2026-12-25",
+      recurrence_rule_json: null,
+    });
+
+    mockApi.taskUpdate.mockImplementation(async (_id, patch) => {
+      currentTask = {
+        ...currentTask,
+        ...patch,
+        updated_at: currentTask.updated_at + 1000,
+      };
+      return currentTask;
+    });
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.parent_task_id === "rec-builder-1") return [];
+      return [currentTask];
+    });
+
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [currentTask],
+      selectedTaskId: "rec-builder-1",
+      selectedTaskFallback: currentTask,
+      selectedTaskSubtasks: [],
+    });
+
+    render(<TaskDetailDrawer />);
+
+    // No 10-option preset <select> dropdown wall
+    expect(screen.queryByRole("option", { name: "农历每年" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "中国法定工作日" })).toBeNull();
+
+    // Open popover
+    const trigger = screen.getByRole("button", { name: /重复规则|设置重复规则/ });
+    expect(trigger.textContent).toContain("不重复");
+    fireEvent.click(trigger);
+
+    const dialog = await screen.findByRole("dialog", { name: "自定义重复" });
+    expect(dialog).toBeTruthy();
+
+    // Escape closes ONLY the popover, NOT the TaskDetailDrawer behind it
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "自定义重复" })).toBeNull();
+    });
+    expect(useAppStore.getState().selectedTaskId).toBe("rec-builder-1");
+    expect(screen.getByTestId("task-detail-drawer")).toBeTruthy();
+
+    // 1. Custom weekly rule: every 2 weeks on Wed + Fri (anchor 2026-12-25 is Friday = 5)
+    fireEvent.click(trigger);
+    const weeklyDialog = await screen.findByRole("dialog", { name: "自定义重复" });
+    fireEvent.click(within(weeklyDialog).getByRole("button", { name: "周" }));
+    fireEvent.change(within(weeklyDialog).getByLabelText("重复间隔"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(within(weeklyDialog).getByRole("button", { name: "周三" }));
+    fireEvent.click(within(weeklyDialog).getByRole("button", { name: "应用" }));
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("rec-builder-1", {
+        recurrence_rule_json: JSON.stringify({
+          type: "weekly",
+          interval: 2,
+          weekdays: [3, 5],
+        }),
+      });
+    });
+    expect(trigger.textContent).toContain("每2周 三、五");
+
+    // 2. Lunar yearly rule
+    mockApi.taskUpdate.mockClear();
+    fireEvent.click(trigger);
+    const lunarDialog = await screen.findByRole("dialog", { name: "自定义重复" });
+    fireEvent.click(within(lunarDialog).getByRole("button", { name: "农历年" }));
+    fireEvent.change(within(lunarDialog).getByLabelText("农历月"), {
+      target: { value: "8" },
+    });
+    fireEvent.change(within(lunarDialog).getByLabelText("农历日"), {
+      target: { value: "15" },
+    });
+    fireEvent.click(within(lunarDialog).getByLabelText("闰月重复"));
+    fireEvent.click(within(lunarDialog).getByRole("button", { name: "应用" }));
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("rec-builder-1", {
+        recurrence_rule_json: JSON.stringify({
+          type: "lunar_yearly",
+          month: 8,
+          day: 15,
+          repeat_leap_month: true,
+          clamp_short_month: true,
+        }),
+      });
+    });
+    expect(trigger.textContent).toContain("农历每年8月15日");
+
+    // 3. After-completion rule
+    mockApi.taskUpdate.mockClear();
+    fireEvent.click(trigger);
+    const afterDialog = await screen.findByRole("dialog", { name: "自定义重复" });
+    fireEvent.click(within(afterDialog).getByRole("button", { name: "完成后" }));
+    fireEvent.change(within(afterDialog).getByLabelText("重复间隔"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(within(afterDialog).getByRole("button", { name: "应用" }));
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("rec-builder-1", {
+        recurrence_rule_json: JSON.stringify({
+          type: "after_completion",
+          interval_days: 5,
+        }),
+      });
+    });
+    expect(trigger.textContent).toContain("完成后5天");
+
+    // 4. Clear back to 不重复
+    mockApi.taskUpdate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "清除重复规则" }));
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("rec-builder-1", {
+        recurrence_rule_json: null,
+      });
+    });
+    expect(trigger.textContent).toContain("不重复");
+  });
 });

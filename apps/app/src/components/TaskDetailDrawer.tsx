@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowUpRight,
   Bell,
   Calendar,
-  Check,
   Clock,
   Eye,
   Flag,
@@ -26,7 +27,12 @@ import type {
   UpdateTaskInput,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
-import { PriorityPicker } from "./PriorityPicker";
+import { AnimatedCheckbox, SPRING_SMOOTH } from "./MotionPrimitives";
+import { PRIORITY_COLOR, PriorityPicker } from "./PriorityPicker";
+import {
+  CustomRecurrencePicker,
+  parseRecurrenceRule,
+} from "./CustomRecurrencePicker";
 import {
   addDays,
   diffDays,
@@ -58,59 +64,39 @@ const OFFSET_PRESETS = [
   { value: -1440, label: "提前 1 天" },
 ];
 
-const WEEKDAYS = [
-  { value: 1, label: "一" },
-  { value: 2, label: "二" },
-  { value: 3, label: "三" },
-  { value: 4, label: "四" },
-  { value: 5, label: "五" },
-  { value: 6, label: "六" },
-  { value: 7, label: "日" },
-];
+const MARKDOWN_CHECKLIST_RE = /^- \[( |x|X)\]\s+(.*)$/;
+const MARKDOWN_OPEN_TODO_RE = /^- \[ \]\s+(.+)$/;
 
-type RecurrenceType = RecurrenceRule["type"] | "none";
-
-function parseRecurrenceRule(raw: string | null): RecurrenceRule | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as RecurrenceRule;
-  } catch {
-    return null;
+function extractOpenMarkdownTodos(
+  content: string,
+): Array<{ lineIndex: number; text: string }> {
+  const lines = content.split("\n");
+  const todos: Array<{ lineIndex: number; text: string }> = [];
+  let inCodeFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+    const match = MARKDOWN_OPEN_TODO_RE.exec(line);
+    if (match && match[1].trim()) {
+      todos.push({ lineIndex: i, text: match[1].trim() });
+    }
   }
+  return todos;
 }
 
-function defaultRuleForType(type: RecurrenceType, anchorDate: string): RecurrenceRule | null {
-  const parts = anchorDate.split("-").map((v) => parseInt(v, 10));
-  const month = Number.isFinite(parts[1]) ? Math.min(12, Math.max(1, parts[1])) : 1;
-  const day = Number.isFinite(parts[2]) ? Math.min(31, Math.max(1, parts[2])) : 1;
-  switch (type) {
-    case "none":
-      return null;
-    case "daily":
-      return { type: "daily", interval: 1 };
-    case "weekly":
-      return { type: "weekly", interval: 1, weekdays: [1] };
-    case "monthly":
-      return { type: "monthly", interval: 1, mode: { day_of_month: day } };
-    case "yearly":
-      return { type: "yearly", interval: 1, month, day: Math.min(day, month === 2 ? 28 : 30) };
-    case "lunar_yearly":
-      return {
-        type: "lunar_yearly",
-        month,
-        day: Math.min(day, 30),
-        repeat_leap_month: false,
-        clamp_short_month: true,
-      };
-    case "lunar_monthly":
-      return { type: "lunar_monthly", day: Math.min(day, 30), clamp_short_month: true };
-    case "cn_workday":
-      return { type: "cn_workday" };
-    case "cn_holiday":
-      return { type: "cn_holiday" };
-    case "after_completion":
-      return { type: "after_completion", interval_days: 7 };
-  }
+function toggleMarkdownChecklistLine(content: string, lineIndex: number): string {
+  const lines = content.split("\n");
+  if (lineIndex < 0 || lineIndex >= lines.length) return content;
+  const line = lines[lineIndex];
+  const match = MARKDOWN_CHECKLIST_RE.exec(line);
+  if (!match) return content;
+  const isChecked = match[1].toLowerCase() === "x";
+  lines[lineIndex] = `- [${isChecked ? " " : "x"}] ${match[2]}`;
+  return lines.join("\n");
 }
 
 function formatEpochToHHMM(ms: number | null): string {
@@ -188,7 +174,13 @@ function renderInlineMarkdown(text: string): ReactNode[] {
   return tokens;
 }
 
-function MarkdownPreview({ content }: { content: string }) {
+function MarkdownPreview({
+  content,
+  onToggleChecklist,
+}: {
+  content: string;
+  onToggleChecklist?: (lineIndex: number) => void;
+}) {
   if (!content.trim()) {
     return (
       <p className="text-xs italic" style={{ color: "var(--text-tertiary)" }}>
@@ -215,7 +207,7 @@ function MarkdownPreview({ content }: { content: string }) {
         <pre
           key={`code-${i}`}
           className="overflow-x-auto rounded-lg p-2.5 font-mono text-xs"
-          style={{ backgroundColor: "var(--bg-hover)" }}
+          style={{ backgroundColor: "var(--bg-elevated)" }}
         >
           <code>{codeLines.join("\n")}</code>
         </pre>,
@@ -242,12 +234,20 @@ function MarkdownPreview({ content }: { content: string }) {
           {renderInlineMarkdown(line.replace(/^#\s+/, ""))}
         </h2>,
       );
-    } else if (/^- \[( |x|X)\]\s+/.test(line)) {
+    } else if (MARKDOWN_CHECKLIST_RE.test(line)) {
+      const lineIndex = i;
       const checked = /^- \[(x|X)\]/.test(line);
       const label = line.replace(/^- \[( |x|X)\]\s+/, "");
       blocks.push(
-        <div key={i} className="flex items-start gap-2 text-xs leading-relaxed">
-          <input type="checkbox" checked={checked} readOnly className="mt-1" />
+        <div key={lineIndex} className="flex items-start gap-2 text-xs leading-relaxed">
+          <input
+            type="checkbox"
+            aria-label={label}
+            checked={checked}
+            disabled={!onToggleChecklist}
+            onChange={() => onToggleChecklist?.(lineIndex)}
+            className="mt-1 cursor-pointer disabled:cursor-default"
+          />
           <span className={checked ? "line-through opacity-60" : ""}>
             {renderInlineMarkdown(label)}
           </span>
@@ -326,6 +326,9 @@ export function TaskDetailDrawer() {
   const [endTimeDraft, setEndTimeDraft] = useState("");
   const [saveState, setSaveState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [promotingTodos, setPromotingTodos] = useState(false);
+  const subtaskInputRef = useRef<HTMLInputElement>(null);
+  const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (!task) return;
@@ -336,6 +339,13 @@ export function TaskDetailDrawer() {
     setSaveState(null);
     setError(null);
   }, [task?.id, task?.updated_at]);
+
+  useEffect(() => {
+    if (notesMode !== "edit" || !notesTextareaRef.current) return;
+    const el = notesTextareaRef.current;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(112, el.scrollHeight)}px`;
+  }, [notesDraft, notesMode, task?.id]);
 
   useEffect(() => {
     if (!task) return;
@@ -355,11 +365,14 @@ export function TaskDetailDrawer() {
     void refreshSelectedSubtasks(task.id, isDeleted);
   }, [task?.id, isDeleted, refreshSelectedSubtasks]);
 
-  if (!task) return null;
+  const openMarkdownTodos = useMemo(
+    () => extractOpenMarkdownTodos(notesDraft),
+    [notesDraft],
+  );
 
-  const recurrenceRule = parseRecurrenceRule(task.recurrence_rule_json);
-  const recurrenceType: RecurrenceType = recurrenceRule?.type ?? "none";
+  const recurrenceRule = task ? parseRecurrenceRule(task.recurrence_rule_json) : null;
   const directSubtasks = selectedTaskSubtasks;
+  const doneSubtaskCount = directSubtasks.filter((s) => s.status === "done").length;
 
   async function patchTask(patch: UpdateTaskInput) {
     if (!task || isDeleted) return;
@@ -536,37 +549,82 @@ export function TaskDetailDrawer() {
     }
   }
 
+  async function handleToggleChecklist(lineIndex: number) {
+    if (!task || isDeleted) return;
+    const nextNotes = toggleMarkdownChecklistLine(notesDraft, lineIndex);
+    if (nextNotes === notesDraft) return;
+    setNotesDraft(nextNotes);
+    await patchTask({ notes_md: nextNotes });
+  }
+
+  async function handlePromoteMarkdownTodos() {
+    if (!task || isDeleted || openMarkdownTodos.length === 0 || promotingTodos) return;
+    setPromotingTodos(true);
+    setError(null);
+    const promotedIndices = new Set<number>();
+    let lastError: string | null = null;
+    try {
+      for (const todo of openMarkdownTodos) {
+        try {
+          await createTask({
+            title: todo.text,
+            parent_task_id: task.id,
+            list_id: task.list_id,
+            is_all_day: true,
+          });
+          promotedIndices.add(todo.lineIndex);
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          break;
+        }
+      }
+      if (promotedIndices.size > 0) {
+        const nextNotes = notesDraft
+          .split("\n")
+          .filter((_, idx) => !promotedIndices.has(idx))
+          .join("\n");
+        setNotesDraft(nextNotes);
+        await patchTask({ notes_md: nextNotes });
+      }
+      if (lastError) {
+        setError(lastError);
+      }
+    } finally {
+      setPromotingTodos(false);
+    }
+  }
+
   return (
-    <aside
-      data-testid="task-detail-drawer"
-      className="glass-drawer relative z-20 flex h-full w-96 shrink-0 flex-col"
-    >
-      {/* Header */}
-      <header
-        className="flex items-center justify-between gap-2 px-4 py-3"
-        style={{ borderBottom: "1px solid var(--border-subtle)" }}
-      >
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={isDeleted}
-            aria-label={`完成任务 ${task.title}`}
-            onClick={() => {
-              if (!isDeleted) {
-                void completeTask(task.id).catch((err) =>
-                  setError(err instanceof Error ? err.message : String(err)),
-                );
-              }
-            }}
-            className="dida-transition flex h-5 w-5 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40"
-            style={{
-              borderColor: task.status === "done" ? "var(--accent)" : "var(--text-tertiary)",
-              backgroundColor: task.status === "done" ? "var(--accent)" : "transparent",
-              color: "#fff",
-            }}
+    <AnimatePresence>
+      {task && (
+        <motion.aside
+          key="task-detail-drawer"
+          data-testid="task-detail-drawer"
+          initial={{ opacity: 0, x: 28 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: 28 }}
+          transition={SPRING_SMOOTH}
+          className="glass-drawer relative z-20 flex h-full w-96 shrink-0 flex-col"
+        >
+          {/* Header */}
+          <header
+            className="flex items-center justify-between gap-2 px-4 py-3"
+            style={{ borderBottom: "1px solid var(--border-subtle)" }}
           >
-            {task.status === "done" && <Check size={12} strokeWidth={3} />}
-          </button>
+            <div className="flex items-center gap-2">
+              <AnimatedCheckbox
+                checked={task.status === "done"}
+                disabled={isDeleted}
+                color={PRIORITY_COLOR[task.priority]}
+                ariaLabel={`完成任务 ${task.title}`}
+                onToggle={() => {
+                  if (!isDeleted) {
+                    void completeTask(task.id).catch((err) =>
+                      setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }
+                }}
+              />
           <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
             任务详情
           </span>
@@ -970,390 +1028,26 @@ export function TaskDetailDrawer() {
           </div>
         </section>
 
-        {/* Full Recurrence Editor */}
+        {/* Custom Recurrence Picker */}
         <section
-          className="space-y-2.5 pt-4"
+          className="pt-4"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <h3
+          <div className="flex items-center justify-between gap-3">
+            <span
               className="flex items-center gap-1.5 text-xs font-semibold"
               style={{ color: "var(--text-primary)" }}
             >
               <Repeat size={13} />
               重复规则
-            </h3>
-            <select
+            </span>
+            <CustomRecurrencePicker
+              rule={recurrenceRule}
+              anchorDate={task.start_date ?? todayDate}
               disabled={isDeleted}
-              value={recurrenceType}
-              onChange={(e) => {
-                const nextType = e.target.value as RecurrenceType;
-                void handleRecurrenceChange(
-                  defaultRuleForType(nextType, task.start_date ?? todayDate),
-                );
-              }}
-              className="control-surface max-w-[190px] flex-1 px-2 py-1 text-xs"
-            >
-              <option value="none">不重复</option>
-              <option value="daily">每天</option>
-              <option value="weekly">每周</option>
-              <option value="monthly">每月</option>
-              <option value="yearly">每年</option>
-              <option value="lunar_yearly">农历每年</option>
-              <option value="lunar_monthly">农历每月</option>
-              <option value="cn_workday">中国法定工作日</option>
-              <option value="cn_holiday">中国法定节假日</option>
-              <option value="after_completion">完成后间隔</option>
-            </select>
+              onChange={(nextRule) => void handleRecurrenceChange(nextRule)}
+            />
           </div>
-
-          {recurrenceRule?.type === "daily" && (
-            <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-              每隔
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                value={recurrenceRule.interval}
-                onChange={(e) =>
-                  void handleRecurrenceChange({
-                    type: "daily",
-                    interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                  })
-                }
-                className="control-surface w-16 px-2 py-1 text-xs"
-              />
-              天
-            </label>
-          )}
-
-          {recurrenceRule?.type === "weekly" && (
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-                每隔
-                <input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  value={recurrenceRule.interval}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                    })
-                  }
-                  className="control-surface w-16 px-2 py-1 text-xs"
-                />
-                周
-              </label>
-              <div className="flex items-center gap-1">
-                {WEEKDAYS.map((wd) => {
-                  const selected = recurrenceRule.weekdays.includes(wd.value);
-                  return (
-                    <button
-                      key={wd.value}
-                      type="button"
-                      onClick={() => {
-                        const nextDays = selected
-                          ? recurrenceRule.weekdays.filter((d) => d !== wd.value)
-                          : [...recurrenceRule.weekdays, wd.value].sort((a, b) => a - b);
-                        if (nextDays.length === 0) return;
-                        void handleRecurrenceChange({ ...recurrenceRule, weekdays: nextDays });
-                      }}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium"
-                      style={{
-                        backgroundColor: selected ? "var(--accent)" : "var(--bg-hover)",
-                        color: selected ? "#fff" : "var(--text-secondary)",
-                      }}
-                    >
-                      {wd.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {recurrenceRule?.type === "monthly" && (
-            <div className="space-y-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-              <div className="flex items-center gap-2">
-                <span>每隔</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  value={recurrenceRule.interval}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                    })
-                  }
-                  className="control-surface w-14 px-2 py-1 text-xs"
-                />
-                <span>月</span>
-                <select
-                  value={"day_of_month" in recurrenceRule.mode ? "day" : "nth"}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      mode:
-                        e.target.value === "day"
-                          ? { day_of_month: 1 }
-                          : { nth_weekday: { nth: 1, weekday: 1 } },
-                    })
-                  }
-                  className="control-surface flex-1 px-2 py-1 text-xs"
-                >
-                  <option value="day">按固定日期</option>
-                  <option value="nth">按第几个星期几</option>
-                </select>
-              </div>
-              {"day_of_month" in recurrenceRule.mode ? (
-                <label className="flex items-center gap-2">
-                  每月第
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    value={recurrenceRule.mode.day_of_month}
-                    onChange={(e) =>
-                      void handleRecurrenceChange({
-                        ...recurrenceRule,
-                        mode: {
-                          day_of_month: Math.min(
-                            31,
-                            Math.max(1, parseInt(e.target.value, 10) || 1),
-                          ),
-                        },
-                      })
-                    }
-                    className="control-surface w-16 px-2 py-1 text-xs"
-                  />
-                  日
-                </label>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <select
-                    value={recurrenceRule.mode.nth_weekday.nth}
-                    onChange={(e) =>
-                      void handleRecurrenceChange({
-                        ...recurrenceRule,
-                        mode: {
-                          nth_weekday: {
-                            nth: parseInt(e.target.value, 10),
-                            weekday:
-                              "nth_weekday" in recurrenceRule.mode
-                                ? recurrenceRule.mode.nth_weekday.weekday
-                                : 1,
-                          },
-                        },
-                      })
-                    }
-                    className="control-surface px-2 py-1 text-xs"
-                  >
-                    <option value={1}>第 1 个</option>
-                    <option value={2}>第 2 个</option>
-                    <option value={3}>第 3 个</option>
-                    <option value={4}>第 4 个</option>
-                    <option value={5}>第 5 个</option>
-                    <option value={-1}>最后 1 个</option>
-                  </select>
-                  <select
-                    value={recurrenceRule.mode.nth_weekday.weekday}
-                    onChange={(e) =>
-                      void handleRecurrenceChange({
-                        ...recurrenceRule,
-                        mode: {
-                          nth_weekday: {
-                            nth:
-                              "nth_weekday" in recurrenceRule.mode
-                                ? recurrenceRule.mode.nth_weekday.nth
-                                : 1,
-                            weekday: parseInt(e.target.value, 10),
-                          },
-                        },
-                      })
-                    }
-                    className="control-surface px-2 py-1 text-xs"
-                  >
-                    {WEEKDAYS.map((wd) => (
-                      <option key={wd.value} value={wd.value}>
-                        星期{wd.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-          )}
-
-          {recurrenceRule?.type === "yearly" && (
-            <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-              <span>每</span>
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                value={recurrenceRule.interval}
-                onChange={(e) =>
-                  void handleRecurrenceChange({
-                    ...recurrenceRule,
-                    interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                  })
-                }
-                className="control-surface w-14 px-2 py-1 text-xs"
-              />
-              <span>年</span>
-              <input
-                type="number"
-                min={1}
-                max={12}
-                value={recurrenceRule.month}
-                onChange={(e) =>
-                  void handleRecurrenceChange({
-                    ...recurrenceRule,
-                    month: Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                  })
-                }
-                className="control-surface w-14 px-2 py-1 text-xs"
-              />
-              <span>月</span>
-              <input
-                type="number"
-                min={1}
-                max={31}
-                value={recurrenceRule.day}
-                onChange={(e) =>
-                  void handleRecurrenceChange({
-                    ...recurrenceRule,
-                    day: Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                  })
-                }
-                className="control-surface w-14 px-2 py-1 text-xs"
-              />
-              <span>日</span>
-            </div>
-          )}
-
-          {recurrenceRule?.type === "lunar_yearly" && (
-            <div className="space-y-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-              <div className="flex items-center gap-2">
-                <span>农历</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={12}
-                  value={recurrenceRule.month}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      month: Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                    })
-                  }
-                  className="control-surface w-14 px-2 py-1 text-xs"
-                />
-                <span>月</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={recurrenceRule.day}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      day: Math.min(30, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                    })
-                  }
-                  className="control-surface w-14 px-2 py-1 text-xs"
-                />
-                <span>日</span>
-              </div>
-              <div className="flex items-center gap-4">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={recurrenceRule.repeat_leap_month}
-                    onChange={(e) =>
-                      void handleRecurrenceChange({
-                        ...recurrenceRule,
-                        repeat_leap_month: e.target.checked,
-                      })
-                    }
-                  />
-                  闰月重复
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={recurrenceRule.clamp_short_month}
-                    onChange={(e) =>
-                      void handleRecurrenceChange({
-                        ...recurrenceRule,
-                        clamp_short_month: e.target.checked,
-                      })
-                    }
-                  />
-                  小月取廿九
-                </label>
-              </div>
-            </div>
-          )}
-
-          {recurrenceRule?.type === "lunar_monthly" && (
-            <div className="flex items-center gap-3 text-xs" style={{ color: "var(--text-secondary)" }}>
-              <label className="flex items-center gap-1.5">
-                农历每月
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={recurrenceRule.day}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      day: Math.min(30, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                    })
-                  }
-                  className="control-surface w-14 px-2 py-1 text-xs"
-                />
-                日
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={recurrenceRule.clamp_short_month}
-                  onChange={(e) =>
-                    void handleRecurrenceChange({
-                      ...recurrenceRule,
-                      clamp_short_month: e.target.checked,
-                    })
-                  }
-                />
-                小月取廿九
-              </label>
-            </div>
-          )}
-
-          {recurrenceRule?.type === "after_completion" && (
-            <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-              完成后间隔
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                value={recurrenceRule.interval_days}
-                onChange={(e) =>
-                  void handleRecurrenceChange({
-                    type: "after_completion",
-                    interval_days: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
-                  })
-                }
-                className="control-surface w-16 px-2 py-1 text-xs"
-              />
-              天
-            </label>
-          )}
         </section>
 
         {/* Tags */}
@@ -1410,140 +1104,219 @@ export function TaskDetailDrawer() {
           </form>
         </section>
 
-        {/* Nested Subtasks */}
+        {/* Unified Content & Subtasks Canvas */}
         <section
-          className="space-y-2 pt-4"
+          data-testid="unified-content-section"
+          className="space-y-2.5 pt-4"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
-          <h3
-            className="flex items-center gap-1.5 text-xs font-semibold"
-            style={{ color: "var(--text-primary)" }}
-          >
-            <ListTree size={13} />
-            子任务（{directSubtasks.length}）
-          </h3>
-          <div className="space-y-1.5">
-            {directSubtasks.map((sub) => (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              className="flex items-center gap-1.5 text-xs font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              <ListTree size={13} />
+              <span>内容与子任务</span>
+              {directSubtasks.length > 0 && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
+                  style={{
+                    backgroundColor: "var(--bg-hover)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  {doneSubtaskCount}/{directSubtasks.length}
+                </span>
+              )}
+            </h3>
+
+            <div className="flex items-center gap-1.5">
+              {!isDeleted && (
+                <button
+                  type="button"
+                  onClick={() => subtaskInputRef.current?.focus()}
+                  className="dida-transition inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  + 子任务
+                </button>
+              )}
               <div
-                key={sub.id}
-                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
+                className="flex items-center gap-0.5 rounded-lg p-0.5"
                 style={{ backgroundColor: "var(--bg-hover)" }}
               >
                 <button
                   type="button"
-                  disabled={isDeleted}
-                  aria-label={`完成子任务 ${sub.title}`}
-                  onClick={() => {
-                    if (!isDeleted) {
-                      void completeTask(sub.id).catch((err) =>
-                        setError(err instanceof Error ? err.message : String(err)),
-                      );
-                    }
-                  }}
-                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border disabled:opacity-40"
+                  onClick={() => setNotesMode("edit")}
+                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
-                    borderColor: sub.status === "done" ? "var(--accent)" : "var(--text-tertiary)",
-                    backgroundColor: sub.status === "done" ? "var(--accent)" : "transparent",
-                    color: "#fff",
+                    backgroundColor:
+                      notesMode === "edit" ? "var(--bg-elevated)" : "transparent",
+                    color:
+                      notesMode === "edit"
+                        ? "var(--text-primary)"
+                        : "var(--text-tertiary)",
                   }}
                 >
-                  {sub.status === "done" && <Check size={9} strokeWidth={3} />}
+                  <Pencil size={10} />
+                  编辑
                 </button>
                 <button
                   type="button"
-                  onClick={() => selectTask(sub.id)}
-                  className={`min-w-0 flex-1 truncate text-left ${
-                    sub.status === "done" ? "line-through opacity-55" : ""
-                  }`}
+                  onClick={() => {
+                    if (notesDraft !== task.notes_md) {
+                      void handleNotesBlur();
+                    }
+                    setNotesMode("preview");
+                  }}
+                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                  style={{
+                    backgroundColor:
+                      notesMode === "preview" ? "var(--bg-elevated)" : "transparent",
+                    color:
+                      notesMode === "preview"
+                        ? "var(--text-primary)"
+                        : "var(--text-tertiary)",
+                  }}
                 >
-                  {sub.title}
+                  <Eye size={10} />
+                  预览
                 </button>
               </div>
-            ))}
-          </div>
-          <form onSubmit={(e) => void handleAddSubtask(e)} className="flex gap-1.5">
-            <input
-              type="text"
-              disabled={isDeleted}
-              value={subtaskTitle}
-              onChange={(e) => setSubtaskTitle(e.target.value)}
-              placeholder="+ 添加子任务..."
-              className="control-surface flex-1 px-2.5 py-1 text-xs"
-            />
-            <button
-              type="submit"
-              disabled={isDeleted || !subtaskTitle.trim()}
-              className="rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              添加
-            </button>
-          </form>
-        </section>
-
-        {/* Markdown Notes */}
-        <section
-          className="space-y-2 pt-4"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
-        >
-          <div className="flex items-center justify-between">
-            <h3
-              className="text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              Markdown 备注
-            </h3>
-            <div className="flex items-center gap-1 rounded-lg p-0.5" style={{ backgroundColor: "var(--bg-hover)" }}>
-              <button
-                type="button"
-                onClick={() => setNotesMode("edit")}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
-                style={{
-                  backgroundColor: notesMode === "edit" ? "var(--bg-elevated)" : "transparent",
-                  color: notesMode === "edit" ? "var(--text-primary)" : "var(--text-tertiary)",
-                }}
-              >
-                <Pencil size={10} />
-                编辑
-              </button>
-              <button
-                type="button"
-                onClick={() => setNotesMode("preview")}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
-                style={{
-                  backgroundColor: notesMode === "preview" ? "var(--bg-elevated)" : "transparent",
-                  color: notesMode === "preview" ? "var(--text-primary)" : "var(--text-tertiary)",
-                }}
-              >
-                <Eye size={10} />
-                预览
-              </button>
             </div>
           </div>
 
-          {notesMode === "edit" ? (
-            <textarea
-              disabled={isDeleted}
-              rows={6}
-              value={notesDraft}
-              onChange={(e) => setNotesDraft(e.target.value)}
-              onBlur={() => void handleNotesBlur()}
-              placeholder="支持标题、列表、- [ ] 待办、**加粗**、`代码`、引用和链接..."
-              className="control-surface w-full resize-y p-2.5 text-xs leading-relaxed"
-            />
-          ) : (
-            <div
-              className="min-h-[110px] rounded-xl p-3"
-              style={{
-                backgroundColor: "var(--bg-hover)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <MarkdownPreview content={notesDraft} />
+          <div
+            className="space-y-2.5 p-3"
+            style={{
+              borderRadius: "var(--radius-card)",
+              backgroundColor: "var(--bg-hover)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            {/* Direct Subtasks Checklist */}
+            <div className="space-y-1">
+              {directSubtasks.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="dida-transition flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/5"
+                >
+                  <AnimatedCheckbox
+                    size="sm"
+                    checked={sub.status === "done"}
+                    disabled={isDeleted}
+                    color={PRIORITY_COLOR[sub.priority]}
+                    ariaLabel={`完成子任务 ${sub.title}`}
+                    onToggle={() => {
+                      if (!isDeleted) {
+                        void completeTask(sub.id).catch((err) =>
+                          setError(err instanceof Error ? err.message : String(err)),
+                        );
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => selectTask(sub.id)}
+                    className={`min-w-0 flex-1 truncate text-left ${
+                      sub.status === "done" ? "line-through opacity-55" : ""
+                    }`}
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {sub.title}
+                  </button>
+                </div>
+              ))}
+
+              <form
+                onSubmit={(e) => void handleAddSubtask(e)}
+                className="flex items-center gap-2 px-1.5 pt-0.5"
+              >
+                <Plus
+                  size={13}
+                  className="shrink-0"
+                  style={{ color: "var(--text-tertiary)" }}
+                />
+                <input
+                  ref={subtaskInputRef}
+                  type="text"
+                  disabled={isDeleted}
+                  value={subtaskTitle}
+                  onChange={(e) => setSubtaskTitle(e.target.value)}
+                  placeholder="+ 添加子任务..."
+                  className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none disabled:opacity-40"
+                  style={{ color: "var(--text-primary)" }}
+                />
+                {subtaskTitle.trim() && (
+                  <button
+                    type="submit"
+                    disabled={isDeleted}
+                    className="shrink-0 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white disabled:opacity-40"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    添加
+                  </button>
+                )}
+              </form>
             </div>
-          )}
+
+            {/* Subtle hairline separator inside the unified canvas */}
+            <div style={{ borderTop: "1px solid var(--border-subtle)" }} />
+
+            {/* Markdown Notes & Interactive Checklist */}
+            <div className="space-y-2">
+              {notesMode === "edit" ? (
+                <>
+                  {!isDeleted && openMarkdownTodos.length > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={promotingTodos}
+                        onClick={() => void handlePromoteMarkdownTodos()}
+                        className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95 disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        <ArrowUpRight size={11} />
+                        将 Markdown 待办转为子任务（{openMarkdownTodos.length}）
+                      </button>
+                    </div>
+                  )}
+                  <textarea
+                    ref={notesTextareaRef}
+                    disabled={isDeleted}
+                    rows={5}
+                    value={notesDraft}
+                    onChange={(e) => setNotesDraft(e.target.value)}
+                    onBlur={() => void handleNotesBlur()}
+                    placeholder="支持标题、列表、- [ ] 待办、**加粗**、`代码`、引用和链接..."
+                    className="min-h-[112px] w-full resize-none bg-transparent text-xs leading-relaxed outline-none disabled:opacity-50"
+                    style={{ color: "var(--text-primary)" }}
+                  />
+                </>
+              ) : (
+                <div className="min-h-[112px]">
+                  <MarkdownPreview
+                    content={notesDraft}
+                    onToggleChecklist={
+                      isDeleted
+                        ? undefined
+                        : (idx) => void handleToggleChecklist(idx)
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </div>
         </section>
       </div>
-    </aside>
+        </motion.aside>
+      )}
+    </AnimatePresence>
   );
 }

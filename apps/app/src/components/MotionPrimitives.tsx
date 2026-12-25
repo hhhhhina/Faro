@@ -57,7 +57,7 @@ export function AnimatedCheckbox({
         color: "#fff",
       }}
     >
-      <AnimatePresence>
+      <AnimatePresence initial={false}>
         {checked && (
           <motion.span
             key="burst"
@@ -138,15 +138,16 @@ export function SpringPopover({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
       }
     }
 
     window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [open, onClose, anchorRef]);
 
