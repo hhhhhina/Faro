@@ -545,7 +545,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
         <button
           type="button"
           aria-label="外观设置"
-          title="外观设置"
+          title="设置中心"
           onClick={handleOpenSettings}
           className="dida-transition flex h-8 w-8 items-center justify-center"
           style={{

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  PictureInPicture2,
   Play,
   Sparkles,
   Square,
@@ -300,13 +301,34 @@ export function PomodoroView({
           </p>
         </div>
 
-        {/* Mode switcher */}
-        <div
-          role="tablist"
-          aria-label="专注计时模式"
-          className="glass-surface flex items-center gap-0.5 p-0.5"
-          style={{ borderRadius: "var(--radius-control)" }}
-        >
+        {/* Header controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void api.widgetToggle("capsule", true).catch((err) => {
+                setLoadError(err instanceof Error ? err.message : String(err));
+              });
+            }}
+            className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderRadius: "var(--radius-control)",
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <PictureInPicture2 size={13} />
+            悬浮胶囊
+          </button>
+
+          {/* Mode switcher */}
+          <div
+            role="tablist"
+            aria-label="专注计时模式"
+            className="glass-surface flex items-center gap-0.5 p-0.5"
+            style={{ borderRadius: "var(--radius-control)" }}
+          >
           <button
             type="button"
             role="tab"
@@ -355,6 +377,7 @@ export function PomodoroView({
             <Sparkles size={13} />
             正计时心流
           </button>
+          </div>
         </div>
       </header>
 

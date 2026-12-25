@@ -78,6 +78,7 @@ Follow this 4-step loop whenever building or adjusting a schedule for the user:
 - `dida list [--inbox|--today|--next7|--completed|--trash] [--date <DATE>] [--list <NAME_OR_ID>] [--tag <TAG>] [--priority none|low|medium|high] [--include-done] [--include-deleted] --json`
   - Passing `--date <DATE>` without a view flag implies the `today` view anchored to `<DATE>`; `--date` cannot be combined with `--inbox`, `--completed`, or `--trash` (exits with code `2`).
 - `dida show <ID> --json`
+- `dida tags --json` — List active tags with open task counts.
 - `dida free-slots --from <DATE> --to <DATE> [--work-hours HH:MM-HH:MM] [--min-minutes N] --json` — Defaults: `09:00-22:00`, `30` minutes.
 - `dida habits status [--date <DATE>] --json` — Default: `today`. Includes `today_count`, `completed`, and `current_streak`.
 - `dida focus stats [--range 7d|30d|24h|today] [--from <DATE> --to <DATE>] --json` — Default: `7d`. Returns total duration, countdown/countup split, and per-task totals.
@@ -97,6 +98,13 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
 - `dida reschedule <ID> [--start <DT>] [--end <DT>] [--date <DATE>] [--dry-run] [--strict] --json`
 - `dida delete <ID> [--dry-run] [--strict] --json`
 - `dida undo [BATCH_ID] --json` — Reverts the specified batch, or the latest un-reverted batch if omitted. Calling `undo` twice on the same `batch_id` exits with code `2`.
+
+## Import & Backup Commands
+
+- `dida import ticktick --file <PATH> [--dry-run] [--allow-duplicates] --json` — Preview or import tasks exported from TickTick CSV. Skips duplicates by default; pass `--dry-run` to inspect `list_names`, `total_items`, `subtask_count`, `duplicate_count`, and `warnings` before committing, or `--allow-duplicates` to keep duplicate rows.
+- `dida import ics --file <PATH> [--list <NAME_OR_ID>] [--dry-run] [--allow-duplicates] --json` — Preview or import `VEVENT` and `VTODO` items from an iCalendar (`.ics`) file into the target list (or Inbox when omitted). Skips duplicates by default; supports `--dry-run` and `--allow-duplicates`.
+- `dida backup export [--out <PATH>] --json` — Export all synced domain data to lossless JSON. Prints raw JSON (inside `data.json` when `--json` is set) to stdout, or writes directly to `--out <PATH>` (creating parent directories as needed; JSON envelope `data` returns `{ "path", "bytes" }`).
+- `dida backup restore --file <PATH> [--mode merge|replace] --json` — Restore a lossless JSON backup into the database (`merge` by default; `replace` overwrites existing data). Returns counts for `folders`, `lists`, `tasks`, `habits`, `habit_logs`, `focus_sessions`, and `theme_restored`.
 
 ## Atomic Batch Format (`dida batch --file <PATH> | --stdin`)
 

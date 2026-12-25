@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { motion } from "motion/react";
 import {
+  BellRing,
   CheckCircle2,
+  Database,
   Download,
   Image as ImageIcon,
   Monitor,
@@ -14,6 +17,21 @@ import {
 import type { ColorMode, CornerRadius, Density, VisibleModules } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
+import { SPRING_SNAPPY } from "./MotionPrimitives";
+import { SettingsBackupTab } from "./SettingsBackupTab";
+import { SettingsDesktopTab } from "./SettingsDesktopTab";
+
+type SettingsTabId = "appearance" | "desktop" | "backup";
+
+const SETTINGS_TABS: Array<{
+  id: SettingsTabId;
+  label: string;
+  icon: typeof Palette;
+}> = [
+  { id: "appearance", label: "外观", icon: Palette },
+  { id: "desktop", label: "桌面与提醒", icon: BellRing },
+  { id: "backup", label: "导入与备份", icon: Database },
+];
 
 export interface SettingsAppearanceModalProps {
   open?: boolean;
@@ -95,6 +113,7 @@ export function SettingsAppearanceModal({
 
   const isOpen = controlledOpen ?? storeOpen;
 
+  const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
   const [wallpaperDraft, setWallpaperDraft] = useState(
     localAppearance.background_image_path ?? "",
   );
@@ -225,7 +244,7 @@ export function SettingsAppearanceModal({
       data-testid="settings-appearance-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="外观工作室"
+      aria-label="设置中心"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
@@ -240,36 +259,79 @@ export function SettingsAppearanceModal({
       >
         {/* Header */}
         <header
-          className="flex shrink-0 items-center justify-between px-5 py-4"
+          className="flex shrink-0 flex-col gap-3 px-5 py-4"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal size={18} style={{ color: "var(--accent)" }} />
-            <div>
-              <h2
-                className="text-base font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                外观工作室
-              </h2>
-              <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-                实时预览主题预设、透明毛玻璃与极简模块开关
-              </p>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal size={18} style={{ color: "var(--accent)" }} />
+              <div>
+                <h2
+                  className="text-base font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  设置中心
+                </h2>
+                <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+                  外观预设、桌面小部件、提醒验证与数据迁移备份
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              aria-label="关闭外观设置"
+              onClick={handleClose}
+              className="dida-transition flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <X size={16} />
+            </button>
           </div>
-          <button
-            type="button"
-            aria-label="关闭外观设置"
-            onClick={handleClose}
-            className="dida-transition flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-            style={{ color: "var(--text-secondary)" }}
+
+          <div
+            role="tablist"
+            aria-label="设置分类"
+            className="glass-surface flex w-fit items-center gap-0.5 p-0.5"
+            style={{ borderRadius: "var(--radius-control)" }}
           >
-            <X size={16} />
-          </button>
+            {SETTINGS_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  style={{
+                    color: active ? "#fff" : "var(--text-secondary)",
+                  }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="settings-tab-pill"
+                      transition={SPRING_SNAPPY}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 -z-10 rounded-lg"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  )}
+                  <Icon size={13} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </header>
 
         {/* Scrollable body */}
         <div className="custom-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-4">
+          {activeTab === "desktop" && <SettingsDesktopTab />}
+          {activeTab === "backup" && <SettingsBackupTab />}
+          {activeTab === "appearance" && (
+            <>
           {themeError && (
             <div
               role="alert"
@@ -846,6 +908,8 @@ export function SettingsAppearanceModal({
               className="control-surface w-full resize-y px-3 py-2 font-mono text-xs"
             />
           </section>
+            </>
+          )}
         </div>
       </div>
     </div>
