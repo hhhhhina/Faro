@@ -1193,7 +1193,7 @@ impl CliBatchOp {
 }
 
 fn parse_batch_payload(raw: &str) -> Result<(Vec<CliBatchOp>, Option<String>), String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("batch payload cannot be empty".into());
     }

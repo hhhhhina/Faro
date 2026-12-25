@@ -541,12 +541,28 @@ fn generate_rule_dates(
             let step = i64::from(*interval);
             let diff = (effective_from - anchor).num_days();
             let rem = diff.rem_euclid(step);
-            let first_offset = if rem == 0 { diff } else { diff + (step - rem) };
-            let mut cursor = anchor + Duration::days(first_offset);
+            let first_offset = if rem == 0 {
+                diff
+            } else {
+                diff.saturating_add(step - rem)
+            };
+            let mut cursor = match Duration::try_days(first_offset)
+                .and_then(|d| anchor.checked_add_signed(d))
+            {
+                Some(d) => d,
+                None => return Ok(Vec::new()),
+            };
+            let step_dur = match Duration::try_days(step) {
+                Some(d) => d,
+                None => return Ok(Vec::new()),
+            };
             let mut out = Vec::new();
             while cursor <= to {
                 out.push(cursor);
-                cursor += Duration::days(step);
+                match cursor.checked_add_signed(step_dur) {
+                    Some(next) => cursor = next,
+                    None => break,
+                }
             }
             Ok(out)
         }
@@ -556,28 +572,48 @@ fn generate_rule_dates(
             sorted_days.sort_unstable();
             sorted_days.dedup();
 
-            let anchor_mon =
-                anchor - Duration::days(i64::from(anchor.weekday().num_days_from_monday()));
-            let start_mon = effective_from
-                - Duration::days(i64::from(effective_from.weekday().num_days_from_monday()));
+            let anchor_mon = match anchor
+                .checked_sub_signed(Duration::days(i64::from(anchor.weekday().num_days_from_monday())))
+            {
+                Some(d) => d,
+                None => return Ok(Vec::new()),
+            };
+            let start_mon = match effective_from.checked_sub_signed(Duration::days(i64::from(
+                effective_from.weekday().num_days_from_monday(),
+            ))) {
+                Some(d) => d,
+                None => return Ok(Vec::new()),
+            };
             let weeks_diff = (start_mon - anchor_mon).num_days() / 7;
             let rem = weeks_diff.rem_euclid(step_weeks);
             let first_week_offset = if rem == 0 {
                 weeks_diff
             } else {
-                weeks_diff + (step_weeks - rem)
+                weeks_diff.saturating_add(step_weeks - rem)
             };
 
-            let mut week_mon = anchor_mon + Duration::days(first_week_offset * 7);
+            let mut week_mon = match first_week_offset
+                .checked_mul(7)
+                .and_then(Duration::try_days)
+                .and_then(|d| anchor_mon.checked_add_signed(d))
+            {
+                Some(d) => d,
+                None => return Ok(Vec::new()),
+            };
+            let step_dur = step_weeks.checked_mul(7).and_then(Duration::try_days);
             let mut out = Vec::new();
             while week_mon <= to {
                 for &wd in &sorted_days {
-                    let date = week_mon + Duration::days(i64::from(wd - 1));
-                    if date >= effective_from && date <= to {
-                        out.push(date);
+                    if let Some(date) = week_mon.checked_add_signed(Duration::days(i64::from(wd - 1))) {
+                        if date >= effective_from && date <= to {
+                            out.push(date);
+                        }
                     }
                 }
-                week_mon += Duration::days(step_weeks * 7);
+                match step_dur.and_then(|d| week_mon.checked_add_signed(d)) {
+                    Some(next) => week_mon = next,
+                    None => break,
+                }
             }
             Ok(out)
         }
@@ -740,7 +776,13 @@ fn advance_after_completion(
     now: i64,
 ) -> Result<(Option<String>, Option<i64>, Option<i64>)> {
     let completion_date = timestamp_to_local_date(completed_at_ms, task.timezone.as_deref());
-    let next_date = completion_date + Duration::days(i64::from(interval_days));
+    let next_date = Duration::try_days(i64::from(interval_days))
+        .and_then(|d| completion_date.checked_add_signed(d))
+        .ok_or_else(|| {
+            DidaError::Validation(format!(
+                "after_completion interval_days ({interval_days}) overflows valid calendar date"
+            ))
+        })?;
     let next_start_date_str = format_date(next_date);
 
     let old_anchor = resolve_anchor_date(
@@ -754,7 +796,12 @@ fn advance_after_completion(
             let old_s = parse_date_strict("start_date", s)?;
             let old_e = parse_date_strict("end_date", e)?;
             let span = old_e - old_s;
-            Some(format_date(next_date + span))
+            let end_d = next_date.checked_add_signed(span).ok_or_else(|| {
+                DidaError::Validation(format!(
+                    "after_completion end_date overflows valid calendar date for interval_days ({interval_days})"
+                ))
+            })?;
+            Some(format_date(end_d))
         }
         _ => task.end_date.clone(),
     };
@@ -1012,14 +1059,17 @@ fn shift_timestamp_by_days(timestamp_ms: i64, delta_days: i64, timezone: Option<
     if let Some(tz) = timezone.and_then(|s| s.parse::<Tz>().ok()) {
         if let Some(dt_utc) = Utc.timestamp_millis_opt(timestamp_ms).single() {
             let local = dt_utc.with_timezone(&tz);
-            let target_date = local.date_naive() + Duration::days(delta_days);
-            let target_naive = target_date.and_time(local.time());
-            let mapped = tz
-                .from_local_datetime(&target_naive)
-                .earliest()
-                .or_else(|| tz.from_local_datetime(&target_naive).latest());
-            if let Some(dt) = mapped {
-                return dt.timestamp_millis();
+            if let Some(target_date) =
+                Duration::try_days(delta_days).and_then(|d| local.date_naive().checked_add_signed(d))
+            {
+                let target_naive = target_date.and_time(local.time());
+                let mapped = tz
+                    .from_local_datetime(&target_naive)
+                    .earliest()
+                    .or_else(|| tz.from_local_datetime(&target_naive).latest());
+                if let Some(dt) = mapped {
+                    return dt.timestamp_millis();
+                }
             }
         }
     }
@@ -1039,4 +1089,95 @@ fn timestamp_to_local_date(timestamp_ms: i64, task_tz: Option<&str>) -> NaiveDat
 
 fn occurrence_entity_id(task_id: &str, occurrence_key: &str) -> String {
     format!("{task_id}:{occurrence_key}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CreateTaskInput, DidaDb, DidaError, TaskRepo};
+
+    #[test]
+    fn extreme_u32_intervals_do_not_panic() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let daily_extreme = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Extreme Daily".into(),
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: u32::MAX }
+                        .to_json()
+                        .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let occs = RecurrenceEngine::project_occurrences(
+            &db,
+            &daily_extreme,
+            NaiveDate::from_ymd_opt(2026, 12, 26).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 1, 5).unwrap(),
+            &cal,
+        )
+        .unwrap();
+        assert!(occs.is_empty());
+
+        let weekly_extreme = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Extreme Weekly".into(),
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Weekly {
+                        interval: u32::MAX,
+                        weekdays: vec![5],
+                    }
+                    .to_json()
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let w_occs = RecurrenceEngine::project_occurrences(
+            &db,
+            &weekly_extreme,
+            NaiveDate::from_ymd_opt(2026, 12, 26).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 1, 5).unwrap(),
+            &cal,
+        )
+        .unwrap();
+        assert!(w_occs.is_empty());
+
+        let after_extreme = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Extreme AfterCompletion".into(),
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                recurrence_rule_json: Some(
+                    RecurrenceRule::AfterCompletion {
+                        interval_days: u32::MAX,
+                    }
+                    .to_json()
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = RecurrenceEngine::complete_occurrence(
+            &db,
+            &after_extreme.id,
+            "2026-12-25",
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DidaError::Validation(_)));
+    }
 }

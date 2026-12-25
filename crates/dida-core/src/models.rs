@@ -1,6 +1,16 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{DidaError, Result};
+
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 pub const DEFAULT_ALL_DAY_REMINDER_TIME: &str = "09:00";
 
@@ -170,9 +180,24 @@ pub struct CreateListInput {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub folder_id: Option<Option<String>>,
     pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub color: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub icon: Option<Option<String>>,
     pub sort_order: Option<i64>,
 }
@@ -276,17 +301,62 @@ impl CreateTaskInput {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateTaskInput {
     pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub parent_task_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub list_id: Option<Option<String>>,
     pub notes_md: Option<String>,
     pub priority: Option<Priority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub quadrant_override: Option<Option<Quadrant>>,
     pub is_all_day: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub start_date: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub end_date: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub start_at: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub end_at: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub timezone: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub recurrence_rule_json: Option<Option<String>>,
     pub sort_order: Option<i64>,
     pub tags: Option<Vec<String>>,
@@ -364,5 +434,66 @@ impl TaskFilter {
             include_deleted: true,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::UpdateHabitInput;
+
+    #[test]
+    fn double_option_fields_preserve_omitted_null_and_value_round_trips() {
+        let task_input = UpdateTaskInput {
+            list_id: Some(None),
+            recurrence_rule_json: Some(None),
+            start_date: Some(Some("2026-12-25".into())),
+            ..Default::default()
+        };
+        let task_json = serde_json::to_value(&task_input).unwrap();
+        let obj = task_json.as_object().unwrap();
+        assert!(obj.contains_key("list_id") && obj["list_id"].is_null());
+        assert!(
+            obj.contains_key("recurrence_rule_json") && obj["recurrence_rule_json"].is_null()
+        );
+        assert_eq!(obj["start_date"], "2026-12-25");
+        assert!(!obj.contains_key("end_date"));
+        assert!(!obj.contains_key("parent_task_id"));
+        let task_back: UpdateTaskInput = serde_json::from_value(task_json).unwrap();
+        assert_eq!(task_back.list_id, Some(None));
+        assert_eq!(task_back.recurrence_rule_json, Some(None));
+        assert_eq!(task_back.start_date, Some(Some("2026-12-25".into())));
+        assert_eq!(task_back.end_date, None);
+        assert_eq!(task_back.parent_task_id, None);
+
+        let list_input = UpdateListInput {
+            folder_id: Some(None),
+            color: Some(Some("#3b82f6".into())),
+            ..Default::default()
+        };
+        let list_json = serde_json::to_value(&list_input).unwrap();
+        let list_obj = list_json.as_object().unwrap();
+        assert!(list_obj.contains_key("folder_id") && list_obj["folder_id"].is_null());
+        assert_eq!(list_obj["color"], "#3b82f6");
+        assert!(!list_obj.contains_key("icon"));
+        let list_back: UpdateListInput = serde_json::from_value(list_json).unwrap();
+        assert_eq!(list_back.folder_id, Some(None));
+        assert_eq!(list_back.color, Some(Some("#3b82f6".into())));
+        assert_eq!(list_back.icon, None);
+
+        let habit_input = UpdateHabitInput {
+            color: Some(None),
+            reminder_time: Some(Some("08:00".into())),
+            ..Default::default()
+        };
+        let habit_json = serde_json::to_value(&habit_input).unwrap();
+        let habit_obj = habit_json.as_object().unwrap();
+        assert!(habit_obj.contains_key("color") && habit_obj["color"].is_null());
+        assert_eq!(habit_obj["reminder_time"], "08:00");
+        assert!(!habit_obj.contains_key("icon"));
+        let habit_back: UpdateHabitInput = serde_json::from_value(habit_json).unwrap();
+        assert_eq!(habit_back.color, Some(None));
+        assert_eq!(habit_back.reminder_time, Some(Some("08:00".into())));
+        assert_eq!(habit_back.icon, None);
     }
 }

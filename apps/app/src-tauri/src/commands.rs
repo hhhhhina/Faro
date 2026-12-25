@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -143,7 +143,7 @@ impl From<UpdateHabitPatch> for UpdateHabitInput {
 }
 
 pub struct AppState {
-    pub db: Arc<Mutex<DidaDb>>,
+    pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
 }
 
@@ -151,13 +151,6 @@ pub struct AppState {
 pub struct EisenhowerTaskItem {
     pub task: Task,
     pub quadrant: Quadrant,
-}
-
-fn lock_db<'a>(state: &'a State<'_, AppState>) -> Result<std::sync::MutexGuard<'a, DidaDb>, String> {
-    state
-        .db
-        .lock()
-        .map_err(|_| "database mutex poisoned".to_string())
 }
 
 fn err_to_string(err: DidaError) -> String {
@@ -171,14 +164,12 @@ fn parse_naive_date(field: &str, value: &str) -> Result<NaiveDate, String> {
 
 #[tauri::command]
 pub fn lists_all(state: State<'_, AppState>) -> Result<ListTree, String> {
-    let db = lock_db(&state)?;
-    ListRepo::list_all(&db).map_err(err_to_string)
+    ListRepo::list_all(&state.db).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn list_create(state: State<'_, AppState>, input: CreateListInput) -> Result<List, String> {
-    let db = lock_db(&state)?;
-    ListRepo::create_list(&db, input).map_err(err_to_string)
+    ListRepo::create_list(&state.db, input).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -187,26 +178,31 @@ pub fn list_update(
     id: String,
     input: UpdateListPatch,
 ) -> Result<List, String> {
-    let db = lock_db(&state)?;
-    ListRepo::update_list(&db, &id, input.into()).map_err(err_to_string)
+    ListRepo::update_list(&state.db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn list_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = lock_db(&state)?;
-    ListRepo::delete_list(&db, &id).map_err(err_to_string)
+    ListRepo::delete_list(&state.db, &id).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn tasks_list(state: State<'_, AppState>, filter: TaskFilter) -> Result<Vec<Task>, String> {
-    let db = lock_db(&state)?;
-    TaskRepo::list(&db, filter).map_err(err_to_string)
+    TaskRepo::list(&state.db, filter).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn task_get(state: State<'_, AppState>, id: String) -> Result<Option<Task>, String> {
+    match TaskRepo::get(&state.db, &id) {
+        Ok(task) => Ok(Some(task)),
+        Err(DidaError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err_to_string(err)),
+    }
 }
 
 #[tauri::command]
 pub fn task_create(state: State<'_, AppState>, input: CreateTaskInput) -> Result<Task, String> {
-    let db = lock_db(&state)?;
-    TaskRepo::create(&db, input).map_err(err_to_string)
+    TaskRepo::create(&state.db, input).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -215,26 +211,22 @@ pub fn task_update(
     id: String,
     input: UpdateTaskPatch,
 ) -> Result<Task, String> {
-    let db = lock_db(&state)?;
-    TaskRepo::update(&db, &id, input.into()).map_err(err_to_string)
+    TaskRepo::update(&state.db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn task_complete(state: State<'_, AppState>, id: String) -> Result<Task, String> {
-    let db = lock_db(&state)?;
-    TaskRepo::complete(&db, &id).map_err(err_to_string)
+    TaskRepo::complete(&state.db, &id).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn task_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = lock_db(&state)?;
-    TaskRepo::soft_delete(&db, &id).map_err(err_to_string)
+    TaskRepo::soft_delete(&state.db, &id).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn task_restore(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = lock_db(&state)?;
-    TaskRepo::restore(&db, &id).map_err(err_to_string)
+    TaskRepo::restore(&state.db, &id).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -244,9 +236,8 @@ pub fn occurrence_complete(
     occurrence_key: String,
     completed_at_ms: Option<i64>,
 ) -> Result<OccurrenceCompletionResult, String> {
-    let db = lock_db(&state)?;
     let completed_at = completed_at_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
-    RecurrenceEngine::complete_occurrence(&db, &task_id, &occurrence_key, completed_at)
+    RecurrenceEngine::complete_occurrence(&state.db, &task_id, &occurrence_key, completed_at)
         .map_err(err_to_string)
 }
 
@@ -256,8 +247,7 @@ pub fn occurrence_skip(
     task_id: String,
     occurrence_key: String,
 ) -> Result<(), String> {
-    let db = lock_db(&state)?;
-    RecurrenceEngine::skip_occurrence(&db, &task_id, &occurrence_key).map_err(err_to_string)
+    RecurrenceEngine::skip_occurrence(&state.db, &task_id, &occurrence_key).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -269,9 +259,8 @@ pub fn occurrence_override(
     new_end_at: Option<i64>,
     new_start_date: Option<String>,
 ) -> Result<(), String> {
-    let db = lock_db(&state)?;
     RecurrenceEngine::override_occurrence(
-        &db,
+        &state.db,
         &task_id,
         &occurrence_key,
         new_start_at,
@@ -290,8 +279,8 @@ pub fn calendar_range(
 ) -> Result<CalendarRangeData, String> {
     let from_date = parse_naive_date("from", &from)?;
     let to_date = parse_naive_date("to", &to)?;
-    let db = lock_db(&state)?;
-    PlanningEngine::calendar_range(&db, from_date, to_date, &tz, &state.cal).map_err(err_to_string)
+    PlanningEngine::calendar_range(&state.db, from_date, to_date, &tz, &state.cal)
+        .map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -301,9 +290,8 @@ pub fn eisenhower_list(
     tz: String,
 ) -> Result<Vec<EisenhowerTaskItem>, String> {
     let now = now_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
-    let db = lock_db(&state)?;
     let tasks = TaskRepo::list(
-        &db,
+        &state.db,
         TaskFilter {
             include_done: false,
             include_deleted: false,
@@ -327,14 +315,12 @@ pub fn habits_status(
     state: State<'_, AppState>,
     date: String,
 ) -> Result<Vec<HabitStatusItem>, String> {
-    let db = lock_db(&state)?;
-    HabitRepo::status_for_date(&db, &date).map_err(err_to_string)
+    HabitRepo::status_for_date(&state.db, &date).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn habit_create(state: State<'_, AppState>, input: CreateHabitInput) -> Result<Habit, String> {
-    let db = lock_db(&state)?;
-    HabitRepo::create(&db, input).map_err(err_to_string)
+    HabitRepo::create(&state.db, input).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -343,14 +329,12 @@ pub fn habit_update(
     id: String,
     input: UpdateHabitPatch,
 ) -> Result<Habit, String> {
-    let db = lock_db(&state)?;
-    HabitRepo::update(&db, &id, input.into()).map_err(err_to_string)
+    HabitRepo::update(&state.db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn habit_archive(state: State<'_, AppState>, id: String) -> Result<Habit, String> {
-    let db = lock_db(&state)?;
-    HabitRepo::archive(&db, &id).map_err(err_to_string)
+    HabitRepo::archive(&state.db, &id).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -360,8 +344,7 @@ pub fn habit_checkin(
     date: String,
     delta: i32,
 ) -> Result<HabitStatusItem, String> {
-    let db = lock_db(&state)?;
-    HabitRepo::checkin(&db, &habit_id, &date, delta).map_err(err_to_string)
+    HabitRepo::checkin(&state.db, &habit_id, &date, delta).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -372,9 +355,8 @@ pub fn focus_start(
     mode: FocusMode,
     started_at_ms: Option<i64>,
 ) -> Result<FocusSession, String> {
-    let db = lock_db(&state)?;
     let started_at = started_at_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
-    FocusRepo::start(&db, task_id.as_deref(), &title, mode, started_at).map_err(err_to_string)
+    FocusRepo::start(&state.db, task_id.as_deref(), &title, mode, started_at).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -383,8 +365,7 @@ pub fn focus_switch_mode(
     session_id: String,
     mode: FocusMode,
 ) -> Result<FocusSession, String> {
-    let db = lock_db(&state)?;
-    FocusRepo::switch_mode(&db, &session_id, mode).map_err(err_to_string)
+    FocusRepo::switch_mode(&state.db, &session_id, mode).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -395,10 +376,10 @@ pub fn focus_finish(
     min_persist_sec: Option<u32>,
     note: Option<String>,
 ) -> Result<Option<FocusSession>, String> {
-    let db = lock_db(&state)?;
     let ended_at = ended_at_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
     let min_sec = min_persist_sec.unwrap_or(DEFAULT_MIN_PERSIST_SEC);
-    FocusRepo::finish(&db, &session_id, ended_at, min_sec, note.as_deref()).map_err(err_to_string)
+    FocusRepo::finish(&state.db, &session_id, ended_at, min_sec, note.as_deref())
+        .map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -407,8 +388,7 @@ pub fn focus_stats(
     from_ms: i64,
     to_ms: i64,
 ) -> Result<FocusStats, String> {
-    let db = lock_db(&state)?;
-    FocusRepo::stats(&db, from_ms, to_ms).map_err(err_to_string)
+    FocusRepo::stats(&state.db, from_ms, to_ms).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -416,8 +396,7 @@ pub fn undo_history(
     state: State<'_, AppState>,
     limit: Option<u32>,
 ) -> Result<Vec<BatchUndoEntry>, String> {
-    let db = lock_db(&state)?;
-    PlanningEngine::list_undo_history(&db, limit.unwrap_or(20)).map_err(err_to_string)
+    PlanningEngine::list_undo_history(&state.db, limit.unwrap_or(20)).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -425,26 +404,22 @@ pub fn undo_batch(
     state: State<'_, AppState>,
     batch_id: Option<String>,
 ) -> Result<UndoSummary, String> {
-    let db = lock_db(&state)?;
-    PlanningEngine::undo_batch(&db, batch_id.as_deref()).map_err(err_to_string)
+    PlanningEngine::undo_batch(&state.db, batch_id.as_deref()).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn theme_get(state: State<'_, AppState>) -> Result<ThemeConfig, String> {
-    let db = lock_db(&state)?;
-    ThemeRepo::load_theme(&db).map_err(err_to_string)
+    ThemeRepo::load_theme(&state.db).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn theme_save(state: State<'_, AppState>, config: ThemeConfig) -> Result<ThemeConfig, String> {
-    let db = lock_db(&state)?;
-    ThemeRepo::save_theme(&db, &config).map_err(err_to_string)
+    ThemeRepo::save_theme(&state.db, &config).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn theme_export_json(state: State<'_, AppState>) -> Result<String, String> {
-    let db = lock_db(&state)?;
-    ThemeRepo::load_theme(&db)
+    ThemeRepo::load_theme(&state.db)
         .map(|cfg| cfg.export_json())
         .map_err(err_to_string)
 }
@@ -452,14 +427,12 @@ pub fn theme_export_json(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 pub fn theme_import_json(state: State<'_, AppState>, raw: String) -> Result<ThemeConfig, String> {
     let cfg = ThemeConfig::import_json(&raw).map_err(err_to_string)?;
-    let db = lock_db(&state)?;
-    ThemeRepo::save_theme(&db, &cfg).map_err(err_to_string)
+    ThemeRepo::save_theme(&state.db, &cfg).map_err(err_to_string)
 }
 
 #[tauri::command]
 pub fn local_appearance_get(state: State<'_, AppState>) -> Result<LocalAppearanceConfig, String> {
-    let db = lock_db(&state)?;
-    ThemeRepo::load_local_appearance(&db).map_err(err_to_string)
+    ThemeRepo::load_local_appearance(&state.db).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -467,8 +440,7 @@ pub fn local_appearance_save(
     state: State<'_, AppState>,
     config: LocalAppearanceConfig,
 ) -> Result<LocalAppearanceConfig, String> {
-    let db = lock_db(&state)?;
-    ThemeRepo::save_local_appearance(&db, &config).map_err(err_to_string)
+    ThemeRepo::save_local_appearance(&state.db, &config).map_err(err_to_string)
 }
 
 #[cfg(test)]

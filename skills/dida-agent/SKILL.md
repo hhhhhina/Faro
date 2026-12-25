@@ -93,6 +93,7 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
   - `--repeat` accepts a `RecurrenceRule` JSON string or presets: `daily`, `weekly:1,3,5`, `cn_workday`, `cn_holiday`.
 - `dida update <ID> [--title <T>] [--notes <TEXT>] [--list <NAME_OR_ID>|--clear-list] [--priority P] [--start <DT>] [--end <DT>] [--all-day|--no-all-day] [--tag <TAG>...] [--remind <SPEC>...] [--repeat <RULE>|--clear-repeat] [--dry-run] [--strict] --json`
 - `dida done <ID> [--occurrence YYYY-MM-DD] [--dry-run] [--strict] --json`
+  - On a recurring task, omitting `--occurrence` automatically resolves the pending occurrence (earliest pending occurrence in `anchor..=today`, or `start_date`) and records a `task_occurrences` row so the master task stays `todo` instead of completing the entire series. Pass `--occurrence YYYY-MM-DD` to complete a specific occurrence, or errors with exit code `2` if no anchor/occurrence can be resolved.
 - `dida reschedule <ID> [--start <DT>] [--end <DT>] [--date <DATE>] [--dry-run] [--strict] --json`
 - `dida delete <ID> [--dry-run] [--strict] --json`
 - `dida undo [BATCH_ID] --json` — Reverts the specified batch, or the latest un-reverted batch if omitted. Calling `undo` twice on the same `batch_id` exits with code `2`.

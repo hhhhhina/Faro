@@ -162,8 +162,23 @@ pub struct UpdateHabitInput {
     pub section: Option<HabitSection>,
     pub frequency: Option<HabitFrequency>,
     pub target_count: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::models::deserialize_double_option"
+    )]
     pub color: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::models::deserialize_double_option"
+    )]
     pub icon: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::models::deserialize_double_option"
+    )]
     pub reminder_time: Option<Option<String>>,
     pub sort_order: Option<i64>,
 }

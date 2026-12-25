@@ -35,7 +35,9 @@ impl TaskRepo {
         validate_date_range(input.start_date.as_deref(), input.end_date.as_deref())?;
         validate_time_range(input.start_at, input.end_at)?;
         validate_timezone_opt(input.timezone.as_deref())?;
-        validate_json_opt("recurrence_rule_json", input.recurrence_rule_json.as_deref())?;
+        if let Some(raw) = input.recurrence_rule_json.as_deref() {
+            crate::recurrence::RecurrenceRule::from_json(raw)?;
+        }
         for reminder in &input.reminders {
             validate_hhmm_opt(reminder.fixed_time.as_deref())?;
         }
@@ -275,7 +277,9 @@ impl TaskRepo {
         }
 
         if let Some(recurrence_rule_json) = input.recurrence_rule_json {
-            validate_json_opt("recurrence_rule_json", recurrence_rule_json.as_deref())?;
+            if let Some(raw) = recurrence_rule_json.as_deref() {
+                crate::recurrence::RecurrenceRule::from_json(raw)?;
+            }
             patch.insert("recurrence_rule_json".into(), json!(recurrence_rule_json));
             task.recurrence_rule_json = recurrence_rule_json;
         }
@@ -408,6 +412,7 @@ impl TaskRepo {
         let mut clauses: Vec<String> = Vec::new();
         let mut binds: Vec<SqlValue> = Vec::new();
         let mut date_cutoff: Option<NaiveDate> = None;
+        let mut projection_window: Option<(NaiveDate, NaiveDate)> = None;
 
         match &filter.view {
             Some(TaskView::Inbox) => {
@@ -418,6 +423,7 @@ impl TaskRepo {
             Some(TaskView::Today { date }) => {
                 let target = parse_date_strict("today date", date)?;
                 date_cutoff = Some(target);
+                projection_window = Some((target, target));
                 clauses.push("t.deleted_at IS NULL".into());
                 clauses.push("t.status = 'todo'".into());
                 let idx = binds.len() + 1;
@@ -435,6 +441,7 @@ impl TaskRepo {
                 let end = start + Duration::days(6);
                 let end_str = end.format("%Y-%m-%d").to_string();
                 date_cutoff = Some(end);
+                projection_window = Some((start, end));
                 clauses.push("t.deleted_at IS NULL".into());
                 clauses.push("t.status = 'todo'".into());
                 let idx = binds.len() + 1;
@@ -533,6 +540,7 @@ impl TaskRepo {
             .query_map(params_from_iter(binds.iter()), map_task_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut tasks = Vec::with_capacity(rows.len());
+        let holiday_cal = projection_window.map(|_| crate::recurrence::HolidayCalendar::bundled());
         for row in rows {
             let task = row?;
             if let Some(cutoff) = date_cutoff {
@@ -546,6 +554,24 @@ impl TaskRepo {
                         if local > cutoff {
                             continue;
                         }
+                    }
+                }
+            }
+            if let (Some((win_from, win_to)), Some(ref cal), Some(rule_json)) = (
+                projection_window,
+                &holiday_cal,
+                task.recurrence_rule_json.as_deref(),
+            ) {
+                let rule = crate::recurrence::RecurrenceRule::from_json(rule_json)?;
+                if !matches!(rule, crate::recurrence::RecurrenceRule::AfterCompletion { .. }) {
+                    let occs = crate::recurrence::RecurrenceEngine::project_occurrences_with_conn(
+                        conn, &task, win_from, win_to, cal,
+                    )?;
+                    if !occs
+                        .iter()
+                        .any(|o| o.status == crate::recurrence::OccurrenceStatus::Todo)
+                    {
+                        continue;
                     }
                 }
             }
@@ -712,39 +738,71 @@ impl TaskRepo {
             let hlc = db.next_hlc();
 
             let mut stmt = tx.prepare(
-                "WITH RECURSIVE subtree(id, completed_at) AS (
-                    SELECT id, completed_at FROM tasks WHERE id = ?1 AND deleted_at = ?2
+                "WITH RECURSIVE subtree(id, completed_at, list_id) AS (
+                    SELECT id, completed_at, list_id FROM tasks WHERE id = ?1 AND deleted_at = ?2
                     UNION ALL
-                    SELECT t.id, t.completed_at FROM tasks t
+                    SELECT t.id, t.completed_at, t.list_id FROM tasks t
                     JOIN subtree s ON t.parent_task_id = s.id
                     WHERE t.deleted_at = ?2
                 )
-                SELECT id, completed_at FROM subtree",
+                SELECT id, completed_at, list_id FROM subtree",
             )?;
             let to_restore = stmt
                 .query_map(params![id, parent_deleted_at], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
 
-            for (task_id, completed_at) in &to_restore {
+            for (task_id, completed_at, list_id) in &to_restore {
                 let restored_status = if completed_at.is_some() {
                     TaskStatus::Done
                 } else {
                     TaskStatus::Todo
                 };
-                tx.execute(
-                    "UPDATE tasks SET status = ?1, deleted_at = NULL, updated_at = ?2 WHERE id = ?3",
-                    params![restored_status.as_str(), now, task_id],
-                )?;
-                let patch = json!({
-                    "status": restored_status.as_str(),
-                    "deleted_at": Value::Null,
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
+                let detach_list = match list_id.as_deref() {
+                    Some(lid) => {
+                        let list_del: Option<Option<i64>> = tx
+                            .query_row(
+                                "SELECT deleted_at FROM lists WHERE id = ?1",
+                                [lid],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        !matches!(list_del, Some(None))
+                    }
+                    None => false,
+                };
+                if detach_list {
+                    tx.execute(
+                        "UPDATE tasks SET status = ?1, list_id = NULL, deleted_at = NULL, updated_at = ?2 WHERE id = ?3",
+                        params![restored_status.as_str(), now, task_id],
+                    )?;
+                    let patch = json!({
+                        "status": restored_status.as_str(),
+                        "list_id": Value::Null,
+                        "deleted_at": Value::Null,
+                        "updated_at": now,
+                    })
+                    .to_string();
+                    DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
+                } else {
+                    tx.execute(
+                        "UPDATE tasks SET status = ?1, deleted_at = NULL, updated_at = ?2 WHERE id = ?3",
+                        params![restored_status.as_str(), now, task_id],
+                    )?;
+                    let patch = json!({
+                        "status": restored_status.as_str(),
+                        "deleted_at": Value::Null,
+                        "updated_at": now,
+                    })
+                    .to_string();
+                    DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
+                }
 
                 restore_matching_reminders(tx, db.device_id(), hlc, task_id, parent_deleted_at, now)?;
             }
@@ -1350,14 +1408,6 @@ fn validate_timezone_opt(tz: Option<&str>) -> Result<()> {
     if let Some(name) = tz {
         name.parse::<Tz>()
             .map_err(|_| DidaError::Validation(format!("invalid timezone '{name}'")))?;
-    }
-    Ok(())
-}
-
-fn validate_json_opt(field: &str, raw: Option<&str>) -> Result<()> {
-    if let Some(text) = raw {
-        serde_json::from_str::<Value>(text)
-            .map_err(|e| DidaError::Validation(format!("invalid {field} JSON: {e}")))?;
     }
     Ok(())
 }
@@ -2016,5 +2066,138 @@ mod tests {
             .unwrap_err(),
             DidaError::Validation(_)
         ));
+    }
+
+    #[test]
+    fn monday_only_recurring_task_completed_on_monday_is_hidden_on_tuesday() {
+        use crate::recurrence::{RecurrenceEngine, RecurrenceRule};
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let weekly_monday = RecurrenceRule::Weekly {
+            interval: 1,
+            weekdays: vec![1],
+        };
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Monday Standup".into(),
+                start_date: Some("2026-12-28".into()),
+                is_all_day: true,
+                recurrence_rule_json: Some(weekly_monday.to_json().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Visible on Monday before completion
+        let mon_before = TaskRepo::list(&db, TaskFilter::today("2026-12-28")).unwrap();
+        assert_eq!(mon_before.len(), 1);
+
+        // Complete Monday occurrence
+        RecurrenceEngine::complete_occurrence(&db, &task.id, "2026-12-28", 1_766_900_000_000)
+            .unwrap();
+
+        // Hidden on Monday after completion and hidden on Tuesday (no overdue flash)
+        assert!(TaskRepo::list(&db, TaskFilter::today("2026-12-28"))
+            .unwrap()
+            .is_empty());
+        assert!(TaskRepo::list(&db, TaskFilter::today("2026-12-29"))
+            .unwrap()
+            .is_empty());
+
+        // Still visible in Next7Days starting Tuesday because next Monday 2027-01-04 is pending
+        let next7 = TaskRepo::list(&db, TaskFilter::next_7_days("2026-12-29")).unwrap();
+        assert_eq!(next7.len(), 1);
+        assert_eq!(next7[0].id, task.id);
+
+        // Hidden in Next7Days window covering Tue..Sun only if skipped or no todo occurrence in window
+        let next_week_check = TaskRepo::list(&db, TaskFilter::today("2027-01-04")).unwrap();
+        assert_eq!(next_week_check.len(), 1);
+    }
+
+    #[test]
+    fn invalid_recurrence_rule_json_is_rejected_on_create_and_update() {
+        let db = DidaDb::open_in_memory().unwrap();
+        for bad in ["{}", r#"{"type":"daily","interval":0}"#, "not-json"] {
+            let err = TaskRepo::create(
+                &db,
+                CreateTaskInput {
+                    title: "Invalid Repeat".into(),
+                    recurrence_rule_json: Some(bad.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, DidaError::Validation(_)),
+                "expected Validation error for {bad}, got {err:?}"
+            );
+        }
+
+        let valid = TaskRepo::create(&db, CreateTaskInput::title("Valid Task")).unwrap();
+        for bad in ["{}", r#"{"type":"daily","interval":0}"#, "not-json"] {
+            let err = TaskRepo::update(
+                &db,
+                &valid.id,
+                UpdateTaskInput {
+                    recurrence_rule_json: Some(Some(bad.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, DidaError::Validation(_)),
+                "expected Validation error on update for {bad}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restoring_task_whose_list_was_deleted_detaches_list_id_to_inbox() {
+        use crate::{CreateListInput, ListRepo};
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let list = ListRepo::create_list(
+            &db,
+            CreateListInput {
+                name: "Temp Project".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Project Task".into(),
+                list_id: Some(list.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::soft_delete(&db, &task.id).unwrap();
+        ListRepo::delete_list(&db, &list.id).unwrap();
+
+        TaskRepo::restore(&db, &task.id).unwrap();
+        let restored = TaskRepo::get(&db, &task.id).unwrap();
+        assert_eq!(restored.status, TaskStatus::Todo);
+        assert!(restored.list_id.is_none());
+
+        let inbox_ids: Vec<String> = TaskRepo::list(&db, TaskFilter::inbox())
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(inbox_ids.contains(&task.id));
+
+        let sync_patch: String = db
+            .conn()
+            .query_row(
+                "SELECT patch_json FROM sync_ops WHERE entity_type = 'task' AND entity_id = ?1 ORDER BY hlc_ts DESC, rowid DESC LIMIT 1",
+                [task.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let patch_val: serde_json::Value = serde_json::from_str(&sync_patch).unwrap();
+        assert!(patch_val.get("list_id").is_some_and(|v| v.is_null()));
     }
 }

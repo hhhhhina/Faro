@@ -13,6 +13,7 @@ use dida_core::{
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(100);
 const EXEC_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 const EXEC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct IpcConnectionInfo {
@@ -27,7 +28,8 @@ enum IpcAttempt {
 }
 
 pub fn execute_command(db_override: Option<&Path>, command: IpcCommand) -> IpcExecOutcome {
-    let explicit_db = db_override.is_some() || std::env::var_os("DIDA_DB_PATH").is_some();
+    let explicit_db =
+        db_override.is_some() || std::env::var_os("DIDA_DB_PATH").is_some_and(|v| !v.is_empty());
 
     if let Some(ipc_path) = resolve_ipc_file_path(explicit_db) {
         let req = IpcExecRequest {
@@ -129,7 +131,12 @@ fn try_ipc_exec(ipc_path: &Path, request: &IpcExecRequest) -> IpcAttempt {
         None,
         HEALTH_TIMEOUT,
     )
-    .map(|(status, _)| status == 200)
+    .map(|(status, body)| {
+        status == 200
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .map(|val| val["ok"] == true && val["app"] == "didalike")
+                .unwrap_or(false)
+    })
     .unwrap_or(false);
     if !health_ok {
         return IpcAttempt::Unavailable;
@@ -235,7 +242,15 @@ fn send_on_stream(
     stream.flush()?;
 
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
+    stream
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "HTTP response exceeds maximum size",
+        ));
+    }
     parse_http_response(&raw)
 }
 

@@ -53,7 +53,7 @@ pub fn run() {
             let db_path = resolve_db_path()?;
             let ipc_path = resolve_ipc_file_path()?;
 
-            let db = Arc::new(Mutex::new(DidaDb::open(&db_path)?));
+            let db = Arc::new(DidaDb::open(&db_path)?);
             let cal = Arc::new(HolidayCalendar::bundled());
 
             let app_handle = app.handle().clone();
@@ -73,6 +73,7 @@ pub fn run() {
             commands::list_update,
             commands::list_delete,
             commands::tasks_list,
+            commands::task_get,
             commands::task_create,
             commands::task_update,
             commands::task_complete,

@@ -406,7 +406,7 @@ fn ipc_client_forwards_exec_with_bearer_token_when_server_is_alive() {
                         .unwrap()
                         .push((method.clone(), path.clone(), auth.clone(), body.clone()));
                     if method == "GET" && path == "/health" {
-                        write_http_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+                        write_http_json(&mut stream, "200 OK", r#"{"ok":true,"app":"didalike"}"#);
                     } else if method == "POST" && path == "/v1/exec" {
                         assert_eq!(auth.as_deref(), Some("Bearer secret-test-token-123"));
                         let resp = json!({
@@ -894,4 +894,121 @@ fn batch_update_null_clears_and_datetime_strings_and_list_date_behavior() {
     );
     assert_eq!(bad_upd_out.status.code(), Some(2));
     assert_eq!(parse_json(&bad_upd_out)["ok"], false);
+}
+
+#[test]
+fn foreign_health_server_is_ignored_without_sending_bearer_token_and_falls_back_to_sqlite() {
+    let tmp = TempDir::new("foreign-health");
+    let db_path = tmp.path().join("fallback.db");
+    let ipc_path = tmp.path().join("ipc.json");
+    let token = "never-leak-this-token";
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind foreign server");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let recorded = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+    let recorded_clone = Arc::clone(&recorded);
+
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("set blocking");
+                    let (method, path, headers, _) = read_http_request(&mut stream);
+                    let auth = headers
+                        .iter()
+                        .find(|(k, _)| k == "authorization")
+                        .map(|(_, v)| v.clone());
+                    recorded_clone
+                        .lock()
+                        .unwrap()
+                        .push((method.clone(), path.clone(), auth));
+                    write_http_json(&mut stream, "200 OK", r#"{"status":"other"}"#);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("foreign server accept failed: {err}"),
+            }
+        }
+    });
+
+    std::fs::write(
+        &ipc_path,
+        serde_json::to_string(&json!({
+            "port": port,
+            "token": token,
+            "pid": std::process::id()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (out, _) = run_dida(
+        &[
+            "--db",
+            db_path.to_str().unwrap(),
+            "add",
+            "Fallback Task",
+            "--start",
+            "2026-12-25",
+            "--json",
+        ],
+        &[("DIDA_IPC_FILE", ipc_path.to_str().unwrap())],
+        None,
+    );
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("foreign server thread");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resp = parse_json(&out);
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["data"]["task"]["title"], "Fallback Task");
+    assert!(db_path.exists(), "expected fallback to local SQLite DB");
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 1, "only GET /health should be contacted: {reqs:?}");
+    assert_eq!(reqs[0].0, "GET");
+    assert_eq!(reqs[0].1, "/health");
+    assert!(reqs[0].2.is_none(), "Bearer token must never be sent to foreign server");
+}
+
+#[test]
+fn batch_stdin_strips_utf8_bom_prefix() {
+    let tmp = TempDir::new("bom-batch");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    let mut payload = b"\xef\xbb\xbf".to_vec();
+    payload.extend_from_slice(
+        serde_json::to_vec(&json!([
+            { "op": "add", "title": "BOM Task", "start_date": "2026-12-25" }
+        ]))
+        .unwrap()
+        .as_slice(),
+    );
+
+    let (out, _) = run_dida(
+        &["--db", db_str, "--json", "batch", "--stdin"],
+        &[],
+        Some(&payload),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let resp = parse_json(&out);
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["data"]["op_count"], 1);
 }

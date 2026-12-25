@@ -454,9 +454,80 @@ pub fn execute_batch(
                         applied_ids.push(id);
                     }
                     None => {
-                        tracker.record_task_before(&tx, &id)?;
-                        let task = TaskRepo::complete_in_tx(&tx, &device_id, &mut alloc_hlc, &id)?;
-                        applied_ids.push(task.id);
+                        let current = TaskRepo::get_with_conn(&tx, &id)?;
+                        if current.recurrence_rule_json.is_some() {
+                            let task_zone = current
+                                .timezone
+                                .as_deref()
+                                .and_then(|s| parse_tz(s).ok())
+                                .unwrap_or(zone);
+                            let today =
+                                ms_to_local_date(Utc::now().timestamp_millis(), task_zone);
+                            let anchor = current
+                                .start_date
+                                .as_deref()
+                                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                                .or_else(|| {
+                                    current.start_at.map(|ms| ms_to_local_date(ms, task_zone))
+                                });
+                            let resolved_key = if let Some(anchor_date) = anchor {
+                                let from = anchor_date.max(
+                                    today
+                                        .checked_sub_signed(Duration::days(3650))
+                                        .unwrap_or(anchor_date),
+                                );
+                                let pending_in_range = if from <= today {
+                                    RecurrenceEngine::project_occurrences_with_conn(
+                                        &tx, &current, from, today, cal,
+                                    )?
+                                    .into_iter()
+                                    .find(|o| {
+                                        o.status == crate::recurrence::OccurrenceStatus::Todo
+                                    })
+                                    .map(|o| o.occurrence_key)
+                                } else {
+                                    None
+                                };
+                                pending_in_range.or_else(|| {
+                                    current
+                                        .start_date
+                                        .clone()
+                                        .or_else(|| Some(anchor_date.format("%Y-%m-%d").to_string()))
+                                })
+                            } else {
+                                None
+                            };
+                            let Some(key) = resolved_key else {
+                                return Err(DidaError::Validation(
+                                    "recurring task requires --occurrence YYYY-MM-DD".into(),
+                                ));
+                            };
+                            let subtree_ids = tracker.record_subtree_before(&tx, &id)?;
+                            tracker.record_occurrence_before(&tx, &id, &key)?;
+                            let completed_at = Utc::now().timestamp_millis();
+                            let res = RecurrenceEngine::complete_occurrence_in_tx(
+                                &tx,
+                                &device_id,
+                                &mut alloc_hlc,
+                                &id,
+                                &key,
+                                completed_at,
+                            )?;
+                            for sid in subtree_ids {
+                                tracker.touched_task_ids.insert(sid);
+                            }
+                            if res.already_completed {
+                                warnings.push(format!(
+                                    "occurrence {id}:{key} was already completed"
+                                ));
+                            }
+                            applied_ids.push(id);
+                        } else {
+                            tracker.record_task_before(&tx, &id)?;
+                            let task =
+                                TaskRepo::complete_in_tx(&tx, &device_id, &mut alloc_hlc, &id)?;
+                            applied_ids.push(task.id);
+                        }
                     }
                 }
             }
@@ -1447,4 +1518,107 @@ fn fetch_occurrence_snap(
     )
     .optional()
     .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recurrence::RecurrenceRule;
+    use crate::TaskFilter;
+
+    #[test]
+    fn batch_done_without_occurrence_key_completes_occurrence_and_keeps_recurring_master_todo() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let recurring = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Daily Review".into(),
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                timezone: Some("Asia/Shanghai".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: 1 }.to_json().unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res = execute_batch(
+            &db,
+            vec![BatchOp::Done {
+                id: recurring.id.clone(),
+                occurrence_key: None,
+            }],
+            "cli",
+            "complete recurring without key",
+            false,
+            false,
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap();
+        assert!(res.batch_id.is_some());
+
+        let master = TaskRepo::get(&db, &recurring.id).unwrap();
+        assert_eq!(master.status, TaskStatus::Todo);
+        assert!(master.completed_at.is_none());
+
+        let occ_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM task_occurrences WHERE task_id = ?1 AND status = 'done' AND deleted_at IS NULL",
+                [recurring.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(occ_count, 1);
+
+        // Undoing the batch restores the occurrence cleanly while keeping master todo.
+        undo_batch(&db, res.batch_id.as_deref()).unwrap();
+        let occ_after_undo: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM task_occurrences WHERE task_id = ?1 AND status = 'done' AND deleted_at IS NULL",
+                [recurring.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(occ_after_undo, 0);
+        assert_eq!(
+            TaskRepo::get(&db, &recurring.id).unwrap().status,
+            TaskStatus::Todo
+        );
+
+        // Unanchored recurring task without occurrence_key returns Validation error.
+        let unanchored = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "No Start Date".into(),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: 1 }.to_json().unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = execute_batch(
+            &db,
+            vec![BatchOp::Done {
+                id: unanchored.id.clone(),
+                occurrence_key: None,
+            }],
+            "cli",
+            "unanchored done",
+            false,
+            false,
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap_err();
+        assert!(matches!(err, DidaError::Validation(_)));
+        assert_eq!(TaskRepo::list(&db, TaskFilter::all()).unwrap().len(), 2);
+    }
 }

@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ pub struct IpcServer {
 impl IpcServer {
     pub fn start(
         ipc_file_path: PathBuf,
-        db: Arc<Mutex<DidaDb>>,
+        db: Arc<DidaDb>,
         cal: Arc<HolidayCalendar>,
         on_mutated: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
@@ -202,7 +202,7 @@ struct ParsedHttpRequest {
 fn handle_connection(
     mut stream: TcpStream,
     expected_token: &str,
-    db: &Arc<Mutex<DidaDb>>,
+    db: &Arc<DidaDb>,
     cal: &Arc<HolidayCalendar>,
     on_mutated: &Arc<dyn Fn() + Send + Sync>,
 ) -> io::Result<()> {
@@ -253,20 +253,7 @@ fn handle_connection(
                 }
             };
 
-            let outcome = {
-                let guard = match db.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => {
-                        return write_envelope(
-                            &mut stream,
-                            500,
-                            "Internal Server Error",
-                            &CliEnvelope::<serde_json::Value>::err_msg("database mutex poisoned"),
-                        );
-                    }
-                };
-                execute_ipc_command(&guard, cal, exec_req.command)
-            };
+            let outcome = execute_ipc_command(db, cal, exec_req.command);
 
             if outcome.mutated {
                 on_mutated();
@@ -573,7 +560,7 @@ mod tests {
     #[test]
     fn ipc_server_rejects_unauthorized_and_executes_authorized_batch_triggering_callback() {
         let ipc_path = temp_ipc_path("auth-batch");
-        let db = Arc::new(Mutex::new(DidaDb::open_in_memory().unwrap()));
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let changes = Arc::new(AtomicUsize::new(0));
         let changes_cb = Arc::clone(&changes);
@@ -670,8 +657,7 @@ mod tests {
         assert_eq!(changes.load(Ordering::SeqCst), 1);
 
         {
-            let guard = db.lock().unwrap();
-            let tasks = TaskRepo::list(&guard, TaskFilter::all()).unwrap();
+            let tasks = TaskRepo::list(&db, TaskFilter::all()).unwrap();
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].title, "下午茶评审与架构同步");
         }
@@ -735,7 +721,7 @@ mod tests {
     #[test]
     fn ipc_server_matches_dida_cli_wire_format_and_preserves_non_zero_errors() {
         let ipc_path = temp_ipc_path("wire");
-        let db = Arc::new(Mutex::new(DidaDb::open_in_memory().unwrap()));
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let changes = Arc::new(AtomicUsize::new(0));
         let changes_cb = Arc::clone(&changes);
@@ -796,6 +782,87 @@ mod tests {
         std::fs::write(&ipc_path, serde_json::to_vec(&replacement).unwrap()).unwrap();
         drop(server);
         assert!(ipc_path.exists(), "Drop must not delete a newer instance's ipc.json");
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_server_preserves_double_option_null_clears_over_http() {
+        use dida_core::{CreateListInput, ListRepo, RecurrenceRule, UpdateTaskInput};
+
+        let ipc_path = temp_ipc_path("null-clear");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let list = ListRepo::create_list(
+            &db,
+            CreateListInput {
+                name: "Work".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Recurring Work Task".into(),
+                list_id: Some(list.id.clone()),
+                notes_md: "keep notes".into(),
+                start_date: Some("2026-12-25".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: 1 }.to_json().unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let changes = Arc::new(AtomicUsize::new(0));
+        let changes_cb = Arc::clone(&changes);
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(move || {
+                changes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+
+        let update_req = IpcExecRequest {
+            command: IpcCommand::Update {
+                id: task.id.clone(),
+                patch: UpdateTaskInput {
+                    list_id: Some(None),
+                    recurrence_rule_json: Some(None),
+                    ..Default::default()
+                },
+                list_name: None,
+                dry_run: false,
+                strict: false,
+                tz: "Asia/Shanghai".into(),
+            },
+        };
+        let bytes = serde_json::to_vec(&update_req).unwrap();
+        let (status, body) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&bytes),
+        );
+        assert_eq!(status, 200);
+        let env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert!(env.ok, "expected ok envelope, got {env:?}");
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+        let updated = TaskRepo::get(&db, &task.id).unwrap();
+        assert!(updated.list_id.is_none(), "expected list_id cleared to None");
+        assert!(
+            updated.recurrence_rule_json.is_none(),
+            "expected recurrence_rule_json cleared to None"
+        );
+        assert_eq!(updated.notes_md, "keep notes");
+
+        drop(server);
         let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
     }
 }

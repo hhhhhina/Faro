@@ -65,6 +65,37 @@ impl PlanningEngine {
             if task.is_all_day || task.start_at.is_none() {
                 let mut occs =
                     RecurrenceEngine::project_occurrences_with_conn(&conn, task, from, to, cal)?;
+                if task.is_all_day
+                    && !is_recurring
+                    && occs.is_empty()
+                    && !crate::recurrence::projector::has_stored_occurrence(&conn, &task.id)?
+                {
+                    if let (Some(sd_raw), Some(ed_raw)) =
+                        (task.start_date.as_deref(), task.end_date.as_deref())
+                    {
+                        if let (Ok(sd), Ok(ed)) = (
+                            NaiveDate::parse_from_str(sd_raw, "%Y-%m-%d"),
+                            NaiveDate::parse_from_str(ed_raw, "%Y-%m-%d"),
+                        ) {
+                            if sd <= to && ed >= from {
+                                let status = if task.status == TaskStatus::Done {
+                                    OccurrenceStatus::Done
+                                } else {
+                                    OccurrenceStatus::Todo
+                                };
+                                occs.push(ProjectedOccurrence {
+                                    task_id: task.id.clone(),
+                                    occurrence_key: sd_raw.to_string(),
+                                    start_date: sd,
+                                    start_at: None,
+                                    end_at: None,
+                                    status,
+                                    is_virtual: true,
+                                });
+                            }
+                        }
+                    }
+                }
                 for occ in &mut occs {
                     if !is_recurring
                         && task.status == TaskStatus::Done
@@ -854,6 +885,49 @@ mod tests {
             PlanningEngine::undo_batch(&db, None),
             Err(DidaError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn multi_day_all_day_task_appears_when_range_starts_after_start_date() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let multi = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Conference".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-20".into()),
+                end_date: Some("2026-12-30".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let data = PlanningEngine::calendar_range(
+            &db,
+            d(2026, 12, 25),
+            d(2026, 12, 27),
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(data.all_day_items.len(), 1);
+        assert_eq!(data.all_day_items[0].task_id, multi.id);
+        assert_eq!(data.all_day_items[0].start_date, d(2026, 12, 20));
+        assert_eq!(data.all_day_items[0].status, OccurrenceStatus::Todo);
+
+        // Outside the spanning window -> empty
+        let after = PlanningEngine::calendar_range(
+            &db,
+            d(2026, 12, 31),
+            d(2027, 1, 2),
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap();
+        assert!(after.all_day_items.is_empty());
     }
 
     #[test]
