@@ -138,13 +138,6 @@ impl RecurrenceEngine {
 
             for scheduled_date in candidates {
                 let key = format_date(scheduled_date);
-                let (proj_start_at, proj_end_at) = project_timestamps(
-                    anchor_date,
-                    scheduled_date,
-                    task.start_at,
-                    task.end_at,
-                    task.timezone.as_deref(),
-                );
 
                 if let Some(row) = stored.remove(&key) {
                     let effective_date = match row.override_start_date.as_deref() {
@@ -152,17 +145,31 @@ impl RecurrenceEngine {
                         None => scheduled_date,
                     };
                     if effective_date >= from && effective_date <= to {
+                        let (start_at, end_at) = resolve_override_timestamps(
+                            Some(anchor_date),
+                            effective_date,
+                            task,
+                            row.override_start_at,
+                            row.override_end_at,
+                        );
                         results.push(ProjectedOccurrence {
                             task_id: task.id.clone(),
                             occurrence_key: key,
                             start_date: effective_date,
-                            start_at: row.override_start_at.or(proj_start_at),
-                            end_at: row.override_end_at.or(proj_end_at),
+                            start_at,
+                            end_at,
                             status: row.status,
                             is_virtual: false,
                         });
                     }
                 } else {
+                    let (proj_start_at, proj_end_at) = project_timestamps(
+                        anchor_date,
+                        scheduled_date,
+                        task.start_at,
+                        task.end_at,
+                        task.timezone.as_deref(),
+                    );
                     results.push(ProjectedOccurrence {
                         task_id: task.id.clone(),
                         occurrence_key: key,
@@ -185,22 +192,19 @@ impl RecurrenceEngine {
                 None => scheduled_date,
             };
             if effective_date >= from && effective_date <= to {
-                let (proj_start_at, proj_end_at) = match anchor {
-                    Some(anchor_date) => project_timestamps(
-                        anchor_date,
-                        scheduled_date,
-                        task.start_at,
-                        task.end_at,
-                        task.timezone.as_deref(),
-                    ),
-                    None => (None, None),
-                };
+                let (start_at, end_at) = resolve_override_timestamps(
+                    anchor,
+                    effective_date,
+                    task,
+                    row.override_start_at,
+                    row.override_end_at,
+                );
                 results.push(ProjectedOccurrence {
                     task_id: task.id.clone(),
                     occurrence_key: row.occurrence_key,
                     start_date: effective_date,
-                    start_at: row.override_start_at.or(proj_start_at),
-                    end_at: row.override_end_at.or(proj_end_at),
+                    start_at,
+                    end_at,
                     status: row.status,
                     is_virtual: false,
                 });
@@ -909,6 +913,37 @@ fn resolve_anchor_date(
         return parse_date_strict("start_date", raw).map(Some);
     }
     Ok(start_at.map(|ts| timestamp_to_local_date(ts, timezone)))
+}
+
+fn resolve_override_timestamps(
+    anchor: Option<NaiveDate>,
+    effective_date: NaiveDate,
+    task: &Task,
+    override_start_at: Option<i64>,
+    override_end_at: Option<i64>,
+) -> (Option<i64>, Option<i64>) {
+    let (proj_start_at, proj_end_at) = match anchor {
+        Some(anchor_date) => project_timestamps(
+            anchor_date,
+            effective_date,
+            task.start_at,
+            task.end_at,
+            task.timezone.as_deref(),
+        ),
+        None => (None, None),
+    };
+
+    let start_at = override_start_at.or(proj_start_at);
+    let end_at = match (override_start_at, override_end_at) {
+        (_, Some(oe)) => Some(oe),
+        (Some(os), None) => match (task.start_at, task.end_at) {
+            (Some(s), Some(e)) => Some(os.saturating_add(e.saturating_sub(s))),
+            _ => None,
+        },
+        (None, None) => proj_end_at,
+    };
+
+    (start_at, end_at)
 }
 
 fn project_timestamps(

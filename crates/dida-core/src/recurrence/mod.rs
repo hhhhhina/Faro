@@ -1081,4 +1081,106 @@ mod tests {
         .unwrap();
         assert_eq!(db.current_hlc(), hlc_after_first);
     }
+
+    #[test]
+    fn partial_override_on_timed_recurring_task_projects_consistent_timestamps() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let duration_ms = 60 * 60 * 1000;
+        let base_start = Shanghai
+            .with_ymd_and_hms(2026, 12, 28, 9, 30, 0) // Monday
+            .unwrap()
+            .timestamp_millis();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Timed Weekly Standup".into(),
+                start_date: Some("2026-12-28".into()),
+                start_at: Some(base_start),
+                end_at: Some(base_start + duration_ms),
+                timezone: Some("Asia/Shanghai".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Weekly {
+                        interval: 1,
+                        weekdays: vec![1],
+                    }
+                    .to_json()
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. Date-only override: timestamps shift to 2026-12-30 09:30..10:30.
+        RecurrenceEngine::override_occurrence(
+            &db,
+            &task.id,
+            "2026-12-28",
+            None,
+            None,
+            Some("2026-12-30".into()),
+        )
+        .unwrap();
+        let expected_moved_start = Shanghai
+            .with_ymd_and_hms(2026, 12, 30, 9, 30, 0)
+            .unwrap()
+            .timestamp_millis();
+        // Covers candidate branch (window includes scheduled_date 12-28) and moved-only branch (12-30 only).
+        for (from, to) in [(d(2026, 12, 28), d(2026, 12, 31)), (d(2026, 12, 30), d(2026, 12, 30))] {
+            let occs = RecurrenceEngine::project_occurrences(&db, &task, from, to, &cal).unwrap();
+            assert_eq!(occs.len(), 1);
+            assert_eq!(occs[0].start_date, d(2026, 12, 30));
+            assert_eq!(occs[0].start_at, Some(expected_moved_start));
+            assert_eq!(occs[0].end_at, Some(expected_moved_start + duration_ms));
+            assert!(occs[0].end_at.unwrap() > occs[0].start_at.unwrap());
+        }
+
+        // 2. start_at-only override: derives end_at = override_start_at + task duration.
+        let override_start = Shanghai
+            .with_ymd_and_hms(2026, 12, 30, 14, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        RecurrenceEngine::override_occurrence(
+            &db,
+            &task.id,
+            "2026-12-28",
+            Some(override_start),
+            None,
+            Some("2026-12-30".into()),
+        )
+        .unwrap();
+        for (from, to) in [(d(2026, 12, 28), d(2026, 12, 31)), (d(2026, 12, 30), d(2026, 12, 30))] {
+            let occs = RecurrenceEngine::project_occurrences(&db, &task, from, to, &cal).unwrap();
+            assert_eq!(occs.len(), 1);
+            assert_eq!(occs[0].start_date, d(2026, 12, 30));
+            assert_eq!(occs[0].start_at, Some(override_start));
+            assert_eq!(occs[0].end_at, Some(override_start + duration_ms));
+            assert!(occs[0].end_at.unwrap() > occs[0].start_at.unwrap());
+        }
+
+        // 3. end_at-only override: start_at is projected onto effective_date (2026-12-30 09:30).
+        let override_end = Shanghai
+            .with_ymd_and_hms(2026, 12, 30, 11, 15, 0)
+            .unwrap()
+            .timestamp_millis();
+        RecurrenceEngine::override_occurrence(
+            &db,
+            &task.id,
+            "2026-12-28",
+            None,
+            Some(override_end),
+            Some("2026-12-30".into()),
+        )
+        .unwrap();
+        for (from, to) in [(d(2026, 12, 28), d(2026, 12, 31)), (d(2026, 12, 30), d(2026, 12, 30))] {
+            let occs = RecurrenceEngine::project_occurrences(&db, &task, from, to, &cal).unwrap();
+            assert_eq!(occs.len(), 1);
+            assert_eq!(occs[0].start_date, d(2026, 12, 30));
+            assert_eq!(occs[0].start_at, Some(expected_moved_start));
+            assert_eq!(occs[0].end_at, Some(override_end));
+            assert!(occs[0].end_at.unwrap() > occs[0].start_at.unwrap());
+        }
+    }
 }
