@@ -251,6 +251,10 @@ export function applyCssTokensToRoot(
   root.style.setProperty("--bg-dim-opacity", String(dimOpacity));
 }
 
+export interface ThemeUpdateOptions {
+  debounceMs?: number;
+}
+
 export interface ThemeStoreState {
   theme: ThemeConfig;
   localAppearance: LocalAppearanceConfig;
@@ -258,6 +262,7 @@ export interface ThemeStoreState {
   loaded: boolean;
   loading: boolean;
   error: string | null;
+  clearError: () => void;
   loadAppearance: () => Promise<void>;
   applyCssTokens: (
     themeOverride?: ThemeConfig,
@@ -265,6 +270,7 @@ export interface ThemeStoreState {
   ) => void;
   updateTheme: (
     patch: Partial<ThemeConfig> | ((prev: ThemeConfig) => ThemeConfig),
+    options?: ThemeUpdateOptions,
   ) => Promise<ThemeConfig>;
   applyPreset: (
     presetId: string,
@@ -274,9 +280,94 @@ export interface ThemeStoreState {
     patch:
       | Partial<LocalAppearanceConfig>
       | ((prev: LocalAppearanceConfig) => LocalAppearanceConfig),
+    options?: ThemeUpdateOptions,
   ) => Promise<LocalAppearanceConfig>;
+  flushPendingSaves: () => Promise<void>;
   importThemeJson: (raw: string) => Promise<ThemeConfig>;
   exportThemeJson: () => Promise<string>;
+}
+
+let themeSaveSeq = 0;
+let localSaveSeq = 0;
+let themeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let localDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingThemeResolve: ((cfg: ThemeConfig) => void) | null = null;
+let pendingThemeReject: ((err: unknown) => void) | null = null;
+let pendingThemePromise: Promise<ThemeConfig> | null = null;
+let pendingLocalResolve: ((cfg: LocalAppearanceConfig) => void) | null = null;
+let pendingLocalReject: ((err: unknown) => void) | null = null;
+let pendingLocalPromise: Promise<LocalAppearanceConfig> | null = null;
+
+function clearThemeDebounce(settle?: ThemeConfig) {
+  if (themeDebounceTimer !== null) {
+    clearTimeout(themeDebounceTimer);
+    themeDebounceTimer = null;
+  }
+  if (settle && pendingThemeResolve) {
+    const res = pendingThemeResolve;
+    pendingThemeResolve = null;
+    pendingThemeReject = null;
+    pendingThemePromise = null;
+    res(settle);
+  }
+}
+
+function clearLocalDebounce(settle?: LocalAppearanceConfig) {
+  if (localDebounceTimer !== null) {
+    clearTimeout(localDebounceTimer);
+    localDebounceTimer = null;
+  }
+  if (settle && pendingLocalResolve) {
+    const res = pendingLocalResolve;
+    pendingLocalResolve = null;
+    pendingLocalReject = null;
+    pendingLocalPromise = null;
+    res(settle);
+  }
+}
+
+async function persistThemeNow(
+  next: ThemeConfig,
+  set: (partial: Partial<ThemeStoreState>) => void,
+  get: () => ThemeStoreState,
+): Promise<ThemeConfig> {
+  const seq = ++themeSaveSeq;
+  try {
+    const saved = await api.themeSave(next);
+    if (seq === themeSaveSeq) {
+      set({ theme: saved, error: null });
+      applyCssTokensToRoot(saved, get().localAppearance);
+    }
+    return saved;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (seq === themeSaveSeq) {
+      set({ error: message });
+    }
+    throw err;
+  }
+}
+
+async function persistLocalNow(
+  next: LocalAppearanceConfig,
+  set: (partial: Partial<ThemeStoreState>) => void,
+  get: () => ThemeStoreState,
+): Promise<LocalAppearanceConfig> {
+  const seq = ++localSaveSeq;
+  try {
+    const saved = await api.localAppearanceSave(next);
+    if (seq === localSaveSeq) {
+      set({ localAppearance: saved, error: null });
+      applyCssTokensToRoot(get().theme, saved);
+    }
+    return saved;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (seq === localSaveSeq) {
+      set({ error: message });
+    }
+    throw err;
+  }
 }
 
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
@@ -287,15 +378,27 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   loading: false,
   error: null,
 
+  clearError: () => set({ error: null }),
+
   loadAppearance: async () => {
+    const startThemeSeq = themeSaveSeq;
+    const startLocalSeq = localSaveSeq;
     set({ loading: true, error: null });
     try {
       const [theme, localAppearance] = await Promise.all([
         api.themeGet(),
         api.localAppearanceGet(),
       ]);
-      applyCssTokensToRoot(theme, localAppearance);
-      set({ theme, localAppearance, loaded: true, loading: false });
+      const finalTheme = startThemeSeq === themeSaveSeq ? theme : get().theme;
+      const finalLocal =
+        startLocalSeq === localSaveSeq ? localAppearance : get().localAppearance;
+      applyCssTokensToRoot(finalTheme, finalLocal);
+      set({
+        theme: finalTheme,
+        localAppearance: finalLocal,
+        loaded: true,
+        loading: false,
+      });
     } catch (err) {
       applyCssTokensToRoot(get().theme, get().localAppearance);
       set({
@@ -313,7 +416,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     );
   },
 
-  updateTheme: async (patch) => {
+  updateTheme: async (patch, options) => {
     const prev = get().theme;
     const nextRaw = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
     const next: ThemeConfig = {
@@ -321,24 +424,46 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       font_scale: clamp(nextRaw.font_scale, 0.85, 1.35),
       visible_modules: { ...prev.visible_modules, ...nextRaw.visible_modules },
     };
+    const debounceMs = options?.debounceMs ?? 0;
     set({ theme: next, error: null });
     applyCssTokensToRoot(next, get().localAppearance);
-    try {
-      const saved = await api.themeSave(next);
-      set({ theme: saved });
-      applyCssTokensToRoot(saved, get().localAppearance);
-      return saved;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ error: message });
-      throw err;
+
+    if (debounceMs > 0) {
+      if (themeDebounceTimer !== null) {
+        clearTimeout(themeDebounceTimer);
+        themeDebounceTimer = null;
+      }
+      if (!pendingThemePromise) {
+        pendingThemePromise = new Promise<ThemeConfig>((resolve, reject) => {
+          pendingThemeResolve = resolve;
+          pendingThemeReject = reject;
+        });
+      }
+      themeDebounceTimer = setTimeout(() => {
+        themeDebounceTimer = null;
+        const resolve = pendingThemeResolve;
+        const reject = pendingThemeReject;
+        pendingThemeResolve = null;
+        pendingThemeReject = null;
+        pendingThemePromise = null;
+        void persistThemeNow(get().theme, set, get).then(
+          (saved) => resolve?.(saved),
+          (err) => reject?.(err),
+        );
+      }, debounceMs);
+      return pendingThemePromise;
     }
+
+    clearThemeDebounce(next);
+    return persistThemeNow(next, set, get);
   },
 
   applyPreset: async (presetId, preserveModules = true) => {
     const preset = THEME_PRESETS.find((item) => item.id === presetId);
     if (!preset) {
-      throw new Error(`未知主题预设: ${presetId}`);
+      const message = `未知主题预设: ${presetId}`;
+      set({ error: message });
+      throw new Error(message);
     }
     const prev = get().theme;
     return get().updateTheme({
@@ -353,7 +478,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     });
   },
 
-  updateLocalAppearance: async (patch) => {
+  updateLocalAppearance: async (patch, options) => {
     const prev = get().localAppearance;
     const nextRaw = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
     const next: LocalAppearanceConfig = {
@@ -363,30 +488,95 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       window_opacity: clamp(nextRaw.window_opacity, 0, 1),
       widget_styles: { ...prev.widget_styles, ...nextRaw.widget_styles },
     };
+    const debounceMs = options?.debounceMs ?? 0;
     set({ localAppearance: next, error: null });
     applyCssTokensToRoot(get().theme, next);
-    try {
-      const saved = await api.localAppearanceSave(next);
-      set({ localAppearance: saved });
-      applyCssTokensToRoot(get().theme, saved);
-      return saved;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ error: message });
-      throw err;
+
+    if (debounceMs > 0) {
+      if (localDebounceTimer !== null) {
+        clearTimeout(localDebounceTimer);
+        localDebounceTimer = null;
+      }
+      if (!pendingLocalPromise) {
+        pendingLocalPromise = new Promise<LocalAppearanceConfig>((resolve, reject) => {
+          pendingLocalResolve = resolve;
+          pendingLocalReject = reject;
+        });
+      }
+      localDebounceTimer = setTimeout(() => {
+        localDebounceTimer = null;
+        const resolve = pendingLocalResolve;
+        const reject = pendingLocalReject;
+        pendingLocalResolve = null;
+        pendingLocalReject = null;
+        pendingLocalPromise = null;
+        void persistLocalNow(get().localAppearance, set, get).then(
+          (saved) => resolve?.(saved),
+          (err) => reject?.(err),
+        );
+      }, debounceMs);
+      return pendingLocalPromise;
     }
+
+    clearLocalDebounce(next);
+    return persistLocalNow(next, set, get);
+  },
+
+  flushPendingSaves: async () => {
+    const tasks: Array<Promise<unknown>> = [];
+    if (themeDebounceTimer !== null) {
+      clearTimeout(themeDebounceTimer);
+      themeDebounceTimer = null;
+      const resolve = pendingThemeResolve;
+      const reject = pendingThemeReject;
+      pendingThemeResolve = null;
+      pendingThemeReject = null;
+      pendingThemePromise = null;
+      tasks.push(
+        persistThemeNow(get().theme, set, get).then(
+          (saved) => resolve?.(saved),
+          (err) => {
+            reject?.(err);
+          },
+        ),
+      );
+    }
+    if (localDebounceTimer !== null) {
+      clearTimeout(localDebounceTimer);
+      localDebounceTimer = null;
+      const resolve = pendingLocalResolve;
+      const reject = pendingLocalReject;
+      pendingLocalResolve = null;
+      pendingLocalReject = null;
+      pendingLocalPromise = null;
+      tasks.push(
+        persistLocalNow(get().localAppearance, set, get).then(
+          (saved) => resolve?.(saved),
+          (err) => {
+            reject?.(err);
+          },
+        ),
+      );
+    }
+    await Promise.all(tasks);
   },
 
   importThemeJson: async (raw) => {
+    clearThemeDebounce(get().theme);
+    const seq = ++themeSaveSeq;
     set({ error: null });
     try {
       const saved = await api.themeImportJson(raw);
-      set({ theme: saved });
-      applyCssTokensToRoot(saved, get().localAppearance);
+      if (seq === themeSaveSeq) {
+        set({ theme: saved });
+        applyCssTokensToRoot(saved, get().localAppearance);
+      }
       return saved;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      set({ error: message });
+      if (seq === themeSaveSeq) {
+        set({ error: message });
+      }
       throw err;
     }
   },

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Clock,
+  Coffee,
   Play,
   Sparkles,
   Square,
@@ -12,12 +13,14 @@ import {
 import {
   api,
   onDataChanged,
-  type FocusMode,
-  type FocusSession,
   type FocusStats,
   type Task,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import {
+  DEFAULT_MIN_PERSIST_SEC,
+  useFocusStore,
+} from "../stores/focusStore";
 
 export interface PomodoroViewProps {
   refreshSignal?: number;
@@ -30,13 +33,7 @@ const DURATION_PRESETS = [
   { minutes: 50, label: "50 分钟" },
 ];
 
-const BREAK_PRESETS = [
-  { minutes: 5, label: "短休 5m" },
-  { minutes: 15, label: "长休 15m" },
-];
-
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const MIN_PERSIST_SEC = 60;
 
 function formatClock(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -70,20 +67,44 @@ export function PomodoroView({
   const timezone = useAppStore((s) => s.timezone);
   const storeTasks = useAppStore((s) => s.tasks);
 
-  const [availableTasks, setAvailableTasks] = useState<Task[]>([]);
-  const [selectedTaskId, setSelectedTaskId] = useState<string>("");
-  const [customTitle, setCustomTitle] = useState<string>("");
-  const [mode, setMode] = useState<FocusMode>("countdown");
-  const [targetMinutes, setTargetMinutes] = useState<number>(25);
-  const [activeSession, setActiveSession] = useState<FocusSession | null>(null);
-  const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [note, setNote] = useState<string>("");
-  const [stats, setStats] = useState<FocusStats | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<boolean>(false);
+  const phase = useFocusStore((s) => s.phase);
+  const mode = useFocusStore((s) => s.mode);
+  const selectedTaskId = useFocusStore((s) => s.selectedTaskId);
+  const customTitle = useFocusStore((s) => s.customTitle);
+  const targetMinutes = useFocusStore((s) => s.targetMinutes);
+  const shortBreakMinutes = useFocusStore((s) => s.shortBreakMinutes);
+  const longBreakMinutes = useFocusStore((s) => s.longBreakMinutes);
+  const activeSession = useFocusStore((s) => s.activeSession);
+  const elapsedSec = useFocusStore((s) => s.elapsedSec);
+  const note = useFocusStore((s) => s.note);
+  const activeBreakKind = useFocusStore((s) => s.activeBreakKind);
+  const breakRunning = useFocusStore((s) => s.breakRunning);
+  const breakTargetMinutes = useFocusStore((s) => s.breakTargetMinutes);
+  const breakElapsedSec = useFocusStore((s) => s.breakElapsedSec);
+  const justFinishedFocus = useFocusStore((s) => s.justFinishedFocus);
+  const feedback = useFocusStore((s) => s.feedback);
+  const error = useFocusStore((s) => s.error);
+  const busy = useFocusStore((s) => s.busy);
 
-  const startedAtMsRef = useRef<number>(0);
+  const setSelectedTaskId = useFocusStore((s) => s.setSelectedTaskId);
+  const setCustomTitle = useFocusStore((s) => s.setCustomTitle);
+  const setTargetMinutes = useFocusStore((s) => s.setTargetMinutes);
+  const setShortBreakMinutes = useFocusStore((s) => s.setShortBreakMinutes);
+  const setLongBreakMinutes = useFocusStore((s) => s.setLongBreakMinutes);
+  const setNote = useFocusStore((s) => s.setNote);
+  const clearFeedback = useFocusStore((s) => s.clearFeedback);
+  const clearError = useFocusStore((s) => s.clearError);
+  const tick = useFocusStore((s) => s.tick);
+  const startFocus = useFocusStore((s) => s.startFocus);
+  const switchMode = useFocusStore((s) => s.switchMode);
+  const finishFocus = useFocusStore((s) => s.finishFocus);
+  const startBreak = useFocusStore((s) => s.startBreak);
+  const endBreak = useFocusStore((s) => s.endBreak);
+
+  const [availableTasks, setAvailableTasks] = useState<Task[]>([]);
+  const [stats, setStats] = useState<FocusStats | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const tasksSeqRef = useRef(0);
   const statsSeqRef = useRef(0);
   const prevSignalRef = useRef<number | undefined>(refreshSignal);
@@ -100,7 +121,7 @@ export function PomodoroView({
       setAvailableTasks(list);
     } catch (err) {
       if (seq !== tasksSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     }
   }, [timezone]);
 
@@ -113,7 +134,7 @@ export function PomodoroView({
       setStats(result);
     } catch (err) {
       if (seq !== statsSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -153,19 +174,16 @@ export function PomodoroView({
     };
   }, [refreshSignal, loadTasks, loadStats]);
 
-  // Accurate wall-clock elapsed timer that survives mode switches without resetting or drifting
-  const activeSessionId = activeSession?.id ?? null;
+  // Wall-clock tick driven from lifted store so timers survive view switches
+  const isTicking = Boolean(activeSession?.id || breakRunning);
   useEffect(() => {
-    if (!activeSessionId) return;
-    const tick = () => {
-      setElapsedSec(
-        Math.max(0, Math.floor((Date.now() - startedAtMsRef.current) / 1000)),
-      );
-    };
     tick();
-    const timer = window.setInterval(tick, 1000);
+    if (!isTicking) return;
+    const timer = window.setInterval(() => {
+      tick();
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeSessionId]);
+  }, [isTicking, tick]);
 
   const mergedTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -191,112 +209,50 @@ export function PomodoroView({
     return "自由专注";
   }, [customTitle, selectedTask]);
 
+  const isBreakPhase = phase === "break" && breakRunning;
   const targetSec = Math.max(60, Math.round(targetMinutes * 60));
-  const isOvertime = Boolean(
-    activeSession && mode === "countdown" && elapsedSec >= targetSec,
+  const breakTargetSec = Math.max(60, Math.round(breakTargetMinutes * 60));
+
+  const isFocusOvertime = Boolean(
+    !isBreakPhase && activeSession && mode === "countdown" && elapsedSec >= targetSec,
   );
-  const remainingSec = Math.max(0, targetSec - elapsedSec);
-  const displaySec = mode === "countdown" ? remainingSec : elapsedSec;
+  const isBreakDone = Boolean(isBreakPhase && breakElapsedSec >= breakTargetSec);
+
+  const displaySec = isBreakPhase
+    ? Math.max(0, breakTargetSec - breakElapsedSec)
+    : mode === "countdown"
+      ? Math.max(0, targetSec - elapsedSec)
+      : elapsedSec;
 
   const progressRatio = useMemo(() => {
+    if (isBreakPhase) {
+      return Math.min(1, breakElapsedSec / breakTargetSec);
+    }
     if (mode === "countdown") {
       return Math.min(1, elapsedSec / targetSec);
     }
-    // Gentle cyclic flow arc every 60 minutes in count-up mode
     return (elapsedSec % 3600) / 3600;
-  }, [mode, elapsedSec, targetSec]);
+  }, [isBreakPhase, breakElapsedSec, breakTargetSec, mode, elapsedSec, targetSec]);
 
   const ringRadius = 108;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const strokeDashoffset = ringCircumference * (1 - progressRatio);
+  const ringColor = isBreakPhase || isFocusOvertime ? "#10b981" : "var(--accent)";
 
   function handleSelectTask(taskId: string) {
-    setSelectedTaskId(taskId);
     const found = mergedTasks.find((t) => t.id === taskId);
-    if (found) {
-      setCustomTitle(found.title);
-    } else if (!taskId) {
-      setCustomTitle("");
-    }
-  }
-
-  async function handleStart() {
-    if (activeSession || busy) return;
-    setBusy(true);
-    setError(null);
-    setFeedback(null);
-    const now = Date.now();
-    try {
-      const session = await api.focusStart(
-        selectedTaskId || null,
-        effectiveTitle,
-        mode,
-        now,
-      );
-      startedAtMsRef.current = now;
-      setElapsedSec(0);
-      setActiveSession(session);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSwitchMode(nextMode: FocusMode) {
-    if (nextMode === mode) return;
-    setError(null);
-    if (!activeSession) {
-      setMode(nextMode);
-      return;
-    }
-    setBusy(true);
-    try {
-      const updated = await api.focusSwitchMode(activeSession.id, nextMode);
-      setActiveSession(updated);
-      setMode(nextMode);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    setSelectedTaskId(taskId, found?.title);
   }
 
   async function handleFinish() {
-    if (!activeSession || busy) return;
-    setBusy(true);
-    setError(null);
-    const endedAt = Date.now();
-    const finalElapsed = Math.max(
-      elapsedSec,
-      Math.floor((endedAt - startedAtMsRef.current) / 1000),
-    );
-    try {
-      const saved = await api.focusFinish(
-        activeSession.id,
-        endedAt,
-        MIN_PERSIST_SEC,
-        note.trim() || null,
-      );
-      if (saved) {
-        setFeedback(
-          `已记录 ${formatDuration(saved.duration_sec ?? finalElapsed)} 到日历实际专注轨道`,
-        );
-        onSessionLogged?.();
-      } else {
-        setFeedback(`专注时长不足 ${MIN_PERSIST_SEC} 秒，已放弃写入日历`);
-      }
-      setActiveSession(null);
-      setElapsedSec(0);
-      setNote("");
-      await loadStats();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+    const saved = await finishFocus(DEFAULT_MIN_PERSIST_SEC);
+    if (saved) {
+      onSessionLogged?.();
     }
+    await loadStats();
   }
 
+  const visibleError = error || loadError;
   const totalStatsSec = stats?.total_duration_sec ?? 0;
   const countdownShare =
     totalStatsSec > 0
@@ -320,7 +276,7 @@ export function PomodoroView({
             番茄专注
           </h1>
           <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-            自由切换倒计时与正计时心流，完成后自动记录到日历实际时间轨
+            自由切换倒计时与正计时心流；休息阶段不计入专注记录
           </p>
         </div>
 
@@ -334,13 +290,15 @@ export function PomodoroView({
           <button
             type="button"
             role="tab"
-            disabled={busy}
-            aria-selected={mode === "countdown"}
-            onClick={() => void handleSwitchMode("countdown")}
-            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            disabled={busy || isBreakPhase}
+            aria-selected={!isBreakPhase && mode === "countdown"}
+            onClick={() => void switchMode("countdown")}
+            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
-              backgroundColor: mode === "countdown" ? "var(--accent)" : "transparent",
-              color: mode === "countdown" ? "#fff" : "var(--text-secondary)",
+              backgroundColor:
+                !isBreakPhase && mode === "countdown" ? "var(--accent)" : "transparent",
+              color:
+                !isBreakPhase && mode === "countdown" ? "#fff" : "var(--text-secondary)",
             }}
           >
             <Timer size={13} />
@@ -349,13 +307,15 @@ export function PomodoroView({
           <button
             type="button"
             role="tab"
-            disabled={busy}
-            aria-selected={mode === "countup"}
-            onClick={() => void handleSwitchMode("countup")}
-            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            disabled={busy || isBreakPhase}
+            aria-selected={!isBreakPhase && mode === "countup"}
+            onClick={() => void switchMode("countup")}
+            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
-              backgroundColor: mode === "countup" ? "var(--accent)" : "transparent",
-              color: mode === "countup" ? "#fff" : "var(--text-secondary)",
+              backgroundColor:
+                !isBreakPhase && mode === "countup" ? "var(--accent)" : "transparent",
+              color:
+                !isBreakPhase && mode === "countup" ? "#fff" : "var(--text-secondary)",
             }}
           >
             <Sparkles size={13} />
@@ -367,7 +327,7 @@ export function PomodoroView({
       {/* Banners */}
       {feedback && (
         <div
-          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
           style={{
             borderColor: "var(--accent)",
             backgroundColor: "var(--accent-soft)",
@@ -378,18 +338,44 @@ export function PomodoroView({
             <CheckCircle2 size={14} />
             {feedback}
           </span>
-          <button
-            type="button"
-            aria-label="关闭提示"
-            onClick={() => setFeedback(null)}
-            className="rounded p-0.5 hover:bg-black/5"
-          >
-            <X size={13} />
-          </button>
+          <div className="flex items-center gap-2">
+            {justFinishedFocus && !activeSession && !isBreakPhase && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => startBreak("short")}
+                  className="dida-transition rounded-lg px-2 py-1 text-xs font-medium text-white"
+                  style={{ backgroundColor: "#10b981" }}
+                >
+                  开始短休 {shortBreakMinutes}m
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startBreak("long")}
+                  className="dida-transition rounded-lg border px-2 py-1 text-xs font-medium"
+                  style={{
+                    borderColor: "#10b981",
+                    color: "#10b981",
+                    backgroundColor: "var(--bg-elevated)",
+                  }}
+                >
+                  开始长休 {longBreakMinutes}m
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={clearFeedback}
+              className="rounded p-0.5 hover:bg-black/5"
+            >
+              <X size={13} />
+            </button>
+          </div>
         </div>
       )}
 
-      {error && (
+      {visibleError && (
         <div
           role="alert"
           className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
@@ -399,11 +385,14 @@ export function PomodoroView({
             color: "#ef4444",
           }}
         >
-          <span>{error}</span>
+          <span>{visibleError}</span>
           <button
             type="button"
             aria-label="关闭错误提示"
-            onClick={() => setError(null)}
+            onClick={() => {
+              clearError();
+              setLoadError(null);
+            }}
             className="rounded p-0.5 hover:bg-black/10"
           >
             <X size={13} />
@@ -431,7 +420,7 @@ export function PomodoroView({
               <select
                 id="pomodoro-task-select"
                 aria-label="绑定任务"
-                disabled={Boolean(activeSession)}
+                disabled={Boolean(activeSession || isBreakPhase)}
                 value={selectedTaskId}
                 onChange={(e) => handleSelectTask(e.target.value)}
                 className="control-surface w-full px-2.5 py-1.5 text-xs disabled:opacity-60"
@@ -455,7 +444,7 @@ export function PomodoroView({
               <input
                 id="pomodoro-title-input"
                 type="text"
-                disabled={Boolean(activeSession)}
+                disabled={Boolean(activeSession || isBreakPhase)}
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder={selectedTask ? selectedTask.title : "自由专注"}
@@ -480,7 +469,7 @@ export function PomodoroView({
                 cy="124"
                 r={ringRadius}
                 fill="none"
-                stroke={isOvertime ? "#10b981" : "var(--accent)"}
+                stroke={ringColor}
                 strokeWidth="10"
                 strokeLinecap="round"
                 strokeDasharray={ringCircumference}
@@ -493,11 +482,17 @@ export function PomodoroView({
               <span
                 className="rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium"
                 style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)",
+                  backgroundColor: isBreakPhase
+                    ? "rgba(16, 185, 129, 0.14)"
+                    : "var(--accent-soft)",
+                  color: isBreakPhase ? "#10b981" : "var(--accent)",
                 }}
               >
-                {mode === "countdown" ? "倒计时" : "正计时心流"}
+                {isBreakPhase
+                  ? `${activeBreakKind === "long" ? "长休" : "短休"} · 不计入专注`
+                  : mode === "countdown"
+                    ? "倒计时"
+                    : "正计时心流"}
               </span>
               <div
                 data-testid="pomodoro-display"
@@ -511,14 +506,40 @@ export function PomodoroView({
                 className="inline-flex items-center gap-1 text-xs tabular-nums"
                 style={{ color: "var(--text-secondary)" }}
               >
-                <Clock size={12} />
-                已专注 {formatClock(elapsedSec)}
+                {isBreakPhase ? <Coffee size={12} /> : <Clock size={12} />}
+                {isBreakPhase
+                  ? `已休息 ${formatClock(breakElapsedSec)}`
+                  : `已专注 ${formatClock(elapsedSec)}`}
               </div>
             </div>
           </div>
 
+          {/* Break finished banner */}
+          {isBreakDone && (
+            <div
+              className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
+              style={{
+                borderColor: "rgba(16, 185, 129, 0.45)",
+                backgroundColor: "rgba(16, 185, 129, 0.12)",
+              }}
+            >
+              <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                休息时间到，准备好继续专注了吗？
+              </p>
+              <button
+                type="button"
+                onClick={() => endBreak(true)}
+                className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                style={{ backgroundColor: "#10b981" }}
+              >
+                <Play size={12} />
+                回到专注
+              </button>
+            </div>
+          )}
+
           {/* Overtime continuation banner */}
-          {isOvertime && (
+          {isFocusOvertime && (
             <div
               className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
               style={{
@@ -533,7 +554,7 @@ export function PomodoroView({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleSwitchMode("countup")}
+                  onClick={() => void switchMode("countup")}
                   className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
                   style={{ backgroundColor: "#10b981" }}
                 >
@@ -558,57 +579,120 @@ export function PomodoroView({
             </div>
           )}
 
-          {/* Duration presets */}
-          {!activeSession && mode === "countdown" && (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {[...DURATION_PRESETS, ...BREAK_PRESETS].map((preset) => {
-                const active = targetMinutes === preset.minutes;
-                return (
-                  <button
-                    key={preset.minutes}
-                    type="button"
-                    onClick={() => setTargetMinutes(preset.minutes)}
-                    className="dida-transition rounded-full border px-3 py-1 text-xs font-medium tabular-nums"
+          {/* Idle Focus & Break Duration Controls */}
+          {!activeSession && !isBreakPhase && (
+            <div className="flex w-full max-w-lg flex-col items-center gap-2.5">
+              {mode === "countdown" && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {DURATION_PRESETS.map((preset) => {
+                    const active = targetMinutes === preset.minutes;
+                    return (
+                      <button
+                        key={preset.minutes}
+                        type="button"
+                        onClick={() => setTargetMinutes(preset.minutes)}
+                        className="dida-transition rounded-full border px-3 py-1 text-xs font-medium tabular-nums"
+                        style={{
+                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                          backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                          color: active ? "var(--accent)" : "var(--text-secondary)",
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                  <label
+                    className="flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs"
                     style={{
-                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
-                      color: active ? "var(--accent)" : "var(--text-secondary)",
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-secondary)",
                     }}
                   >
-                    {preset.label}
-                  </button>
-                );
-              })}
-              <label
-                className="flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs"
+                    <span>自定义</span>
+                    <input
+                      type="number"
+                      aria-label="自定义专注分钟"
+                      min={1}
+                      max={180}
+                      value={targetMinutes}
+                      onChange={(e) => setTargetMinutes(Number(e.target.value))}
+                      className="w-10 bg-transparent text-center font-medium outline-none tabular-nums"
+                      style={{ color: "var(--text-primary)" }}
+                    />
+                    <span>分</span>
+                  </label>
+                </div>
+              )}
+
+              {/* Separate non-logged break timer controls */}
+              <div
+                className="flex flex-wrap items-center justify-center gap-2 rounded-xl border px-3 py-1.5 text-xs"
                 style={{
                   borderColor: "var(--border-subtle)",
-                  backgroundColor: "var(--bg-elevated)",
+                  backgroundColor: "var(--bg-hover)",
                   color: "var(--text-secondary)",
                 }}
               >
-                <span>自定义</span>
-                <input
-                  type="number"
-                  aria-label="自定义专注分钟"
-                  min={1}
-                  max={180}
-                  value={targetMinutes}
-                  onChange={(e) =>
-                    setTargetMinutes(
-                      Math.min(180, Math.max(1, Number(e.target.value) || 25)),
-                    )
-                  }
-                  className="w-10 bg-transparent text-center font-medium outline-none tabular-nums"
-                  style={{ color: "var(--text-primary)" }}
-                />
-                <span>分</span>
-              </label>
+                <span className="inline-flex items-center gap-1 text-[0.6875rem]">
+                  <Coffee size={12} style={{ color: "#10b981" }} />
+                  休息（不计入专注记录）：
+                </span>
+                <label className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    aria-label="短休分钟"
+                    min={1}
+                    max={60}
+                    value={shortBreakMinutes}
+                    onChange={(e) => setShortBreakMinutes(Number(e.target.value))}
+                    className="w-9 rounded bg-transparent text-center font-medium outline-none tabular-nums"
+                    style={{ color: "var(--text-primary)" }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => startBreak("short")}
+                    className="dida-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
+                    style={{
+                      borderColor: "rgba(16, 185, 129, 0.35)",
+                      color: "#10b981",
+                      backgroundColor: "var(--bg-elevated)",
+                    }}
+                  >
+                    短休 {shortBreakMinutes}m
+                  </button>
+                </label>
+                <label className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    aria-label="长休分钟"
+                    min={1}
+                    max={60}
+                    value={longBreakMinutes}
+                    onChange={(e) => setLongBreakMinutes(Number(e.target.value))}
+                    className="w-9 rounded bg-transparent text-center font-medium outline-none tabular-nums"
+                    style={{ color: "var(--text-primary)" }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => startBreak("long")}
+                    className="dida-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
+                    style={{
+                      borderColor: "rgba(16, 185, 129, 0.35)",
+                      color: "#10b981",
+                      backgroundColor: "var(--bg-elevated)",
+                    }}
+                  >
+                    长休 {longBreakMinutes}m
+                  </button>
+                </label>
+              </div>
             </div>
           )}
 
-          {/* Note input when active */}
-          {activeSession && (
+          {/* Note input when active focus session */}
+          {activeSession && !isBreakPhase && (
             <input
               type="text"
               value={note}
@@ -620,11 +704,24 @@ export function PomodoroView({
 
           {/* Primary controls */}
           <div className="flex flex-wrap items-center justify-center gap-3">
-            {!activeSession ? (
+            {isBreakPhase ? (
+              <button
+                type="button"
+                onClick={() => endBreak(isBreakDone)}
+                className="dida-transition inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white shadow-sm"
+                style={{
+                  borderRadius: "var(--radius-control)",
+                  backgroundColor: "#10b981",
+                }}
+              >
+                <Square size={15} />
+                结束休息
+              </button>
+            ) : !activeSession ? (
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleStart()}
+                onClick={() => void startFocus(effectiveTitle)}
                 className="dida-transition inline-flex items-center gap-2 px-6 py-2.5 text-sm font-medium text-white shadow-sm disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",

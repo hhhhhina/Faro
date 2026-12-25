@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 import {
   CheckCircle2,
   Download,
@@ -84,9 +84,12 @@ export function SettingsAppearanceModal({
   const theme = useThemeStore((s) => s.theme);
   const localAppearance = useThemeStore((s) => s.localAppearance);
   const presets = useThemeStore((s) => s.presets);
+  const themeError = useThemeStore((s) => s.error);
+  const clearThemeError = useThemeStore((s) => s.clearError);
   const applyPreset = useThemeStore((s) => s.applyPreset);
   const updateTheme = useThemeStore((s) => s.updateTheme);
   const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
+  const flushPendingSaves = useThemeStore((s) => s.flushPendingSaves);
   const exportThemeJson = useThemeStore((s) => s.exportThemeJson);
   const importThemeJson = useThemeStore((s) => s.importThemeJson);
 
@@ -103,13 +106,20 @@ export function SettingsAppearanceModal({
     setWallpaperDraft(localAppearance.background_image_path ?? "");
   }, [localAppearance.background_image_path]);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
+    void flushPendingSaves();
     if (onClose) {
       onClose();
     } else {
       setSettingsDrawerOpen(false);
     }
-  };
+  }, [flushPendingSaves, onClose, setSettingsDrawerOpen]);
+
+  useEffect(() => {
+    return () => {
+      void useThemeStore.getState().flushPendingSaves();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -120,7 +130,7 @@ export function SettingsAppearanceModal({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [isOpen, handleClose]);
 
   if (!isOpen) return null;
 
@@ -128,9 +138,7 @@ export function SettingsAppearanceModal({
     const trimmed = nextPath.trim();
     void updateLocalAppearance({
       background_image_path: trimmed.length > 0 ? trimmed : null,
-    }).catch((err) => {
-      setJsonError(err instanceof Error ? err.message : String(err));
-    });
+    }).catch(() => {});
   }
 
   async function handleToggleModule(
@@ -262,6 +270,29 @@ export function SettingsAppearanceModal({
 
         {/* Scrollable body */}
         <div className="custom-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-4">
+          {themeError && (
+            <div
+              role="alert"
+              data-testid="appearance-error-banner"
+              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+              style={{
+                borderColor: "rgba(239, 68, 68, 0.35)",
+                backgroundColor: "rgba(239, 68, 68, 0.12)",
+                color: "#ef4444",
+              }}
+            >
+              <span>外观保存失败：{themeError}</span>
+              <button
+                type="button"
+                aria-label="关闭外观错误提示"
+                onClick={clearThemeError}
+                className="rounded p-0.5 hover:bg-black/10"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
           {/* Live mini preview */}
           <section
             aria-label="实时外观预览"
@@ -492,9 +523,10 @@ export function SettingsAppearanceModal({
                   step={1}
                   value={localAppearance.background_blur_px}
                   onChange={(e) =>
-                    void updateLocalAppearance({
-                      background_blur_px: Number(e.target.value),
-                    }).catch(() => {})
+                    void updateLocalAppearance(
+                      { background_blur_px: Number(e.target.value) },
+                      { debounceMs: 200 },
+                    ).catch(() => {})
                   }
                   className="w-full accent-[var(--accent)]"
                 />
@@ -514,9 +546,10 @@ export function SettingsAppearanceModal({
                   step={0.01}
                   value={localAppearance.background_dim_opacity}
                   onChange={(e) =>
-                    void updateLocalAppearance({
-                      background_dim_opacity: Number(e.target.value),
-                    }).catch(() => {})
+                    void updateLocalAppearance(
+                      { background_dim_opacity: Number(e.target.value) },
+                      { debounceMs: 200 },
+                    ).catch(() => {})
                   }
                   className="w-full accent-[var(--accent)]"
                 />
@@ -536,9 +569,10 @@ export function SettingsAppearanceModal({
                   step={0.01}
                   value={localAppearance.window_opacity}
                   onChange={(e) =>
-                    void updateLocalAppearance({
-                      window_opacity: Number(e.target.value),
-                    }).catch(() => {})
+                    void updateLocalAppearance(
+                      { window_opacity: Number(e.target.value) },
+                      { debounceMs: 200 },
+                    ).catch(() => {})
                   }
                   className="w-full accent-[var(--accent)]"
                 />
@@ -632,7 +666,10 @@ export function SettingsAppearanceModal({
                 step={0.05}
                 value={theme.font_scale}
                 onChange={(e) =>
-                  void updateTheme({ font_scale: Number(e.target.value) }).catch(() => {})
+                  void updateTheme(
+                    { font_scale: Number(e.target.value) },
+                    { debounceMs: 200 },
+                  ).catch(() => {})
                 }
                 className="w-full accent-[var(--accent)]"
               />

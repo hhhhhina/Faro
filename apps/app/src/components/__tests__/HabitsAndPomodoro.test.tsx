@@ -66,6 +66,7 @@ import type {
   ThemeConfig,
 } from "../../lib/api";
 import { useAppStore } from "../../stores/appStore";
+import { useFocusStore } from "../../stores/focusStore";
 import {
   DEFAULT_LOCAL_APPEARANCE,
   DEFAULT_THEME_CONFIG,
@@ -218,6 +219,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       loading: false,
       error: null,
     });
+
+    useFocusStore.getState().reset();
   });
 
   afterEach(() => {
@@ -594,5 +597,159 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     await waitFor(() => {
       expect(screen.getByTestId("calendar-view")).toBeTruthy();
     });
+  });
+
+  it("preserves an active focus session when navigating away from Pomodoro and back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.setSystemTime(new Date("2026-12-25T15:00:00+08:00"));
+
+    const session: FocusSession = {
+      id: "focus-persist-1",
+      task_id: null,
+      title: "跨视图专注测试",
+      mode: "countdown",
+      started_at: Date.now(),
+      ended_at: null,
+      duration_sec: null,
+      note: null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      deleted_at: null,
+    };
+    mockApi.focusStart.mockResolvedValue(session);
+
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open Pomodoro and start a focus session
+    fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "开始专注" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.focusStart).toHaveBeenCalledTimes(1);
+
+    // Advance 30s, navigate to Today, advance 45s while unmounted
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("00:30");
+
+    fireEvent.click(screen.getByRole("button", { name: "今天" }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("task-list-view")).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(45_000);
+    });
+
+    // Return to Pomodoro -> exact wall-clock elapsed time (01:15) and session intact
+    fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockApi.focusStart).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("01:15");
+    expect(screen.getByRole("button", { name: "结束并记录到日历" })).toBeTruthy();
+  });
+
+  it("keeps short breaks strictly client-side without calling focusStart or focusFinish", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.setSystemTime(new Date("2026-12-25T16:00:00+08:00"));
+
+    render(<PomodoroView />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Start short break
+    fireEvent.click(screen.getByRole("button", { name: /短休 5m/ }));
+    expect(screen.getByText("短休 · 不计入专注")).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("已休息 00:20");
+
+    // End short break
+    fireEvent.click(screen.getByRole("button", { name: "结束休息" }));
+    expect(mockApi.focusStart).toHaveBeenCalledTimes(0);
+    expect(mockApi.focusFinish).toHaveBeenCalledTimes(0);
+    expect(screen.getByText(/未计入专注记录/)).toBeTruthy();
+  });
+
+  it("surfaces rejected themeSave errors in SettingsAppearanceModal, debounces sliders, and ignores stale save responses", async () => {
+    // 1. Rejected themeSave displays alert banner
+    mockApi.themeSave.mockRejectedValueOnce(new Error("磁盘写入拒绝"));
+    useAppStore.setState({ settingsDrawerOpen: true });
+
+    render(<SettingsAppearanceModal />);
+
+    fireEvent.click(screen.getByRole("button", { name: /暖纸护眼/ }));
+    await waitFor(() => {
+      const alert = screen.getByTestId("appearance-error-banner");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toContain("磁盘写入拒绝");
+    });
+
+    // Dismiss alert
+    fireEvent.click(screen.getByRole("button", { name: "关闭外观错误提示" }));
+    expect(screen.queryByTestId("appearance-error-banner")).toBeNull();
+
+    // 2. Debounced slider applies CSS tokens immediately while batching IPC write
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    mockApi.localAppearanceSave.mockClear();
+    mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
+
+    const blurSlider = screen.getByLabelText(/背景模糊/);
+    fireEvent.change(blurSlider, { target: { value: "20" } });
+    fireEvent.change(blurSlider, { target: { value: "30" } });
+    expect(document.documentElement.style.getPropertyValue("--bg-blur-px")).toBe("30px");
+    expect(mockApi.localAppearanceSave).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.localAppearanceSave).toHaveBeenCalledTimes(1);
+    expect(mockApi.localAppearanceSave).toHaveBeenCalledWith(
+      expect.objectContaining({ background_blur_px: 30 }),
+    );
+    vi.useRealTimers();
+
+    // 3. Out-of-order themeSave responses cannot revert newer state
+    let resolveSlow!: (cfg: ThemeConfig) => void;
+    mockApi.themeSave
+      .mockImplementationOnce(
+        () => new Promise<ThemeConfig>((res) => { resolveSlow = res; }),
+      )
+      .mockImplementationOnce(async (cfg: ThemeConfig) => cfg);
+
+    await act(async () => {
+      const p1 = useThemeStore.getState().updateTheme({ accent_color: "#111111" });
+      const p2 = useThemeStore.getState().updateTheme({ accent_color: "#222222" });
+      await p2;
+
+      resolveSlow({ ...useThemeStore.getState().theme, accent_color: "#111111" });
+      await p1;
+    });
+
+    expect(useThemeStore.getState().theme.accent_color).toBe("#222222");
   });
 });
