@@ -1,0 +1,184 @@
+use std::io::{self, Write};
+
+use serde_json::Value;
+
+use dida_core::{CliEnvelope, IpcExecOutcome};
+
+use crate::commands::OutputKind;
+
+pub fn write_outcome(outcome: &IpcExecOutcome, json_mode: bool, kind: OutputKind) {
+    if json_mode {
+        write_json(&outcome.envelope);
+        return;
+    }
+
+    if !outcome.envelope.ok {
+        let mut msg = String::new();
+        if let Some(err) = outcome.envelope.error.as_deref() {
+            msg.push_str(&format!("Error: {err}\n"));
+        }
+        for c in &outcome.envelope.conflicts {
+            msg.push_str(&format!(
+                "  Conflict: {} ({}) [{}..{}]\n",
+                c.existing_title, c.existing_task_id, c.overlap_start, c.overlap_end
+            ));
+        }
+        let _ = io::stderr().write_all(msg.as_bytes());
+        let _ = io::stderr().flush();
+        return;
+    }
+
+    let text = format_human(&outcome.envelope, kind);
+    let _ = io::stdout().write_all(text.as_bytes());
+    let _ = io::stdout().flush();
+}
+
+pub fn write_error(message: &str, json_mode: bool) {
+    if json_mode {
+        let env: CliEnvelope<Value> = CliEnvelope::err_msg(message);
+        write_json(&env);
+    } else {
+        let line = format!("Error: {message}\n");
+        let _ = io::stderr().write_all(line.as_bytes());
+        let _ = io::stderr().flush();
+    }
+}
+
+fn write_json(envelope: &CliEnvelope<Value>) {
+    if let Ok(mut serialized) = serde_json::to_vec(envelope) {
+        serialized.push(b'\n');
+        let _ = io::stdout().write_all(&serialized);
+        let _ = io::stdout().flush();
+    }
+}
+
+fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
+    let mut out = String::new();
+    let Some(data) = env.data.as_ref() else {
+        return out;
+    };
+
+    match kind {
+        OutputKind::Agenda => {
+            let from = data["from"].as_str().unwrap_or("");
+            let to = data["to"].as_str().unwrap_or("");
+            out.push_str(&format!("Agenda ({from} .. {to})\n"));
+            if let Some(items) = data["scheduled_items"].as_array() {
+                for item in items {
+                    let start = item["start_at_local"]
+                        .as_str()
+                        .unwrap_or_else(|| item["start_date"].as_str().unwrap_or(""));
+                    let title = item["title"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("todo");
+                    out.push_str(&format!("  [{status}] {start}  {title}\n"));
+                }
+            }
+            if let Some(items) = data["all_day_items"].as_array() {
+                for item in items {
+                    let date = item["start_date"].as_str().unwrap_or("");
+                    let title = item["title"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("todo");
+                    out.push_str(&format!("  [{status}] {date} (all-day)  {title}\n"));
+                }
+            }
+        }
+        OutputKind::TaskList => {
+            if let Some(tasks) = data.as_array() {
+                for t in tasks {
+                    let id = t["id"].as_str().unwrap_or("");
+                    let title = t["title"].as_str().unwrap_or("");
+                    let status = t["status"].as_str().unwrap_or("todo");
+                    let prio = t["priority"].as_str().unwrap_or("none");
+                    out.push_str(&format!("[{status}] ({prio}) {title}  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::TaskShow => {
+            let id = data["id"].as_str().unwrap_or("");
+            let title = data["title"].as_str().unwrap_or("");
+            let status = data["status"].as_str().unwrap_or("todo");
+            let prio = data["priority"].as_str().unwrap_or("none");
+            out.push_str(&format!("{title}\n  id: {id}\n  status: {status}\n  priority: {prio}\n"));
+            if let Some(sd) = data["start_date"].as_str() {
+                out.push_str(&format!("  start_date: {sd}\n"));
+            }
+        }
+        OutputKind::FreeSlots => {
+            if let Some(slots) = data.as_array() {
+                for slot in slots {
+                    let start = slot["start_at_local"].as_str().unwrap_or("");
+                    let end = slot["end_at_local"].as_str().unwrap_or("");
+                    let mins = slot["duration_minutes"].as_u64().unwrap_or(0);
+                    out.push_str(&format!("{start} -> {end} ({mins}m)\n"));
+                }
+            }
+        }
+        OutputKind::HabitsStatus => {
+            if let Some(items) = data.as_array() {
+                for item in items {
+                    let name = item["habit"]["name"].as_str().unwrap_or("");
+                    let count = item["today_count"].as_u64().unwrap_or(0);
+                    let target = item["habit"]["target_count"].as_u64().unwrap_or(1);
+                    let streak = item["current_streak"].as_u64().unwrap_or(0);
+                    let done = if item["completed"].as_bool().unwrap_or(false) {
+                        "done"
+                    } else {
+                        "todo"
+                    };
+                    out.push_str(&format!("[{done}] {name} {count}/{target} (streak {streak})\n"));
+                }
+            }
+        }
+        OutputKind::FocusStats => {
+            let count = data["session_count"].as_u64().unwrap_or(0);
+            let total = data["total_duration_sec"].as_i64().unwrap_or(0);
+            out.push_str(&format!("Focus: {count} sessions, {total}s total\n"));
+        }
+        OutputKind::Mutation | OutputKind::Batch => {
+            let dry = data["dry_run"].as_bool().unwrap_or(false);
+            let prefix = if dry { "Dry-run OK" } else { "OK" };
+            if let Some(bid) = env.batch_id.as_deref() {
+                out.push_str(&format!("{prefix} (batch_id={bid})\n"));
+            } else {
+                out.push_str(&format!("{prefix}\n"));
+            }
+            if let Some(id) = data["id"].as_str() {
+                out.push_str(&format!("  task_id: {id}\n"));
+            }
+            if let Some(applied) = data["applied_ids"].as_array() {
+                out.push_str(&format!("  applied: {}\n", applied.len()));
+            }
+        }
+        OutputKind::Undo => {
+            let bid = data["batch_id"].as_str().unwrap_or("");
+            let restored = data["restored_task_count"].as_u64().unwrap_or(0);
+            out.push_str(&format!("Undone batch {bid} (restored {restored} tasks)\n"));
+        }
+        OutputKind::History => {
+            if let Some(entries) = data.as_array() {
+                for entry in entries {
+                    let bid = entry["batch_id"].as_str().unwrap_or("");
+                    let summary = entry["summary"].as_str().unwrap_or("");
+                    let state = if entry["undone_at"].is_null() {
+                        "active"
+                    } else {
+                        "undone"
+                    };
+                    out.push_str(&format!("[{state}] {bid}  {summary}\n"));
+                }
+            }
+        }
+    }
+
+    for c in &env.conflicts {
+        out.push_str(&format!(
+            "  Warning conflict: {} ({}) [{}..{}]\n",
+            c.existing_title, c.existing_task_id, c.overlap_start, c.overlap_end
+        ));
+    }
+    for w in &env.warnings {
+        out.push_str(&format!("  Warning: {w}\n"));
+    }
+
+    out
+}

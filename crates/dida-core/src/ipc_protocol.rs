@@ -1,0 +1,688 @@
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::db::DidaDb;
+use crate::error::{ConflictInfo, DidaError, Result};
+use crate::models::{CreateTaskInput, Priority, Task, TaskFilter, TaskView, UpdateTaskInput};
+use crate::planning::conflicts::{ms_to_local_date, parse_tz};
+use crate::planning::{BatchOp, PlanningEngine};
+use crate::recurrence::{parse_date_strict, HolidayCalendar};
+use crate::repo::{FocusRepo, HabitRepo, ListRepo, TaskRepo};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliEnvelope<T> {
+    pub ok: bool,
+    pub data: Option<T>,
+    pub conflicts: Vec<ConflictInfo>,
+    pub warnings: Vec<String>,
+    pub batch_id: Option<String>,
+    pub error: Option<String>,
+}
+
+impl<T> CliEnvelope<T> {
+    pub fn ok(data: T) -> Self {
+        Self {
+            ok: true,
+            data: Some(data),
+            conflicts: Vec::new(),
+            warnings: Vec::new(),
+            batch_id: None,
+            error: None,
+        }
+    }
+
+    pub fn ok_batch(
+        data: T,
+        conflicts: Vec<ConflictInfo>,
+        warnings: Vec<String>,
+        batch_id: Option<String>,
+    ) -> Self {
+        Self {
+            ok: true,
+            data: Some(data),
+            conflicts,
+            warnings,
+            batch_id,
+            error: None,
+        }
+    }
+
+    pub fn err_conflict(conflicts: Vec<ConflictInfo>, error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            conflicts,
+            warnings: Vec::new(),
+            batch_id: None,
+            error: Some(error.into()),
+        }
+    }
+
+    pub fn err_msg(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            conflicts: Vec::new(),
+            warnings: Vec::new(),
+            batch_id: None,
+            error: Some(error.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IpcCommand {
+    Agenda {
+        from: String,
+        to: String,
+        tz: String,
+    },
+    List {
+        view: Option<String>,
+        date: Option<String>,
+        list: Option<String>,
+        tag: Option<String>,
+        priority: Option<Priority>,
+        include_done: bool,
+        include_deleted: bool,
+        tz: String,
+    },
+    Show {
+        id: String,
+    },
+    FreeSlots {
+        from: String,
+        to: String,
+        work_start: String,
+        work_end: String,
+        min_minutes: u32,
+        tz: String,
+    },
+    HabitsStatus {
+        date: String,
+        tz: String,
+    },
+    FocusStats {
+        from_ms: i64,
+        to_ms: i64,
+    },
+    Add {
+        input: CreateTaskInput,
+        list_name: Option<String>,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Update {
+        id: String,
+        patch: UpdateTaskInput,
+        list_name: Option<String>,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Done {
+        id: String,
+        occurrence_key: Option<String>,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Reschedule {
+        id: String,
+        start_at: Option<i64>,
+        end_at: Option<i64>,
+        start_date: Option<String>,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Delete {
+        id: String,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Batch {
+        ops: Vec<BatchOp>,
+        summary: String,
+        dry_run: bool,
+        strict: bool,
+        tz: String,
+    },
+    Undo {
+        batch_id: Option<String>,
+    },
+    History {
+        limit: u32,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcExecRequest {
+    pub command: IpcCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcExecOutcome {
+    pub envelope: CliEnvelope<Value>,
+    pub mutated: bool,
+    pub exit_code: i32,
+}
+
+impl IpcExecOutcome {
+    fn from_error(err: DidaError) -> Self {
+        match err {
+            DidaError::Conflict(conflicts) => Self {
+                envelope: CliEnvelope::err_conflict(conflicts, "schedule conflict detected"),
+                mutated: false,
+                exit_code: 2,
+            },
+            DidaError::Validation(msg) | DidaError::NotFound(msg) => Self {
+                envelope: CliEnvelope::err_msg(msg),
+                mutated: false,
+                exit_code: 2,
+            },
+            DidaError::AlreadyUndone(id) => Self {
+                envelope: CliEnvelope::err_msg(format!("already undone: {id}")),
+                mutated: false,
+                exit_code: 2,
+            },
+            DidaError::Db(e) => Self {
+                envelope: CliEnvelope::err_msg(format!("database error: {e}")),
+                mutated: false,
+                exit_code: 1,
+            },
+            DidaError::Io(e) => Self {
+                envelope: CliEnvelope::err_msg(format!("io error: {e}")),
+                mutated: false,
+                exit_code: 1,
+            },
+        }
+    }
+}
+
+pub fn execute_ipc_command(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> IpcExecOutcome {
+    match execute_inner(db, cal, cmd) {
+        Ok(outcome) => outcome,
+        Err(err) => IpcExecOutcome::from_error(err),
+    }
+}
+
+fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<IpcExecOutcome> {
+    match cmd {
+        IpcCommand::Agenda { from, to, tz } => {
+            let zone = parse_tz(&tz)?;
+            let from_date = resolve_relative_date("from", &from, zone)?;
+            let to_date = resolve_relative_date("to", &to, zone)?;
+            let data = PlanningEngine::calendar_range(db, from_date, to_date, &tz, cal)?;
+            let tasks: HashMap<String, Task> = TaskRepo::list(
+                db,
+                TaskFilter {
+                    include_done: true,
+                    include_deleted: false,
+                    ..Default::default()
+                },
+            )?
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+
+            let enrich = |items: Vec<crate::recurrence::ProjectedOccurrence>| -> Vec<Value> {
+                items
+                    .into_iter()
+                    .map(|occ| {
+                        let task = tasks.get(&occ.task_id);
+                        json!({
+                            "task_id": occ.task_id,
+                            "title": task.map(|t| t.title.as_str()).unwrap_or(""),
+                            "priority": task.map(|t| t.priority),
+                            "list_id": task.and_then(|t| t.list_id.as_deref()),
+                            "tags": task.map(|t| t.tags.as_slice()).unwrap_or(&[]),
+                            "is_all_day": task.map(|t| t.is_all_day).unwrap_or(false),
+                            "occurrence_key": occ.occurrence_key,
+                            "start_date": occ.start_date.format("%Y-%m-%d").to_string(),
+                            "start_at": occ.start_at,
+                            "end_at": occ.end_at,
+                            "start_at_local": occ.start_at.map(|ms| format_ms_local(ms, zone)),
+                            "end_at_local": occ.end_at.map(|ms| format_ms_local(ms, zone)),
+                            "status": occ.status,
+                            "is_virtual": occ.is_virtual,
+                        })
+                    })
+                    .collect()
+            };
+
+            let payload = json!({
+                "from": from_date.format("%Y-%m-%d").to_string(),
+                "to": to_date.format("%Y-%m-%d").to_string(),
+                "tz": tz,
+                "scheduled_items": enrich(data.scheduled_items),
+                "all_day_items": enrich(data.all_day_items),
+                "focus_sessions": data.focus_sessions,
+                "habit_strips": data.habit_strips,
+            });
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(payload),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::List {
+            view,
+            date,
+            list,
+            tag,
+            priority,
+            include_done,
+            include_deleted,
+            tz,
+        } => {
+            let zone = parse_tz(&tz)?;
+            let task_view = match view.as_deref() {
+                None => None,
+                Some("inbox") => Some(TaskView::Inbox),
+                Some("today") => {
+                    let resolved = match date.as_deref() {
+                        Some(raw) => resolve_relative_date("date", raw, zone)?,
+                        None => today_in_tz(zone),
+                    };
+                    Some(TaskView::Today {
+                        date: resolved.format("%Y-%m-%d").to_string(),
+                    })
+                }
+                Some("next7") => {
+                    let resolved = match date.as_deref() {
+                        Some(raw) => resolve_relative_date("date", raw, zone)?,
+                        None => today_in_tz(zone),
+                    };
+                    Some(TaskView::Next7Days {
+                        from_date: resolved.format("%Y-%m-%d").to_string(),
+                    })
+                }
+                Some("completed") => Some(TaskView::Completed),
+                Some("trash") => Some(TaskView::Trash),
+                Some(other) => {
+                    return Err(DidaError::Validation(format!("invalid list view: '{other}'")));
+                }
+            };
+            let list_id = match list.as_deref() {
+                Some(raw) => Some(resolve_list_id(db, raw)?),
+                None => None,
+            };
+            let filter = TaskFilter {
+                view: task_view,
+                list_id,
+                tag,
+                priority,
+                parent_task_id: None,
+                include_done,
+                include_deleted,
+                timezone: Some(tz),
+            };
+            let tasks = TaskRepo::list(db, filter)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(tasks)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Show { id } => {
+            let task = TaskRepo::get(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(task)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::FreeSlots {
+            from,
+            to,
+            work_start,
+            work_end,
+            min_minutes,
+            tz,
+        } => {
+            let zone = parse_tz(&tz)?;
+            let from_date = resolve_relative_date("from", &from, zone)?;
+            let to_date = resolve_relative_date("to", &to, zone)?;
+            let slots = PlanningEngine::find_free_slots(
+                db,
+                from_date,
+                to_date,
+                &work_start,
+                &work_end,
+                min_minutes,
+                &tz,
+                cal,
+            )?;
+            let enriched: Vec<Value> = slots
+                .into_iter()
+                .map(|slot| {
+                    json!({
+                        "start_at": slot.start_at,
+                        "end_at": slot.end_at,
+                        "duration_minutes": slot.duration_minutes,
+                        "start_at_local": format_ms_local(slot.start_at, zone),
+                        "end_at_local": format_ms_local(slot.end_at, zone),
+                    })
+                })
+                .collect();
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(Value::Array(enriched)),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitsStatus { date, tz } => {
+            let zone = parse_tz(&tz)?;
+            let resolved = resolve_relative_date("date", &date, zone)?;
+            let date_str = resolved.format("%Y-%m-%d").to_string();
+            let items = HabitRepo::status_for_date(db, &date_str)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(items)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::FocusStats { from_ms, to_ms } => {
+            let stats = FocusRepo::stats(db, from_ms, to_ms)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(stats)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Add {
+            mut input,
+            list_name,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            if input.list_id.is_none() {
+                if let Some(name) = list_name.as_deref() {
+                    input.list_id = Some(resolve_list_id(db, name)?);
+                }
+            }
+            if input.timezone.is_none() {
+                input.timezone = Some(tz.clone());
+            }
+            let summary = format!("add: {}", input.title.trim());
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Add(input)],
+                "cli",
+                &summary,
+                dry_run,
+                strict,
+                &tz,
+                cal,
+            )?;
+            let id = res.applied_ids.first().cloned().unwrap_or_default();
+            let task = if !dry_run && !id.is_empty() {
+                Some(TaskRepo::get(db, &id)?)
+            } else {
+                None
+            };
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({ "id": id, "dry_run": dry_run, "task": task }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Update {
+            id,
+            mut patch,
+            list_name,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            if let Some(name) = list_name.as_deref() {
+                patch.list_id = Some(Some(resolve_list_id(db, name)?));
+            }
+            let summary = format!("update: {id}");
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Update {
+                    id: id.clone(),
+                    patch,
+                }],
+                "cli",
+                &summary,
+                dry_run,
+                strict,
+                &tz,
+                cal,
+            )?;
+            let task = if !dry_run {
+                Some(TaskRepo::get(db, &id)?)
+            } else {
+                None
+            };
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({ "id": id, "dry_run": dry_run, "task": task }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Done {
+            id,
+            occurrence_key,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            let summary = format!("done: {id}");
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Done {
+                    id: id.clone(),
+                    occurrence_key,
+                }],
+                "cli",
+                &summary,
+                dry_run,
+                strict,
+                &tz,
+                cal,
+            )?;
+            let task = if !dry_run {
+                Some(TaskRepo::get(db, &id)?)
+            } else {
+                None
+            };
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({ "id": id, "dry_run": dry_run, "task": task }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Reschedule {
+            id,
+            start_at,
+            end_at,
+            start_date,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            let summary = format!("reschedule: {id}");
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Reschedule {
+                    id: id.clone(),
+                    start_at,
+                    end_at,
+                    start_date,
+                }],
+                "cli",
+                &summary,
+                dry_run,
+                strict,
+                &tz,
+                cal,
+            )?;
+            let task = if !dry_run {
+                Some(TaskRepo::get(db, &id)?)
+            } else {
+                None
+            };
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({ "id": id, "dry_run": dry_run, "task": task }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Delete {
+            id,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            let summary = format!("delete: {id}");
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Delete { id: id.clone() }],
+                "cli",
+                &summary,
+                dry_run,
+                strict,
+                &tz,
+                cal,
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({ "id": id, "dry_run": dry_run, "deleted": !dry_run }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Batch {
+            ops,
+            summary,
+            dry_run,
+            strict,
+            tz,
+        } => {
+            let op_count = ops.len();
+            let res =
+                PlanningEngine::execute_batch(db, ops, "cli", &summary, dry_run, strict, &tz, cal)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    json!({
+                        "applied_ids": res.applied_ids,
+                        "dry_run": res.dry_run,
+                        "op_count": op_count,
+                    }),
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: !dry_run,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Undo { batch_id } => {
+            let summary = PlanningEngine::undo_batch(db, batch_id.as_deref())?;
+            let id = summary.batch_id.clone();
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    to_json_value(summary)?,
+                    Vec::new(),
+                    Vec::new(),
+                    Some(id),
+                ),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::History { limit } => {
+            let entries = PlanningEngine::list_undo_history(db, limit)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(entries)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+    }
+}
+
+fn to_json_value<T: Serialize>(value: T) -> Result<Value> {
+    serde_json::to_value(value)
+        .map_err(|e| DidaError::Validation(format!("serialization error: {e}")))
+}
+
+fn resolve_list_id(db: &DidaDb, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DidaError::Validation("list name or id cannot be empty".into()));
+    }
+    let tree = ListRepo::list_all(db)?;
+    if let Some(list) = tree.lists.iter().find(|l| l.id == trimmed) {
+        return Ok(list.id.clone());
+    }
+    if let Some(list) = tree.lists.iter().find(|l| l.name == trimmed) {
+        return Ok(list.id.clone());
+    }
+    let lower = trimmed.to_lowercase();
+    if let Some(list) = tree
+        .lists
+        .iter()
+        .find(|l| l.name.to_lowercase() == lower)
+    {
+        return Ok(list.id.clone());
+    }
+    Err(DidaError::NotFound(format!("list '{trimmed}'")))
+}
+
+fn today_in_tz(zone: Tz) -> NaiveDate {
+    ms_to_local_date(Utc::now().timestamp_millis(), zone)
+}
+
+fn resolve_relative_date(field: &str, raw: &str, zone: Tz) -> Result<NaiveDate> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "today" => Ok(today_in_tz(zone)),
+        "tomorrow" => Ok(today_in_tz(zone) + Duration::days(1)),
+        "yesterday" => Ok(today_in_tz(zone) - Duration::days(1)),
+        _ => parse_date_strict(field, raw.trim()),
+    }
+}
+
+fn format_ms_local(ms: i64, zone: Tz) -> String {
+    let utc_dt: DateTime<Utc> = Utc
+        .timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+    utc_dt.with_timezone(&zone).to_rfc3339()
+}

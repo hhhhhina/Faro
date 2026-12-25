@@ -1,0 +1,134 @@
+---
+name: dida-agent
+description: Use when reading schedules, checking free time slots, inspecting habits or focus stats, creating or rescheduling tasks, running atomic batch plans, or undoing changes via the local DidaLike `dida` CLI.
+---
+
+# DidaLike Agent CLI (`dida`)
+
+Use the native `dida` binary to inspect and modify the user's local DidaLike database. It connects to the running Windows desktop app over localhost IPC (`127.0.0.1` + Bearer token from `%APPDATA%/DidaLike/ipc.json`) so UI views, reminders, and LAN sync update immediately, and falls back transparently to direct SQLite WAL when the desktop app is closed.
+
+Always pass `--json` for machine-readable output.
+
+## Global Flags & Exit Codes
+
+- `--json` — Emit a single UTF-8 JSON envelope to stdout.
+- `--db <PATH>` — Override the SQLite database path (also honors `DIDA_DB_PATH`). When explicitly set without `DIDA_IPC_FILE`, default `%APPDATA%/DidaLike/ipc.json` is skipped so isolated runs never hit a live GUI database.
+- `--tz <IANA_TZ>` — Timezone for date/time parsing and local display strings (default: `DIDA_TZ` or `Asia/Shanghai`).
+
+Environment overrides:
+- `DIDA_DB_PATH` — Default database path override.
+- `DIDA_IPC_FILE` — Explicit `ipc.json` path override (checked with a 100ms `/health` probe; falls back cleanly to SQLite WAL if stale or closed).
+
+Exit codes:
+- `0` — Success (`ok: true`, including `--dry-run` previews with conflicts).
+- `2` — Domain/input rejection: schedule conflict under `--strict`, validation error, not found, or already-undone `batch_id` (`ok: false`).
+- `1` — Unexpected runtime, IO, IPC auth/transport, or database error (`ok: false`).
+
+## Standard JSON Envelope
+
+Every `--json` command emits:
+
+```json
+{
+  "ok": true,
+  "data": { ... },
+  "conflicts": [],
+  "warnings": [],
+  "batch_id": "019...",
+  "error": null
+}
+```
+
+Conflict entries inside `conflicts` contain:
+
+```json
+{
+  "existing_task_id": "019...",
+  "existing_title": "Morning Focus",
+  "overlap_start": 1766626200000,
+  "overlap_end": 1766628000000
+}
+```
+
+## Recommended Planning Workflow
+
+Follow this 4-step loop whenever building or adjusting a schedule for the user:
+
+1. **Gather context (read-only):**
+   ```powershell
+   dida agenda --from 2026-12-25 --to 2026-12-31 --json
+   dida free-slots --from 2026-12-25 --to 2026-12-31 --work-hours 09:00-22:00 --min-minutes 30 --json
+   dida habits status --date today --json
+   dida focus stats --range 7d --json
+   ```
+   Also inspect `dida list --inbox --json` if unscheduled tasks should be placed into free slots.
+
+2. **Preview with `--dry-run`:**
+   Pipe your proposed plan as UTF-8 JSON to `dida batch --stdin --dry-run --json`. Inspect `conflicts` and `warnings`. Adjust overlapping times until `conflicts` is empty (or confirm intentional overlaps with the user).
+
+3. **Commit atomically with `batch`:**
+   Run `dida batch --stdin --strict --json` (or omit `--strict` only if the user explicitly approved overlaps). Under `--strict`, any conflict rolls back the entire transaction and exits with code `2`.
+
+4. **Report `batch_id`:**
+   Always include the returned `batch_id` in your summary so the user can revert the entire change with `dida undo <batch_id>` or one click in the desktop app's Undo History drawer.
+
+## Read Commands
+
+- `dida agenda --from <DATE> --to <DATE> --json` — Projected scheduled items, all-day items, focus sessions, and habit strips (`DATE` accepts `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`). Timed and all-day entries include `title`, `priority`, `list_id`, `tags`, and local RFC3339 timestamps (`start_at_local`, `end_at_local`).
+- `dida list [--inbox|--today|--next7|--completed|--trash] [--date <DATE>] [--list <NAME_OR_ID>] [--tag <TAG>] [--priority none|low|medium|high] [--include-done] [--include-deleted] --json`
+- `dida show <ID> --json`
+- `dida free-slots --from <DATE> --to <DATE> [--work-hours HH:MM-HH:MM] [--min-minutes N] --json` — Defaults: `09:00-22:00`, `30` minutes.
+- `dida habits status [--date <DATE>] --json` — Default: `today`. Includes `today_count`, `completed`, and `current_streak`.
+- `dida focus stats [--range 7d|30d|24h|today] [--from <DATE> --to <DATE>] --json` — Default: `7d`. Returns total duration, countdown/countup split, and per-task totals.
+- `dida history [--limit N] --json` — LIFO batch undo log (default limit `20`).
+
+## Write Commands (All Undoable)
+
+Every mutating command executes through `PlanningEngine::execute_batch` (source `"cli"`) so it detects conflicts, supports `--dry-run` and `--strict`, and records a `batch_id`.
+
+- `dida add <TITLE> [--start <DT>] [--end <DT>] [--all-day] [--list <NAME_OR_ID>] [--parent <TASK_ID>] [--notes <TEXT>] [--priority none|low|medium|high] [--tag <TAG>...] [--remind <SPEC>...] [--repeat <RULE>] [--dry-run] [--strict] --json`
+  - `<DT>` accepts epoch ms, RFC3339 (`2026-12-25T14:00:00+08:00`), local datetime (`2026-12-25 14:00`), or date-only (`2026-12-25`, `today`, `tomorrow`). When `--start` includes a date and time, `--end` may be just `HH:MM` on the same date.
+  - `--remind` accepts comma-separated or repeated `<mode>:<offset>[m|h|d]` or `<mode>@HH:MM`, e.g. `soft:-15m,strong:0m` or `soft@09:00`.
+  - `--repeat` accepts a `RecurrenceRule` JSON string or presets: `daily`, `weekly:1,3,5`, `cn_workday`, `cn_holiday`.
+- `dida update <ID> [--title <T>] [--notes <TEXT>] [--list <NAME_OR_ID>|--clear-list] [--priority P] [--start <DT>] [--end <DT>] [--all-day|--no-all-day] [--tag <TAG>...] [--remind <SPEC>...] [--repeat <RULE>|--clear-repeat] [--dry-run] [--strict] --json`
+- `dida done <ID> [--occurrence YYYY-MM-DD] [--dry-run] [--strict] --json`
+- `dida reschedule <ID> [--start <DT>] [--end <DT>] [--date <DATE>] [--dry-run] [--strict] --json`
+- `dida delete <ID> [--dry-run] [--strict] --json`
+- `dida undo [BATCH_ID] --json` — Reverts the specified batch, or the latest un-reverted batch if omitted. Calling `undo` twice on the same `batch_id` exits with code `2`.
+
+## Atomic Batch Format (`dida batch --file <PATH> | --stdin`)
+
+Provide either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. Fields omitted on `add` default cleanly (`notes_md: ""`, `priority: "none"`, `is_all_day: false`, `sort_order: 0`, `tags: []`, `reminders: []`). Timestamps (`start_at`, `end_at`) accept either integer epoch milliseconds or RFC3339 / local datetime strings resolved with `--tz`.
+
+```json
+{
+  "summary": "安排下周研发与复盘时间块",
+  "ops": [
+    {
+      "op": "add",
+      "title": "周报复盘",
+      "start_date": "2026-12-25",
+      "start_at": "2026-12-25T14:00:00+08:00",
+      "end_at": "2026-12-25T15:30:00+08:00",
+      "priority": "high",
+      "tags": ["复盘"],
+      "reminders": [{ "offset_minutes": -15, "mode": "soft" }]
+    },
+    {
+      "op": "reschedule",
+      "id": "<task-id>",
+      "start_at": "2026-12-26T10:00:00+08:00",
+      "end_at": "2026-12-26T11:00:00+08:00"
+    },
+    {
+      "op": "done",
+      "id": "<task-id>",
+      "occurrence_key": "2026-12-25"
+    },
+    {
+      "op": "delete",
+      "id": "<task-id>"
+    }
+  ]
+}
+```

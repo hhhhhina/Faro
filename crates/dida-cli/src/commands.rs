@@ -1,0 +1,1100 @@
+use std::io::Read;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
+use clap::{ArgGroup, Parser, Subcommand};
+use serde::Deserialize;
+
+use dida_core::{
+    BatchOp, CreateTaskInput, IpcCommand, Priority, Quadrant, RecurrenceRule, ReminderMode,
+    TaskReminderInput, UpdateTaskInput,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub enum OutputKind {
+    Agenda,
+    TaskList,
+    TaskShow,
+    FreeSlots,
+    HabitsStatus,
+    FocusStats,
+    Mutation,
+    Batch,
+    Undo,
+    History,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "dida", version, about = "DidaLike local CLI for humans and AI agents")]
+pub struct Cli {
+    /// Override SQLite database path (skips default %APPDATA% IPC unless DIDA_IPC_FILE is set).
+    #[arg(long, global = true)]
+    pub db: Option<PathBuf>,
+
+    /// Emit strict JSON envelope output.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// IANA timezone used for date/time parsing and display.
+    #[arg(long, global = true)]
+    pub tz: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Show projected agenda items, focus sessions, and habit strips for a date range.
+    Agenda {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
+    /// List tasks matching filters.
+    List {
+        #[arg(long, group = "list_view")]
+        inbox: bool,
+        #[arg(long, group = "list_view")]
+        today: bool,
+        #[arg(long, group = "list_view")]
+        next7: bool,
+        #[arg(long, group = "list_view")]
+        completed: bool,
+        #[arg(long, group = "list_view")]
+        trash: bool,
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        list: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        include_done: bool,
+        #[arg(long)]
+        include_deleted: bool,
+    },
+    /// Show full details of a single task.
+    Show { id: String },
+    /// Compute available time slots within daily work hours.
+    FreeSlots {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "09:00-22:00")]
+        work_hours: String,
+        #[arg(long, default_value_t = 30)]
+        min_minutes: u32,
+    },
+    /// Habit tracking commands.
+    Habits {
+        #[command(subcommand)]
+        command: HabitsCommands,
+    },
+    /// Focus statistics commands.
+    Focus {
+        #[command(subcommand)]
+        command: FocusCommands,
+    },
+    /// Add a new task or scheduled block.
+    Add {
+        title: String,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        end: Option<String>,
+        #[arg(long)]
+        all_day: bool,
+        #[arg(long)]
+        list: Option<String>,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long, default_value = "")]
+        notes: String,
+        #[arg(long, default_value = "none")]
+        priority: String,
+        #[arg(long)]
+        tag: Vec<String>,
+        #[arg(long)]
+        remind: Vec<String>,
+        #[arg(long)]
+        repeat: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Update fields on an existing task.
+    Update {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long, group = "upd_list")]
+        list: Option<String>,
+        #[arg(long, group = "upd_list")]
+        clear_list: bool,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        end: Option<String>,
+        #[arg(long, group = "upd_all_day")]
+        all_day: bool,
+        #[arg(long, group = "upd_all_day")]
+        no_all_day: bool,
+        #[arg(long)]
+        tag: Vec<String>,
+        #[arg(long)]
+        remind: Vec<String>,
+        #[arg(long, group = "upd_repeat")]
+        repeat: Option<String>,
+        #[arg(long, group = "upd_repeat")]
+        clear_repeat: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Mark a task (or recurring occurrence) complete.
+    Done {
+        id: String,
+        #[arg(long)]
+        occurrence: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Reschedule a task to a new time window or date.
+    Reschedule {
+        id: String,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        end: Option<String>,
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Soft-delete a task.
+    Delete {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Execute a batch of operations atomically from a JSON file or UTF-8 stdin.
+    #[command(group(ArgGroup::new("input_src").required(true).args(["file", "stdin"])))]
+    Batch {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Undo a specific batch ID or the latest un-reverted batch.
+    Undo { batch_id: Option<String> },
+    /// Show batch undo history (newest first).
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HabitsCommands {
+    /// Show habit statuses and streaks for a date.
+    Status {
+        #[arg(long, default_value = "today")]
+        date: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FocusCommands {
+    /// Show aggregated focus statistics over a range.
+    Stats {
+        #[arg(long, default_value = "7d")]
+        range: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+    },
+}
+
+pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
+    let tz_str = cli
+        .tz
+        .clone()
+        .or_else(|| std::env::var("DIDA_TZ").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "Asia/Shanghai".to_string());
+    let zone: Tz = tz_str
+        .parse()
+        .map_err(|_| format!("invalid timezone '{tz_str}'"))?;
+
+    match &cli.command {
+        Commands::Agenda { from, to } => Ok((
+            IpcCommand::Agenda {
+                from: resolve_date(from, zone)?.format("%Y-%m-%d").to_string(),
+                to: resolve_date(to, zone)?.format("%Y-%m-%d").to_string(),
+                tz: tz_str,
+            },
+            OutputKind::Agenda,
+        )),
+        Commands::List {
+            inbox,
+            today,
+            next7,
+            completed,
+            trash,
+            date,
+            list,
+            tag,
+            priority,
+            include_done,
+            include_deleted,
+        } => {
+            let view = if *inbox {
+                Some("inbox".to_string())
+            } else if *today {
+                Some("today".to_string())
+            } else if *next7 {
+                Some("next7".to_string())
+            } else if *completed {
+                Some("completed".to_string())
+            } else if *trash {
+                Some("trash".to_string())
+            } else {
+                None
+            };
+            let resolved_date = date
+                .as_deref()
+                .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
+                .transpose()?;
+            let parsed_priority = priority.as_deref().map(parse_priority).transpose()?;
+            Ok((
+                IpcCommand::List {
+                    view,
+                    date: resolved_date,
+                    list: list.clone(),
+                    tag: tag.clone(),
+                    priority: parsed_priority,
+                    include_done: *include_done,
+                    include_deleted: *include_deleted,
+                    tz: tz_str,
+                },
+                OutputKind::TaskList,
+            ))
+        }
+        Commands::Show { id } => Ok((IpcCommand::Show { id: id.clone() }, OutputKind::TaskShow)),
+        Commands::FreeSlots {
+            from,
+            to,
+            work_hours,
+            min_minutes,
+        } => {
+            let (work_start, work_end) = parse_work_hours(work_hours)?;
+            Ok((
+                IpcCommand::FreeSlots {
+                    from: resolve_date(from, zone)?.format("%Y-%m-%d").to_string(),
+                    to: resolve_date(to, zone)?.format("%Y-%m-%d").to_string(),
+                    work_start,
+                    work_end,
+                    min_minutes: *min_minutes,
+                    tz: tz_str,
+                },
+                OutputKind::FreeSlots,
+            ))
+        }
+        Commands::Habits { command } => match command {
+            HabitsCommands::Status { date } => Ok((
+                IpcCommand::HabitsStatus {
+                    date: resolve_date(date, zone)?.format("%Y-%m-%d").to_string(),
+                    tz: tz_str,
+                },
+                OutputKind::HabitsStatus,
+            )),
+        },
+        Commands::Focus { command } => match command {
+            FocusCommands::Stats { range, from, to } => {
+                let (from_ms, to_ms) = resolve_focus_range(range, from.as_deref(), to.as_deref(), zone)?;
+                Ok((IpcCommand::FocusStats { from_ms, to_ms }, OutputKind::FocusStats))
+            }
+        },
+        Commands::Add {
+            title,
+            start,
+            end,
+            all_day,
+            list,
+            parent,
+            notes,
+            priority,
+            tag,
+            remind,
+            repeat,
+            dry_run,
+            strict,
+        } => {
+            let parsed_start = start
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, None))
+                .transpose()?;
+            let anchor_date = parsed_start.as_ref().and_then(|s| s.date);
+            let parsed_end = end
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, anchor_date))
+                .transpose()?;
+
+            let has_time = parsed_start.as_ref().and_then(|s| s.ms).is_some()
+                || parsed_end.as_ref().and_then(|e| e.ms).is_some();
+            let is_all_day = *all_day || (!has_time && (parsed_start.is_some() || parsed_end.is_some()));
+
+            let input = CreateTaskInput {
+                title: title.clone(),
+                parent_task_id: parent.clone(),
+                list_id: None,
+                notes_md: notes.clone(),
+                priority: parse_priority(priority)?,
+                quadrant_override: None,
+                is_all_day,
+                start_date: parsed_start
+                    .as_ref()
+                    .and_then(|s| s.date.map(|d| d.format("%Y-%m-%d").to_string())),
+                end_date: parsed_end
+                    .as_ref()
+                    .and_then(|e| e.date.map(|d| d.format("%Y-%m-%d").to_string())),
+                start_at: parsed_start.as_ref().and_then(|s| s.ms),
+                end_at: parsed_end.as_ref().and_then(|e| e.ms),
+                timezone: Some(tz_str.clone()),
+                recurrence_rule_json: repeat.as_deref().map(parse_repeat).transpose()?,
+                sort_order: 0,
+                tags: tag.clone(),
+                reminders: parse_reminders(remind)?,
+            };
+            Ok((
+                IpcCommand::Add {
+                    input,
+                    list_name: list.clone(),
+                    dry_run: *dry_run,
+                    strict: *strict,
+                    tz: tz_str,
+                },
+                OutputKind::Mutation,
+            ))
+        }
+        Commands::Update {
+            id,
+            title,
+            notes,
+            list,
+            clear_list,
+            priority,
+            start,
+            end,
+            all_day,
+            no_all_day,
+            tag,
+            remind,
+            repeat,
+            clear_repeat,
+            dry_run,
+            strict,
+        } => {
+            let parsed_start = start
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, None))
+                .transpose()?;
+            let anchor_date = parsed_start.as_ref().and_then(|s| s.date);
+            let parsed_end = end
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, anchor_date))
+                .transpose()?;
+
+            let patch = UpdateTaskInput {
+                title: title.clone(),
+                notes_md: notes.clone(),
+                list_id: if *clear_list { Some(None) } else { None },
+                priority: priority.as_deref().map(parse_priority).transpose()?,
+                is_all_day: if *all_day {
+                    Some(true)
+                } else if *no_all_day {
+                    Some(false)
+                } else {
+                    None
+                },
+                start_date: parsed_start
+                    .as_ref()
+                    .and_then(|s| s.date.map(|d| Some(d.format("%Y-%m-%d").to_string()))),
+                end_date: parsed_end
+                    .as_ref()
+                    .and_then(|e| e.date.map(|d| Some(d.format("%Y-%m-%d").to_string()))),
+                start_at: parsed_start.as_ref().and_then(|s| s.ms.map(Some)),
+                end_at: parsed_end.as_ref().and_then(|e| e.ms.map(Some)),
+                recurrence_rule_json: if *clear_repeat {
+                    Some(None)
+                } else if let Some(raw) = repeat.as_deref() {
+                    Some(Some(parse_repeat(raw)?))
+                } else {
+                    None
+                },
+                tags: if tag.is_empty() { None } else { Some(tag.clone()) },
+                reminders: if remind.is_empty() {
+                    None
+                } else {
+                    Some(parse_reminders(remind)?)
+                },
+                ..Default::default()
+            };
+            Ok((
+                IpcCommand::Update {
+                    id: id.clone(),
+                    patch,
+                    list_name: list.clone(),
+                    dry_run: *dry_run,
+                    strict: *strict,
+                    tz: tz_str,
+                },
+                OutputKind::Mutation,
+            ))
+        }
+        Commands::Done {
+            id,
+            occurrence,
+            dry_run,
+            strict,
+        } => {
+            let occurrence_key = occurrence
+                .as_deref()
+                .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
+                .transpose()?;
+            Ok((
+                IpcCommand::Done {
+                    id: id.clone(),
+                    occurrence_key,
+                    dry_run: *dry_run,
+                    strict: *strict,
+                    tz: tz_str,
+                },
+                OutputKind::Mutation,
+            ))
+        }
+        Commands::Reschedule {
+            id,
+            start,
+            end,
+            date,
+            dry_run,
+            strict,
+        } => {
+            let parsed_start = start
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, None))
+                .transpose()?;
+            let anchor_date = parsed_start.as_ref().and_then(|s| s.date);
+            let parsed_end = end
+                .as_deref()
+                .map(|s| parse_datetime_or_date(s, zone, anchor_date))
+                .transpose()?;
+            let start_date = if let Some(raw) = date.as_deref() {
+                Some(resolve_date(raw, zone)?.format("%Y-%m-%d").to_string())
+            } else {
+                parsed_start
+                    .as_ref()
+                    .and_then(|s| s.date.map(|d| d.format("%Y-%m-%d").to_string()))
+            };
+            Ok((
+                IpcCommand::Reschedule {
+                    id: id.clone(),
+                    start_at: parsed_start.as_ref().and_then(|s| s.ms),
+                    end_at: parsed_end.as_ref().and_then(|e| e.ms),
+                    start_date,
+                    dry_run: *dry_run,
+                    strict: *strict,
+                    tz: tz_str,
+                },
+                OutputKind::Mutation,
+            ))
+        }
+        Commands::Delete {
+            id,
+            dry_run,
+            strict,
+        } => Ok((
+            IpcCommand::Delete {
+                id: id.clone(),
+                dry_run: *dry_run,
+                strict: *strict,
+                tz: tz_str,
+            },
+            OutputKind::Mutation,
+        )),
+        Commands::Batch {
+            file,
+            stdin,
+            summary,
+            dry_run,
+            strict,
+        } => {
+            let raw_text = if *stdin {
+                let mut bytes = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("failed to read stdin: {e}"))?;
+                String::from_utf8(bytes)
+                    .map_err(|e| format!("stdin must be valid UTF-8: {e}"))?
+            } else if let Some(path) = file {
+                let bytes = std::fs::read(path)
+                    .map_err(|e| format!("failed to read batch file '{}': {e}", path.display()))?;
+                String::from_utf8(bytes)
+                    .map_err(|e| format!("batch file '{}' must be valid UTF-8: {e}", path.display()))?
+            } else {
+                return Err("batch requires --file or --stdin".into());
+            };
+
+            let (cli_ops, parsed_summary) = parse_batch_payload(&raw_text)?;
+            let mut ops = Vec::with_capacity(cli_ops.len());
+            for op in cli_ops {
+                ops.push(op.into_batch_op(zone, &tz_str)?);
+            }
+            let effective_summary = summary
+                .clone()
+                .or(parsed_summary)
+                .unwrap_or_else(|| format!("batch ({} ops)", ops.len()));
+
+            Ok((
+                IpcCommand::Batch {
+                    ops,
+                    summary: effective_summary,
+                    dry_run: *dry_run,
+                    strict: *strict,
+                    tz: tz_str,
+                },
+                OutputKind::Batch,
+            ))
+        }
+        Commands::Undo { batch_id } => Ok((
+            IpcCommand::Undo {
+                batch_id: batch_id.clone(),
+            },
+            OutputKind::Undo,
+        )),
+        Commands::History { limit } => Ok((IpcCommand::History { limit: *limit }, OutputKind::History)),
+    }
+}
+
+struct ParsedTemporal {
+    date: Option<NaiveDate>,
+    ms: Option<i64>,
+}
+
+fn today_in_tz(zone: Tz) -> NaiveDate {
+    Utc::now().with_timezone(&zone).date_naive()
+}
+
+fn resolve_date(raw: &str, zone: Tz) -> Result<NaiveDate, String> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "today" => Ok(today_in_tz(zone)),
+        "tomorrow" => Ok(today_in_tz(zone) + Duration::days(1)),
+        "yesterday" => Ok(today_in_tz(zone) - Duration::days(1)),
+        _ => {
+            if trimmed.len() != 10 {
+                return Err(format!("invalid date '{trimmed}': expected YYYY-MM-DD"));
+            }
+            NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+                .map_err(|_| format!("invalid date '{trimmed}': expected YYYY-MM-DD"))
+        }
+    }
+}
+
+fn resolve_local_ms(date: NaiveDate, time: NaiveTime, zone: Tz) -> i64 {
+    let naive = date.and_time(time);
+    if let Some(dt) = zone.from_local_datetime(&naive).earliest() {
+        return dt.timestamp_millis();
+    }
+    for mins in 1..=180 {
+        let shifted = naive + Duration::minutes(mins);
+        if let Some(dt) = zone.from_local_datetime(&shifted).earliest() {
+            return dt.timestamp_millis();
+        }
+    }
+    naive.and_utc().timestamp_millis()
+}
+
+fn parse_datetime_or_date(
+    raw: &str,
+    zone: Tz,
+    anchor_date: Option<NaiveDate>,
+) -> Result<ParsedTemporal, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("timestamp cannot be empty".into());
+    }
+
+    // Epoch milliseconds integer
+    if let Ok(ms) = trimmed.parse::<i64>() {
+        let dt = Utc
+            .timestamp_millis_opt(ms)
+            .single()
+            .ok_or_else(|| format!("out-of-range epoch milliseconds: {ms}"))?;
+        let local_date = dt.with_timezone(&zone).date_naive();
+        return Ok(ParsedTemporal {
+            date: Some(local_date),
+            ms: Some(ms),
+        });
+    }
+
+    // RFC3339 timestamp
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        let local_date = dt.with_timezone(&zone).date_naive();
+        return Ok(ParsedTemporal {
+            date: Some(local_date),
+            ms: Some(dt.timestamp_millis()),
+        });
+    }
+
+    // HH:MM relative to anchor_date (used for `--end 10:00`)
+    if let Some(anchor) = anchor_date {
+        if let Ok(time) = NaiveTime::parse_from_str(trimmed, "%H:%M") {
+            return Ok(ParsedTemporal {
+                date: Some(anchor),
+                ms: Some(resolve_local_ms(anchor, time, zone)),
+            });
+        }
+        if let Ok(time) = NaiveTime::parse_from_str(trimmed, "%H:%M:%S") {
+            return Ok(ParsedTemporal {
+                date: Some(anchor),
+                ms: Some(resolve_local_ms(anchor, time, zone)),
+            });
+        }
+    }
+
+    // Local datetime formats resolved in `zone`
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            let ms = resolve_local_ms(naive.date(), naive.time(), zone);
+            return Ok(ParsedTemporal {
+                date: Some(naive.date()),
+                ms: Some(ms),
+            });
+        }
+    }
+
+    // Date-only or relative keyword
+    let date = resolve_date(trimmed, zone)?;
+    Ok(ParsedTemporal {
+        date: Some(date),
+        ms: None,
+    })
+}
+
+fn parse_work_hours(raw: &str) -> Result<(String, String), String> {
+    let (start, end) = raw
+        .trim()
+        .split_once('-')
+        .ok_or_else(|| format!("invalid --work-hours '{raw}': expected HH:MM-HH:MM"))?;
+    let s = start.trim();
+    let e = end.trim();
+    NaiveTime::parse_from_str(s, "%H:%M")
+        .map_err(|_| format!("invalid work start '{s}': expected HH:MM"))?;
+    NaiveTime::parse_from_str(e, "%H:%M")
+        .map_err(|_| format!("invalid work end '{e}': expected HH:MM"))?;
+    Ok((s.to_string(), e.to_string()))
+}
+
+fn resolve_focus_range(
+    range: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    zone: Tz,
+) -> Result<(i64, i64), String> {
+    let midnight = NaiveTime::from_hms_opt(0, 0, 0).expect("valid midnight");
+    if from.is_some() || to.is_some() {
+        let from_date = match from {
+            Some(raw) => resolve_date(raw, zone)?,
+            None => today_in_tz(zone) - Duration::days(6),
+        };
+        let to_date = match to {
+            Some(raw) => resolve_date(raw, zone)?,
+            None => today_in_tz(zone),
+        };
+        if from_date > to_date {
+            return Err(format!("focus stats from ({from_date}) cannot be after to ({to_date})"));
+        }
+        let next_day = to_date + Duration::days(1);
+        return Ok((
+            resolve_local_ms(from_date, midnight, zone),
+            resolve_local_ms(next_day, midnight, zone),
+        ));
+    }
+
+    let trimmed = range.trim().to_ascii_lowercase();
+    let now_ms = Utc::now().timestamp_millis();
+    if trimmed == "today" {
+        let today = today_in_tz(zone);
+        return Ok((
+            resolve_local_ms(today, midnight, zone),
+            resolve_local_ms(today + Duration::days(1), midnight, zone),
+        ));
+    }
+    if let Some(num) = trimmed.strip_suffix('h') {
+        let hours: i64 = num
+            .parse()
+            .map_err(|_| format!("invalid --range '{range}'"))?;
+        if hours <= 0 {
+            return Err("--range must be positive".into());
+        }
+        return Ok((now_ms - hours * 3_600_000, now_ms));
+    }
+    if let Some(num) = trimmed.strip_suffix('d') {
+        let days: i64 = num
+            .parse()
+            .map_err(|_| format!("invalid --range '{range}'"))?;
+        if days <= 0 {
+            return Err("--range must be positive".into());
+        }
+        let today = today_in_tz(zone);
+        let start = today - Duration::days(days - 1);
+        return Ok((
+            resolve_local_ms(start, midnight, zone),
+            resolve_local_ms(today + Duration::days(1), midnight, zone),
+        ));
+    }
+    if let Some(num) = trimmed.strip_suffix('w') {
+        let weeks: i64 = num
+            .parse()
+            .map_err(|_| format!("invalid --range '{range}'"))?;
+        if weeks <= 0 {
+            return Err("--range must be positive".into());
+        }
+        let today = today_in_tz(zone);
+        let start = today - Duration::days(weeks * 7 - 1);
+        return Ok((
+            resolve_local_ms(start, midnight, zone),
+            resolve_local_ms(today + Duration::days(1), midnight, zone),
+        ));
+    }
+    Err(format!(
+        "invalid --range '{range}': expected today, <N>h, <N>d, or <N>w"
+    ))
+}
+
+fn parse_priority(raw: &str) -> Result<Priority, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" | "0" => Ok(Priority::None),
+        "low" | "1" => Ok(Priority::Low),
+        "medium" | "med" | "2" => Ok(Priority::Medium),
+        "high" | "3" => Ok(Priority::High),
+        _ => Err(format!(
+            "invalid priority '{raw}': expected none, low, medium, or high"
+        )),
+    }
+}
+
+fn parse_reminder_mode(raw: &str) -> Result<ReminderMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "soft" => Ok(ReminderMode::Soft),
+        "strong" => Ok(ReminderMode::Strong),
+        "ongoing" => Ok(ReminderMode::Ongoing),
+        _ => Err(format!(
+            "invalid reminder mode '{raw}': expected soft, strong, or ongoing"
+        )),
+    }
+}
+
+fn parse_offset_minutes(raw: &str) -> Result<i64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(n) = s.strip_suffix('m') {
+        return n
+            .parse::<i64>()
+            .map_err(|_| format!("invalid reminder offset '{raw}'"));
+    }
+    if let Some(n) = s.strip_suffix('h') {
+        return n
+            .parse::<i64>()
+            .map(|v| v * 60)
+            .map_err(|_| format!("invalid reminder offset '{raw}'"));
+    }
+    if let Some(n) = s.strip_suffix('d') {
+        return n
+            .parse::<i64>()
+            .map(|v| v * 1440)
+            .map_err(|_| format!("invalid reminder offset '{raw}'"));
+    }
+    s.parse::<i64>()
+        .map_err(|_| format!("invalid reminder offset '{raw}'"))
+}
+
+fn parse_reminders(raw_list: &[String]) -> Result<Vec<TaskReminderInput>, String> {
+    let mut out = Vec::new();
+    for entry in raw_list {
+        for part in entry.split(',') {
+            let token = part.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some((mode_str, time_str)) = token.split_once('@') {
+                let mode = parse_reminder_mode(mode_str)?;
+                let fixed = time_str.trim();
+                NaiveTime::parse_from_str(fixed, "%H:%M")
+                    .map_err(|_| format!("invalid reminder time '{fixed}': expected HH:MM"))?;
+                out.push(TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some(fixed.to_string()),
+                    mode,
+                });
+            } else if let Some((mode_str, offset_str)) = token.split_once(':') {
+                let mode = parse_reminder_mode(mode_str)?;
+                let offset_minutes = parse_offset_minutes(offset_str)?;
+                out.push(TaskReminderInput {
+                    offset_minutes: Some(offset_minutes),
+                    fixed_time: None,
+                    mode,
+                });
+            } else {
+                let offset_minutes = parse_offset_minutes(token)?;
+                out.push(TaskReminderInput {
+                    offset_minutes: Some(offset_minutes),
+                    fixed_time: None,
+                    mode: ReminderMode::Soft,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_repeat(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let rule = RecurrenceRule::from_json(trimmed).map_err(|e| e.to_string())?;
+        return rule.to_json().map_err(|e| e.to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rule = if lower == "daily" {
+        RecurrenceRule::Daily { interval: 1 }
+    } else if lower == "cn_workday" {
+        RecurrenceRule::CnWorkday
+    } else if lower == "cn_holiday" {
+        RecurrenceRule::CnHoliday
+    } else if let Some(days_raw) = lower.strip_prefix("weekly:") {
+        let weekdays: Vec<u8> = days_raw
+            .split(',')
+            .map(|s| {
+                s.trim()
+                    .parse::<u8>()
+                    .map_err(|_| format!("invalid weekday '{s}' in --repeat '{raw}'"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        RecurrenceRule::Weekly {
+            interval: 1,
+            weekdays,
+        }
+    } else {
+        return Err(format!(
+            "invalid --repeat '{raw}': pass RecurrenceRule JSON or daily, weekly:1,3,5, cn_workday, cn_holiday"
+        ));
+    };
+    rule.to_json().map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum BatchTimestamp {
+    EpochMs(i64),
+    Text(String),
+}
+
+impl BatchTimestamp {
+    fn into_ms(self, zone: Tz) -> Result<i64, String> {
+        match self {
+            Self::EpochMs(ms) => Ok(ms),
+            Self::Text(text) => parse_datetime_or_date(&text, zone, None)?
+                .ms
+                .ok_or_else(|| format!("batch timestamp '{text}' must include time of day")),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CliBatchWrapper {
+    #[serde(default)]
+    summary: Option<String>,
+    ops: Vec<CliBatchOp>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CliBatchOp {
+    Add {
+        title: String,
+        #[serde(default)]
+        parent_task_id: Option<String>,
+        #[serde(default)]
+        list_id: Option<String>,
+        #[serde(default)]
+        notes_md: String,
+        #[serde(default)]
+        priority: Priority,
+        #[serde(default)]
+        quadrant_override: Option<Quadrant>,
+        #[serde(default)]
+        is_all_day: bool,
+        #[serde(default)]
+        start_date: Option<String>,
+        #[serde(default)]
+        end_date: Option<String>,
+        #[serde(default)]
+        start_at: Option<BatchTimestamp>,
+        #[serde(default)]
+        end_at: Option<BatchTimestamp>,
+        #[serde(default)]
+        timezone: Option<String>,
+        #[serde(default)]
+        recurrence_rule_json: Option<String>,
+        #[serde(default)]
+        sort_order: i64,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        reminders: Vec<CliReminderInput>,
+    },
+    Update {
+        id: String,
+        patch: UpdateTaskInput,
+    },
+    Done {
+        id: String,
+        #[serde(default)]
+        occurrence_key: Option<String>,
+    },
+    Reschedule {
+        id: String,
+        #[serde(default)]
+        start_at: Option<BatchTimestamp>,
+        #[serde(default)]
+        end_at: Option<BatchTimestamp>,
+        #[serde(default)]
+        start_date: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct CliReminderInput {
+    #[serde(default)]
+    offset_minutes: Option<i64>,
+    #[serde(default)]
+    fixed_time: Option<String>,
+    #[serde(default)]
+    mode: ReminderMode,
+}
+
+impl CliBatchOp {
+    fn into_batch_op(self, zone: Tz, tz_str: &str) -> Result<BatchOp, String> {
+        match self {
+            Self::Add {
+                title,
+                parent_task_id,
+                list_id,
+                notes_md,
+                priority,
+                quadrant_override,
+                is_all_day,
+                start_date,
+                end_date,
+                start_at,
+                end_at,
+                timezone,
+                recurrence_rule_json,
+                sort_order,
+                tags,
+                reminders,
+            } => {
+                let start_at_ms = start_at.map(|ts| ts.into_ms(zone)).transpose()?;
+                let end_at_ms = end_at.map(|ts| ts.into_ms(zone)).transpose()?;
+                Ok(BatchOp::Add(CreateTaskInput {
+                    title,
+                    parent_task_id,
+                    list_id,
+                    notes_md,
+                    priority,
+                    quadrant_override,
+                    is_all_day,
+                    start_date,
+                    end_date,
+                    start_at: start_at_ms,
+                    end_at: end_at_ms,
+                    timezone: timezone.or_else(|| Some(tz_str.to_string())),
+                    recurrence_rule_json,
+                    sort_order,
+                    tags,
+                    reminders: reminders
+                        .into_iter()
+                        .map(|r| TaskReminderInput {
+                            offset_minutes: r.offset_minutes,
+                            fixed_time: r.fixed_time,
+                            mode: r.mode,
+                        })
+                        .collect(),
+                }))
+            }
+            Self::Update { id, patch } => Ok(BatchOp::Update { id, patch }),
+            Self::Done { id, occurrence_key } => Ok(BatchOp::Done { id, occurrence_key }),
+            Self::Reschedule {
+                id,
+                start_at,
+                end_at,
+                start_date,
+            } => Ok(BatchOp::Reschedule {
+                id,
+                start_at: start_at.map(|ts| ts.into_ms(zone)).transpose()?,
+                end_at: end_at.map(|ts| ts.into_ms(zone)).transpose()?,
+                start_date,
+            }),
+            Self::Delete { id } => Ok(BatchOp::Delete { id }),
+        }
+    }
+}
+
+fn parse_batch_payload(raw: &str) -> Result<(Vec<CliBatchOp>, Option<String>), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("batch payload cannot be empty".into());
+    }
+    if trimmed.starts_with('[') {
+        let ops: Vec<CliBatchOp> =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid batch JSON array: {e}"))?;
+        Ok((ops, None))
+    } else {
+        let wrapper: CliBatchWrapper =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid batch JSON object: {e}"))?;
+        Ok((wrapper.ops, wrapper.summary))
+    }
+}
