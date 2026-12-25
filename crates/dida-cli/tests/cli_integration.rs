@@ -1012,3 +1012,59 @@ fn batch_stdin_strips_utf8_bom_prefix() {
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["data"]["op_count"], 1);
 }
+
+#[test]
+fn tags_command_lists_active_counts_in_json_and_human_modes() {
+    let tmp = TempDir::new("tags");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    let (a1, _) = run_dida(
+        &["--db", db_str, "add", "Task A", "--tag", "工作", "--tag", "beta", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(a1.status.code(), Some(0));
+    let (a2, _) = run_dida(
+        &["--db", db_str, "add", "Task B", "--tag", "工作", "--tag", "Alpha", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(a2.status.code(), Some(0));
+    let (a3, _) = run_dida(
+        &["--db", db_str, "add", "Task Done", "--tag", "工作", "--tag", "doneonly", "--json"],
+        &[],
+        None,
+    );
+    let done_id = parse_json(&a3)["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        run_dida(&["--db", db_str, "done", &done_id, "--json"], &[], None)
+            .0
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let (tags_json_out, _) = run_dida(&["--db", db_str, "tags", "--json"], &[], None);
+    assert_eq!(
+        tags_json_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&tags_json_out.stderr)
+    );
+    let env = parse_json(&tags_json_out);
+    assert_eq!(env["ok"], true);
+    let tags = env["data"].as_array().unwrap();
+    assert_eq!(tags.len(), 3);
+    assert_eq!(tags[0]["name"], "工作");
+    assert_eq!(tags[0]["task_count"], 2);
+    assert_eq!(tags[1]["name"], "Alpha");
+    assert_eq!(tags[1]["task_count"], 1);
+    assert_eq!(tags[2]["name"], "beta");
+    assert_eq!(tags[2]["task_count"], 1);
+
+    let (tags_human_out, _) = run_dida(&["--db", db_str, "tags"], &[], None);
+    assert_eq!(tags_human_out.status.code(), Some(0));
+    let text = String::from_utf8(tags_human_out.stdout).unwrap();
+    assert_eq!(text, "#工作 (2)\n#Alpha (1)\n#beta (1)\n");
+}

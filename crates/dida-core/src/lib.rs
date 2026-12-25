@@ -3,8 +3,10 @@ pub mod eisenhower;
 pub mod error;
 pub mod ipc_protocol;
 pub mod models;
+pub mod nlp;
 pub mod planning;
 pub mod recurrence;
+pub mod reminders;
 pub mod repo;
 pub mod theme;
 
@@ -16,9 +18,10 @@ pub use ipc_protocol::{
 };
 pub use models::{
     CreateListInput, CreateTaskInput, List, ListFolder, ListTree, Priority, Quadrant,
-    ReminderMode, Tag, Task, TaskFilter, TaskReminder, TaskReminderInput, TaskStatus, TaskView,
-    UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    ReminderMode, Tag, TagWithCount, Task, TaskFilter, TaskReminder, TaskReminderInput,
+    TaskStatus, TaskView, UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
 };
+pub use nlp::{parse_quick_capture, QuickCaptureDraft};
 pub use planning::{
     BatchOp, BatchResult, BatchUndoEntry, CalendarRangeData, PlanningEngine, TimeSlot, UndoSummary,
 };
@@ -26,6 +29,7 @@ pub use recurrence::{
     HolidayCalendar, LunarDate, MonthlyMode, OccurrenceCompletionResult, OccurrenceStatus,
     ProjectedOccurrence, RecurrenceEngine, RecurrenceRule,
 };
+pub use reminders::{DueReminder, ReminderScheduler};
 pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,

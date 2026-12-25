@@ -16,6 +16,7 @@ pub enum OutputKind {
     Agenda,
     TaskList,
     TaskShow,
+    Tags,
     FreeSlots,
     HabitsStatus,
     FocusStats,
@@ -80,6 +81,8 @@ pub enum Commands {
     },
     /// Show full details of a single task.
     Show { id: String },
+    /// List active tags with open task counts.
+    Tags,
     /// Compute available time slots within daily work hours.
     FreeSlots {
         #[arg(long)]
@@ -310,6 +313,7 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             ))
         }
         Commands::Show { id } => Ok((IpcCommand::Show { id: id.clone() }, OutputKind::TaskShow)),
+        Commands::Tags => Ok((IpcCommand::Tags, OutputKind::Tags)),
         Commands::FreeSlots {
             from,
             to,

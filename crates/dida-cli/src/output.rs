@@ -103,6 +103,15 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                 out.push_str(&format!("  start_date: {sd}\n"));
             }
         }
+        OutputKind::Tags => {
+            if let Some(tags) = data.as_array() {
+                for tag in tags {
+                    let name = tag["name"].as_str().unwrap_or("");
+                    let count = tag["task_count"].as_i64().unwrap_or(0);
+                    out.push_str(&format!("#{name} ({count})\n"));
+                }
+            }
+        }
         OutputKind::FreeSlots => {
             if let Some(slots) = data.as_array() {
                 for slot in slots {

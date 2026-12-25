@@ -95,6 +95,7 @@ pub enum IpcCommand {
     Show {
         id: String,
     },
+    Tags,
     FreeSlots {
         from: String,
         to: String,
@@ -347,6 +348,14 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
             let task = TaskRepo::get(db, &id)?;
             Ok(IpcExecOutcome {
                 envelope: CliEnvelope::ok(to_json_value(task)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::Tags => {
+            let tags = TaskRepo::list_tags(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(tags)?),
                 mutated: false,
                 exit_code: 0,
             })

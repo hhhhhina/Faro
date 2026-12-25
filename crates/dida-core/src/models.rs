@@ -213,6 +213,13 @@ pub struct Tag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagWithCount {
+    pub name: String,
+    pub color: Option<String>,
+    pub task_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReminder {
     pub id: String,
     pub task_id: String,
