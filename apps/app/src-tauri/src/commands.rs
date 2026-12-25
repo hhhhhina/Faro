@@ -1,18 +1,25 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use dida_core::{
-    compute_quadrant, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DidaDb, DidaError, FocusMode, FocusRepo, FocusSession, FocusStats, Habit,
-    HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar, List, ListRepo,
-    ListTree, LocalAppearanceConfig, OccurrenceCompletionResult, PlanningEngine, Priority,
-    Quadrant, RecurrenceEngine, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo,
-    ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput,
-    DEFAULT_MIN_PERSIST_SEC,
+    compute_quadrant, export_full_backup_json, import_full_backup_json,
+    import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
+    parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
+    BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
+    CreateTaskInput, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo, FocusSession,
+    FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
+    ImportPreview, ImportResult, List, ListRepo, ListTree, LocalAppearanceConfig,
+    OccurrenceCompletionResult, PlanningEngine, Priority, Quadrant, QuickCaptureDraft,
+    RecurrenceEngine, ReminderMode, ReminderScheduler, TagWithCount, Task, TaskFilter,
+    TaskReminderInput, TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput,
+    UpdateListInput, UpdateTaskInput, DEFAULT_MIN_PERSIST_SEC,
 };
+
+use crate::windows::{self, WidgetRuntimeInfo};
+use crate::{desktop_win, reminders};
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -142,9 +149,40 @@ impl From<UpdateHabitPatch> for UpdateHabitInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusRuntimeSnapshot {
+    pub active_session_id: Option<String>,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub mode: FocusMode,
+    pub phase: String,
+    pub target_minutes: u32,
+    pub started_at_ms: Option<i64>,
+    pub is_running: bool,
+    pub updated_at_ms: i64,
+}
+
+impl Default for FocusRuntimeSnapshot {
+    fn default() -> Self {
+        Self {
+            active_session_id: None,
+            task_id: None,
+            title: String::new(),
+            mode: FocusMode::Countdown,
+            phase: "focus".to_string(),
+            target_minutes: 25,
+            started_at_ms: None,
+            is_running: false,
+            updated_at_ms: 0,
+        }
+    }
+}
+
 pub struct AppState {
     pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
+    pub active_alert: Mutex<Option<DueReminder>>,
+    pub focus_runtime: Mutex<FocusRuntimeSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,6 +502,273 @@ pub fn local_appearance_save(
     config: LocalAppearanceConfig,
 ) -> Result<LocalAppearanceConfig, String> {
     ThemeRepo::save_local_appearance(&state.db, &config).map_err(err_to_string)
+}
+
+fn resolve_tz_arg(tz: Option<String>) -> String {
+    tz.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(reminders::resolve_default_tz)
+}
+
+fn emit_data_changed(app: &AppHandle) {
+    let _ = app.emit("dida://data-changed", ());
+}
+
+fn clear_active_alert_if_match(state: &AppState, fire_key: &str) {
+    if let Ok(mut guard) = state.active_alert.lock() {
+        if guard.as_ref().is_some_and(|alert| alert.fire_key == fire_key) {
+            *guard = None;
+        }
+    }
+}
+
+#[tauri::command]
+pub fn quick_capture_parse(raw: String, tz: Option<String>) -> Result<QuickCaptureDraft, String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let tz_str = resolve_tz_arg(tz);
+    parse_quick_capture(&raw, now_ms, &tz_str).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn quick_capture_submit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw: String,
+    list_id: Option<String>,
+    tz: Option<String>,
+) -> Result<Task, String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let tz_str = resolve_tz_arg(tz);
+    let draft = parse_quick_capture(&raw, now_ms, &tz_str).map_err(err_to_string)?;
+    let task = TaskRepo::create(
+        &state.db,
+        CreateTaskInput {
+            title: draft.title,
+            list_id,
+            priority: draft.priority,
+            is_all_day: draft.is_all_day,
+            start_date: draft.start_date,
+            end_date: draft.end_date,
+            start_at: draft.start_at,
+            end_at: draft.end_at,
+            timezone: Some(tz_str),
+            tags: draft.tags,
+            ..Default::default()
+        },
+    )
+    .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn backup_export_json(state: State<'_, AppState>) -> Result<String, String> {
+    export_full_backup_json(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn backup_import_json(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw: String,
+    mode: BackupRestoreMode,
+) -> Result<BackupRestoreSummary, String> {
+    let summary = import_full_backup_json(&state.db, &raw, mode).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn import_ticktick_csv_preview(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<ImportPreview, String> {
+    preview_ticktick_csv(&state.db, &raw).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn import_ticktick_csv(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw: String,
+    skip_duplicates: bool,
+) -> Result<ImportResult, String> {
+    let result =
+        core_import_ticktick_csv(&state.db, &raw, skip_duplicates).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn import_ics_preview(
+    state: State<'_, AppState>,
+    raw: String,
+    target_list_id: Option<String>,
+) -> Result<ImportPreview, String> {
+    preview_ics(&state.db, &raw, target_list_id.as_deref()).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn import_ics(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw: String,
+    target_list_id: Option<String>,
+    skip_duplicates: bool,
+) -> Result<ImportResult, String> {
+    let result = core_import_ics(&state.db, &raw, target_list_id.as_deref(), skip_duplicates)
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn widget_list_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<WidgetRuntimeInfo>, String> {
+    windows::list_widgets_state(&app, &state.db)
+}
+
+#[tauri::command]
+pub fn widget_toggle(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    open: Option<bool>,
+) -> Result<WidgetRuntimeInfo, String> {
+    windows::open_or_toggle_widget(&app, &state.db, &kind, open)
+}
+
+#[tauri::command]
+pub fn widget_set_locked(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    locked: bool,
+) -> Result<WidgetRuntimeInfo, String> {
+    windows::set_widget_locked(&app, &state.db, &kind, locked)
+}
+
+#[tauri::command]
+pub fn widget_save_geometry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    windows::save_widget_geometry(&app, &state.db, &kind, x, y, width, height)
+}
+
+#[tauri::command]
+pub fn quick_capture_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    windows::toggle_quick_capture(&app, &state.db)
+}
+
+#[tauri::command]
+pub fn autostart_get() -> Result<bool, String> {
+    desktop_win::autostart_is_enabled()
+}
+
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> Result<bool, String> {
+    desktop_win::set_autostart(enabled)
+}
+
+#[tauri::command]
+pub fn reminder_snooze(
+    state: State<'_, AppState>,
+    fire_key: String,
+    task_id: String,
+    occurrence_key: String,
+    reminder_id: String,
+    minutes: i64,
+) -> Result<(), String> {
+    if minutes <= 0 {
+        return Err("snooze minutes must be positive".into());
+    }
+    let snooze_until_ms = Utc::now()
+        .timestamp_millis()
+        .saturating_add(minutes.saturating_mul(60_000));
+    if !fire_key.starts_with("test::") {
+        ReminderScheduler::snooze(
+            &state.db,
+            &fire_key,
+            &task_id,
+            &occurrence_key,
+            &reminder_id,
+            snooze_until_ms,
+        )
+        .map_err(err_to_string)?;
+    }
+    clear_active_alert_if_match(&state, &fire_key);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reminder_dismiss(
+    state: State<'_, AppState>,
+    fire_key: String,
+    task_id: String,
+    occurrence_key: String,
+    reminder_id: String,
+) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    if !fire_key.starts_with("test::") {
+        ReminderScheduler::dismiss(&state.db, &fire_key, &task_id, &occurrence_key, &reminder_id, now_ms)
+            .map_err(err_to_string)?;
+    }
+    clear_active_alert_if_match(&state, &fire_key);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reminder_test(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: ReminderMode,
+) -> Result<(), String> {
+    reminders::trigger_test_reminder(&app, &state.db, mode)
+}
+
+#[tauri::command]
+pub fn reminder_active_alert(state: State<'_, AppState>) -> Result<Option<DueReminder>, String> {
+    state
+        .active_alert
+        .lock()
+        .map(|guard| guard.clone())
+        .map_err(|_| "failed to lock active_alert state".to_string())
+}
+
+#[tauri::command]
+pub fn focus_runtime_get(state: State<'_, AppState>) -> Result<FocusRuntimeSnapshot, String> {
+    state
+        .focus_runtime
+        .lock()
+        .map(|guard| guard.clone())
+        .map_err(|_| "failed to lock focus_runtime state".to_string())
+}
+
+#[tauri::command]
+pub fn focus_runtime_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    snapshot: FocusRuntimeSnapshot,
+) -> Result<(), String> {
+    {
+        let mut guard = state
+            .focus_runtime
+            .lock()
+            .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+        *guard = snapshot.clone();
+    }
+    let _ = app.emit("dida://focus-sync", &snapshot);
+    Ok(())
 }
 
 #[cfg(test)]

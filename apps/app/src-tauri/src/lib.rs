@@ -2,14 +2,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use dida_core::{DidaDb, HolidayCalendar};
 
 pub mod commands;
+pub mod desktop_win;
 pub mod ipc_server;
+pub mod reminders;
+pub mod tray;
+pub mod windows;
 
-use commands::AppState;
+use commands::{AppState, FocusRuntimeSnapshot};
 use ipc_server::IpcServer;
+use reminders::ReminderWorker;
+use windows::TrayLifecycle;
 
 struct IpcServerState(Mutex<Option<IpcServer>>);
 
@@ -17,6 +24,18 @@ impl IpcServerState {
     fn shutdown(&self) {
         if let Ok(mut guard) = self.0.lock() {
             guard.take();
+        }
+    }
+}
+
+struct ReminderWorkerState(Mutex<Option<ReminderWorker>>);
+
+impl ReminderWorkerState {
+    fn shutdown(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(mut worker) = guard.take() {
+                worker.shutdown();
+            }
         }
     }
 }
@@ -49,6 +68,7 @@ fn resolve_ipc_file_path() -> Result<PathBuf, String> {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let db_path = resolve_db_path()?;
             let ipc_path = resolve_ipc_file_path()?;
@@ -63,8 +83,35 @@ pub fn run() {
 
             let server = IpcServer::start(ipc_path, Arc::clone(&db), Arc::clone(&cal), on_mutated)?;
 
-            app.manage(AppState { db, cal });
+            app.manage(TrayLifecycle::new());
+            app.manage(AppState {
+                db: Arc::clone(&db),
+                cal: Arc::clone(&cal),
+                active_alert: Mutex::new(None),
+                focus_runtime: Mutex::new(FocusRuntimeSnapshot::default()),
+            });
             app.manage(IpcServerState(Mutex::new(Some(server))));
+
+            if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
+                eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
+            }
+
+            let worker = if reminders::should_spawn_background_daemons() {
+                let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+                let app_for_hotkey = app.handle().clone();
+                let db_for_hotkey = Arc::clone(&db);
+                if let Err(err) = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = windows::toggle_quick_capture(&app_for_hotkey, &db_for_hotkey);
+                    }
+                }) {
+                    eprintln!("[dida-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}");
+                }
+                Some(ReminderWorker::start(app.handle().clone(), Arc::clone(&db), Arc::clone(&cal)))
+            } else {
+                None
+            };
+            app.manage(ReminderWorkerState(Mutex::new(worker)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -102,16 +149,48 @@ pub fn run() {
             commands::theme_import_json,
             commands::local_appearance_get,
             commands::local_appearance_save,
+            commands::quick_capture_parse,
+            commands::quick_capture_submit,
+            commands::backup_export_json,
+            commands::backup_import_json,
+            commands::import_ticktick_csv_preview,
+            commands::import_ticktick_csv,
+            commands::import_ics_preview,
+            commands::import_ics,
+            commands::widget_list_state,
+            commands::widget_toggle,
+            commands::widget_set_locked,
+            commands::widget_save_geometry,
+            commands::quick_capture_toggle,
+            commands::autostart_get,
+            commands::autostart_set,
+            commands::reminder_snooze,
+            commands::reminder_dismiss,
+            commands::reminder_test,
+            commands::reminder_active_alert,
+            commands::focus_runtime_get,
+            commands::focus_runtime_sync,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DidaLike Tauri application");
 
-    app.run(|app_handle, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            if let Some(lifecycle) = app_handle.try_state::<TrayLifecycle>() {
+                if lifecycle.should_prevent_exit() {
+                    api.prevent_exit();
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
+            if let Some(worker_state) = app_handle.try_state::<ReminderWorkerState>() {
+                worker_state.shutdown();
+            }
             if let Some(ipc_state) = app_handle.try_state::<IpcServerState>() {
                 ipc_state.shutdown();
             }
         }
+        _ => {}
     });
 }
 

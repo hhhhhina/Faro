@@ -364,6 +364,94 @@ export interface LocalAppearanceConfig {
   widget_styles: Record<string, WidgetStyle>;
 }
 
+export interface QuickCaptureDraft {
+  title: string;
+  start_date: string | null;
+  end_date: string | null;
+  start_at: number | null;
+  end_at: number | null;
+  is_all_day: boolean;
+  priority: Priority;
+  tags: string[];
+}
+
+export type BackupRestoreMode = "merge" | "replace";
+
+export interface BackupRestoreSummary {
+  folders: number;
+  lists: number;
+  tasks: number;
+  habits: number;
+  habit_logs: number;
+  focus_sessions: number;
+  theme_restored: boolean;
+}
+
+export interface ImportPreview {
+  format: string;
+  list_names: string[];
+  total_items: number;
+  subtask_count: number;
+  duplicate_count: number;
+  sample_titles: string[];
+  warnings: string[];
+}
+
+export interface ImportResult {
+  imported_lists: number;
+  imported_tasks: number;
+  imported_subtasks: number;
+  skipped_duplicates: number;
+  warnings: string[];
+}
+
+export type WidgetKind =
+  | "today"
+  | "calendar"
+  | "habits"
+  | "capsule"
+  | "quick-capture"
+  | "strong-alert";
+
+export interface WidgetRuntimeInfo {
+  kind: string;
+  label: string;
+  title: string;
+  open: boolean;
+  locked: boolean;
+  opacity: number;
+  blur_px: number;
+  x: number | null;
+  y: number | null;
+  width: number;
+  height: number;
+}
+
+export interface DueReminder {
+  fire_key: string;
+  task_id: string;
+  occurrence_key: string;
+  reminder_id: string;
+  title: string;
+  mode: ReminderMode;
+  fire_at_ms: number;
+  start_at: number | null;
+  start_date: string | null;
+  is_all_day: boolean;
+}
+
+export interface FocusRuntimeSnapshot {
+  active_session_id: string | null;
+  task_id: string | null;
+  title: string;
+  mode: FocusMode;
+  phase: string;
+  target_minutes: number;
+  started_at_ms: number | null;
+  is_running: boolean;
+  updated_at_ms: number;
+}
+
 export type MonthlyMode =
   | { day_of_month: number }
   | { nth_weekday: { nth: number; weekday: number } };
@@ -469,6 +557,57 @@ export async function onDataChanged(callback: () => void): Promise<() => void> {
   const unlisten: UnlistenFn = await listen("dida://data-changed", () => {
     callback();
   });
+  return () => {
+    unlisten();
+  };
+}
+
+export async function onFocusSync(
+  callback: (snapshot: FocusRuntimeSnapshot) => void,
+): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen<FocusRuntimeSnapshot>(
+    "dida://focus-sync",
+    (event) => {
+      callback(event.payload);
+    },
+  );
+  return () => {
+    unlisten();
+  };
+}
+
+export async function onStrongAlert(
+  callback: (reminder: DueReminder) => void,
+): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen<DueReminder>(
+    "dida://strong-alert",
+    (event) => {
+      callback(event.payload);
+    },
+  );
+  return () => {
+    unlisten();
+  };
+}
+
+export async function onWidgetStyleChanged(
+  callback: (kind: string) => void,
+): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen<string>(
+    "dida://widget-style-changed",
+    (event) => {
+      callback(event.payload);
+    },
+  );
   return () => {
     unlisten();
   };
@@ -632,4 +771,117 @@ export const api = {
     config: LocalAppearanceConfig,
   ): Promise<LocalAppearanceConfig> =>
     invoke<LocalAppearanceConfig>("local_appearance_save", { config }),
+
+  quickCaptureParse: (
+    raw: string,
+    tz?: string | null,
+  ): Promise<QuickCaptureDraft> =>
+    invoke<QuickCaptureDraft>("quick_capture_parse", {
+      raw,
+      tz: tz ?? null,
+    }),
+  quickCaptureSubmit: (
+    raw: string,
+    listId?: string | null,
+    tz?: string | null,
+  ): Promise<Task> =>
+    invoke<Task>("quick_capture_submit", {
+      raw,
+      listId: listId ?? null,
+      tz: tz ?? null,
+    }),
+  quickCaptureToggle: (): Promise<void> => invoke<void>("quick_capture_toggle"),
+
+  backupExportJson: (): Promise<string> => invoke<string>("backup_export_json"),
+  backupImportJson: (
+    raw: string,
+    mode: BackupRestoreMode,
+  ): Promise<BackupRestoreSummary> =>
+    invoke<BackupRestoreSummary>("backup_import_json", { raw, mode }),
+  importTicktickCsvPreview: (raw: string): Promise<ImportPreview> =>
+    invoke<ImportPreview>("import_ticktick_csv_preview", { raw }),
+  importTicktickCsv: (
+    raw: string,
+    skipDuplicates: boolean,
+  ): Promise<ImportResult> =>
+    invoke<ImportResult>("import_ticktick_csv", { raw, skipDuplicates }),
+  importIcsPreview: (
+    raw: string,
+    targetListId?: string | null,
+  ): Promise<ImportPreview> =>
+    invoke<ImportPreview>("import_ics_preview", {
+      raw,
+      targetListId: targetListId ?? null,
+    }),
+  importIcs: (
+    raw: string,
+    targetListId: string | null | undefined,
+    skipDuplicates: boolean,
+  ): Promise<ImportResult> =>
+    invoke<ImportResult>("import_ics", {
+      raw,
+      targetListId: targetListId ?? null,
+      skipDuplicates,
+    }),
+
+  widgetListState: (): Promise<WidgetRuntimeInfo[]> =>
+    invoke<WidgetRuntimeInfo[]>("widget_list_state"),
+  widgetToggle: (
+    kind: string,
+    open?: boolean | null,
+  ): Promise<WidgetRuntimeInfo> =>
+    invoke<WidgetRuntimeInfo>("widget_toggle", { kind, open: open ?? null }),
+  widgetSetLocked: (
+    kind: string,
+    locked: boolean,
+  ): Promise<WidgetRuntimeInfo> =>
+    invoke<WidgetRuntimeInfo>("widget_set_locked", { kind, locked }),
+  widgetSaveGeometry: (
+    kind: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): Promise<void> =>
+    invoke<void>("widget_save_geometry", { kind, x, y, width, height }),
+
+  autostartGet: (): Promise<boolean> => invoke<boolean>("autostart_get"),
+  autostartSet: (enabled: boolean): Promise<boolean> =>
+    invoke<boolean>("autostart_set", { enabled }),
+
+  reminderSnooze: (
+    fireKey: string,
+    taskId: string,
+    occurrenceKey: string,
+    reminderId: string,
+    minutes: number,
+  ): Promise<void> =>
+    invoke<void>("reminder_snooze", {
+      fireKey,
+      taskId,
+      occurrenceKey,
+      reminderId,
+      minutes,
+    }),
+  reminderDismiss: (
+    fireKey: string,
+    taskId: string,
+    occurrenceKey: string,
+    reminderId: string,
+  ): Promise<void> =>
+    invoke<void>("reminder_dismiss", {
+      fireKey,
+      taskId,
+      occurrenceKey,
+      reminderId,
+    }),
+  reminderTest: (mode: ReminderMode): Promise<void> =>
+    invoke<void>("reminder_test", { mode }),
+  reminderActiveAlert: (): Promise<DueReminder | null> =>
+    invoke<DueReminder | null>("reminder_active_alert"),
+
+  focusRuntimeGet: (): Promise<FocusRuntimeSnapshot> =>
+    invoke<FocusRuntimeSnapshot>("focus_runtime_get"),
+  focusRuntimeSync: (snapshot: FocusRuntimeSnapshot): Promise<void> =>
+    invoke<void>("focus_runtime_sync", { snapshot }),
 };
