@@ -7,8 +7,8 @@ use clap::{ArgGroup, Parser, Subcommand};
 use serde::Deserialize;
 
 use dida_core::{
-    BatchOp, CreateTaskInput, IpcCommand, Priority, Quadrant, RecurrenceRule, ReminderMode,
-    TaskReminderInput, UpdateTaskInput,
+    BackupRestoreMode, BatchOp, CreateTaskInput, IpcCommand, Priority, Quadrant, RecurrenceRule,
+    ReminderMode, TaskReminderInput, UpdateTaskInput,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +24,10 @@ pub enum OutputKind {
     Batch,
     Undo,
     History,
+    BackupExport,
+    BackupRestore,
+    ImportPreview,
+    ImportResult,
 }
 
 #[derive(Debug, Parser)]
@@ -218,6 +222,56 @@ pub enum Commands {
     History {
         #[arg(long, default_value_t = 20)]
         limit: u32,
+    },
+    /// Export or restore full lossless JSON backups.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommands,
+    },
+    /// Import tasks from TickTick CSV or iCalendar (.ics) files.
+    Import {
+        #[command(subcommand)]
+        command: ImportCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommands {
+    /// Export all synced domain data to JSON (stdout or --out file).
+    Export {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Restore a JSON backup into the database.
+    Restore {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, default_value = "merge")]
+        mode: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommands {
+    /// Import tasks exported from TickTick CSV.
+    Ticktick {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_duplicates: bool,
+    },
+    /// Import VEVENT and VTODO items from an iCalendar (.ics) file.
+    Ics {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        list: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_duplicates: bool,
     },
 }
 
@@ -607,6 +661,64 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             OutputKind::Undo,
         )),
         Commands::History { limit } => Ok((IpcCommand::History { limit: *limit }, OutputKind::History)),
+        Commands::Backup { command } => match command {
+            BackupCommands::Export { .. } => Ok((IpcCommand::BackupExport, OutputKind::BackupExport)),
+            BackupCommands::Restore { file, mode } => {
+                let raw_json = read_utf8_file(file, "backup")?;
+                let parsed_mode = parse_restore_mode(mode)?;
+                Ok((
+                    IpcCommand::BackupRestore {
+                        raw_json,
+                        mode: parsed_mode,
+                    },
+                    OutputKind::BackupRestore,
+                ))
+            }
+        },
+        Commands::Import { command } => match command {
+            ImportCommands::Ticktick {
+                file,
+                dry_run,
+                allow_duplicates,
+            } => {
+                let raw_csv = read_utf8_file(file, "TickTick CSV")?;
+                let kind = if *dry_run {
+                    OutputKind::ImportPreview
+                } else {
+                    OutputKind::ImportResult
+                };
+                Ok((
+                    IpcCommand::ImportTicktick {
+                        raw_csv,
+                        dry_run: *dry_run,
+                        skip_duplicates: !*allow_duplicates,
+                    },
+                    kind,
+                ))
+            }
+            ImportCommands::Ics {
+                file,
+                list,
+                dry_run,
+                allow_duplicates,
+            } => {
+                let raw_ics = read_utf8_file(file, "iCalendar")?;
+                let kind = if *dry_run {
+                    OutputKind::ImportPreview
+                } else {
+                    OutputKind::ImportResult
+                };
+                Ok((
+                    IpcCommand::ImportIcs {
+                        raw_ics,
+                        list_name: list.clone(),
+                        dry_run: *dry_run,
+                        skip_duplicates: !*allow_duplicates,
+                    },
+                    kind,
+                ))
+            }
+        },
     }
 }
 
@@ -810,6 +922,23 @@ fn resolve_focus_range(
     Err(format!(
         "invalid --range '{range}': expected today, <N>h, <N>d, or <N>w"
     ))
+}
+
+fn read_utf8_file(path: &std::path::Path, label: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("failed to read {label} file '{}': {e}", path.display()))?;
+    String::from_utf8(bytes)
+        .map_err(|e| format!("{label} file '{}' must be valid UTF-8: {e}", path.display()))
+}
+
+fn parse_restore_mode(raw: &str) -> Result<BackupRestoreMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "merge" => Ok(BackupRestoreMode::Merge),
+        "replace" => Ok(BackupRestoreMode::Replace),
+        _ => Err(format!(
+            "invalid restore --mode '{raw}': expected merge or replace"
+        )),
+    }
 }
 
 fn parse_priority(raw: &str) -> Result<Priority, String> {

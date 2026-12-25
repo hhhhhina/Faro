@@ -1,6 +1,7 @@
 pub mod db;
 pub mod eisenhower;
 pub mod error;
+pub mod io;
 pub mod ipc_protocol;
 pub mod models;
 pub mod nlp;
@@ -13,6 +14,11 @@ pub mod theme;
 pub use db::DidaDb;
 pub use eisenhower::compute_quadrant;
 pub use error::{ConflictInfo, DidaError, Result};
+pub use io::{
+    export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
+    preview_ics, preview_ticktick_csv, BackupRestoreMode, BackupRestoreSummary, ImportPreview,
+    ImportResult,
+};
 pub use ipc_protocol::{
     execute_ipc_command, CliEnvelope, IpcCommand, IpcExecOutcome, IpcExecRequest,
 };

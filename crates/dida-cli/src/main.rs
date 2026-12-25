@@ -5,7 +5,7 @@ mod output;
 use clap::error::ErrorKind;
 use clap::Parser;
 
-use commands::{build_command, Cli};
+use commands::{build_command, BackupCommands, Cli, Commands};
 use ipc_client::execute_command;
 use output::{write_error, write_outcome};
 
@@ -38,7 +38,47 @@ fn main() {
         }
     };
 
-    let outcome = execute_command(cli.db.as_deref(), command);
+    let export_out_path = match &cli.command {
+        Commands::Backup {
+            command: BackupCommands::Export { out },
+        } => out.clone(),
+        _ => None,
+    };
+
+    let mut outcome = execute_command(cli.db.as_deref(), command);
+    if outcome.envelope.ok {
+        if let Some(out_path) = export_out_path {
+            let json_text = outcome
+                .envelope
+                .data
+                .as_ref()
+                .and_then(|v| v["json"].as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(err) = std::fs::create_dir_all(parent) {
+                        write_error(
+                            &format!("failed to create directory '{}': {err}", parent.display()),
+                            cli.json,
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
+            if let Err(err) = std::fs::write(&out_path, json_text.as_bytes()) {
+                write_error(
+                    &format!("failed to write backup file '{}': {err}", out_path.display()),
+                    cli.json,
+                );
+                std::process::exit(1);
+            }
+            outcome.envelope.data = Some(serde_json::json!({
+                "path": out_path.display().to_string(),
+                "bytes": json_text.len(),
+            }));
+        }
+    }
     write_outcome(&outcome, cli.json, output_kind);
     std::process::exit(outcome.exit_code);
 }

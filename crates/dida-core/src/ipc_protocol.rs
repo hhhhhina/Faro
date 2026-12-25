@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 
 use crate::db::DidaDb;
 use crate::error::{ConflictInfo, DidaError, Result};
+use crate::io::{
+    export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
+    preview_ics, preview_ticktick_csv, BackupRestoreMode,
+};
 use crate::models::{CreateTaskInput, Priority, Task, TaskFilter, TaskView, UpdateTaskInput};
 use crate::planning::conflicts::{ms_to_local_date, parse_tz};
 use crate::planning::{BatchOp, PlanningEngine};
@@ -161,6 +165,22 @@ pub enum IpcCommand {
     },
     History {
         limit: u32,
+    },
+    BackupExport,
+    BackupRestore {
+        raw_json: String,
+        mode: BackupRestoreMode,
+    },
+    ImportTicktick {
+        raw_csv: String,
+        dry_run: bool,
+        skip_duplicates: bool,
+    },
+    ImportIcs {
+        raw_ics: String,
+        list_name: Option<String>,
+        dry_run: bool,
+        skip_duplicates: bool,
     },
 }
 
@@ -654,6 +674,95 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                 mutated: false,
                 exit_code: 0,
             })
+        }
+        IpcCommand::BackupExport => {
+            let exported = export_full_backup_json(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({ "json": exported })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::BackupRestore { raw_json, mode } => {
+            let summary = import_full_backup_json(db, &raw_json, mode)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(summary)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::ImportTicktick {
+            raw_csv,
+            dry_run,
+            skip_duplicates,
+        } => {
+            if dry_run {
+                let preview = preview_ticktick_csv(db, &raw_csv)?;
+                let warnings = preview.warnings.clone();
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope::ok_batch(
+                        to_json_value(preview)?,
+                        Vec::new(),
+                        warnings,
+                        None,
+                    ),
+                    mutated: false,
+                    exit_code: 0,
+                })
+            } else {
+                let res = import_ticktick_csv(db, &raw_csv, skip_duplicates)?;
+                let warnings = res.warnings.clone();
+                let mutated = res.imported_tasks > 0 || res.imported_lists > 0;
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope::ok_batch(
+                        to_json_value(res)?,
+                        Vec::new(),
+                        warnings,
+                        None,
+                    ),
+                    mutated,
+                    exit_code: 0,
+                })
+            }
+        }
+        IpcCommand::ImportIcs {
+            raw_ics,
+            list_name,
+            dry_run,
+            skip_duplicates,
+        } => {
+            let target_list_id = match list_name.as_deref() {
+                Some(name) => Some(resolve_list_id(db, name)?),
+                None => None,
+            };
+            if dry_run {
+                let preview = preview_ics(db, &raw_ics, target_list_id.as_deref())?;
+                let warnings = preview.warnings.clone();
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope::ok_batch(
+                        to_json_value(preview)?,
+                        Vec::new(),
+                        warnings,
+                        None,
+                    ),
+                    mutated: false,
+                    exit_code: 0,
+                })
+            } else {
+                let res = import_ics(db, &raw_ics, target_list_id.as_deref(), skip_duplicates)?;
+                let warnings = res.warnings.clone();
+                let mutated = res.imported_tasks > 0 || res.imported_lists > 0;
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope::ok_batch(
+                        to_json_value(res)?,
+                        Vec::new(),
+                        warnings,
+                        None,
+                    ),
+                    mutated,
+                    exit_code: 0,
+                })
+            }
         }
     }
 }
