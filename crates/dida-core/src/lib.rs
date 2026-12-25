@@ -17,4 +17,8 @@ pub use recurrence::{
     HolidayCalendar, LunarDate, MonthlyMode, OccurrenceCompletionResult, OccurrenceStatus,
     ProjectedOccurrence, RecurrenceEngine, RecurrenceRule,
 };
-pub use repo::{ListRepo, TaskRepo};
+pub use repo::{
+    CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
+    HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
+    DEFAULT_MIN_PERSIST_SEC,
+};
