@@ -159,6 +159,16 @@ impl DidaDb {
         }
     }
 
+    pub(crate) fn peek_next_hlc(&self) -> i64 {
+        let now = Utc::now().timestamp_millis();
+        let current = self.hlc_clock.load(Ordering::Relaxed);
+        if now > current { now } else { current + 1 }
+    }
+
+    pub(crate) fn commit_hlc(&self, last_used_hlc: i64) {
+        self.hlc_clock.fetch_max(last_used_hlc, Ordering::AcqRel);
+    }
+
     #[cfg(test)]
     pub(crate) fn current_hlc(&self) -> i64 {
         self.hlc_clock.load(Ordering::Relaxed)

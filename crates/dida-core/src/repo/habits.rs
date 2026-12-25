@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
-use rusqlite::{params, params_from_iter, OptionalExtension, Row, Transaction};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -255,6 +255,11 @@ impl HabitRepo {
     }
 
     pub fn list(db: &DidaDb, include_archived: bool) -> Result<Vec<Habit>> {
+        let conn = db.conn();
+        Self::list_with_conn(&conn, include_archived)
+    }
+
+    pub(crate) fn list_with_conn(conn: &Connection, include_archived: bool) -> Result<Vec<Habit>> {
         let sql = if include_archived {
             "SELECT id, name, section, frequency_json, target_count, color, icon, reminder_time, sort_order, is_archived, created_at, updated_at, deleted_at
              FROM habits
@@ -266,7 +271,6 @@ impl HabitRepo {
              WHERE deleted_at IS NULL AND is_archived = 0
              ORDER BY sort_order ASC, created_at ASC, id ASC"
         };
-        let conn = db.conn();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
             .query_map([], map_habit_row)?
@@ -505,15 +509,22 @@ impl HabitRepo {
     }
 
     pub fn status_for_date(db: &DidaDb, date: &str) -> Result<Vec<HabitStatusItem>> {
+        let conn = db.conn();
+        Self::status_for_date_with_conn(&conn, date)
+    }
+
+    pub(crate) fn status_for_date_with_conn(
+        conn: &Connection,
+        date: &str,
+    ) -> Result<Vec<HabitStatusItem>> {
         let target_date = parse_date_strict("date", date)?;
-        let habits = Self::list(db, false)?;
+        let habits = Self::list_with_conn(conn, false)?;
         if habits.is_empty() {
             return Ok(Vec::new());
         }
 
         let habit_ids: Vec<String> = habits.iter().map(|h| h.id.clone()).collect();
-        let conn = db.conn();
-        let logs = load_logs_up_to_date(&conn, &habit_ids, date)?;
+        let logs = load_logs_up_to_date(conn, &habit_ids, date)?;
 
         let mut items = Vec::with_capacity(habits.len());
         for habit in habits {

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -104,6 +104,17 @@ impl RecurrenceEngine {
         to: NaiveDate,
         cal: &HolidayCalendar,
     ) -> Result<Vec<ProjectedOccurrence>> {
+        let conn = db.conn();
+        Self::project_occurrences_with_conn(&conn, task, from, to, cal)
+    }
+
+    pub(crate) fn project_occurrences_with_conn(
+        conn: &Connection,
+        task: &Task,
+        from: NaiveDate,
+        to: NaiveDate,
+        cal: &HolidayCalendar,
+    ) -> Result<Vec<ProjectedOccurrence>> {
         if from > to {
             return Err(DidaError::Validation(format!(
                 "projection from date ({from}) cannot be after to date ({to})"
@@ -116,7 +127,7 @@ impl RecurrenceEngine {
             .map(RecurrenceRule::from_json)
             .transpose()?;
 
-        let mut stored = load_stored_occurrences(db, &task.id)?;
+        let mut stored = load_stored_occurrences(conn, &task.id)?;
         let anchor = resolve_anchor_date(
             task.start_date.as_deref(),
             task.start_at,
@@ -231,114 +242,132 @@ impl RecurrenceEngine {
         occurrence_key: &str,
         completed_at_ms: i64,
     ) -> Result<OccurrenceCompletionResult> {
+        db.with_immediate_tx(|tx| {
+            Self::complete_occurrence_in_tx(
+                tx,
+                db.device_id(),
+                || db.next_hlc(),
+                task_id,
+                occurrence_key,
+                completed_at_ms,
+            )
+        })
+    }
+
+    pub(crate) fn complete_occurrence_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        task_id: &str,
+        occurrence_key: &str,
+        completed_at_ms: i64,
+    ) -> Result<OccurrenceCompletionResult> {
         parse_date_strict("occurrence_key", occurrence_key)?;
         let now = Utc::now().timestamp_millis();
 
-        db.with_immediate_tx(|tx| {
-            let task = fetch_active_task_schedule(tx, task_id)?;
-            let rule = task
-                .recurrence_rule_json
-                .as_deref()
-                .map(RecurrenceRule::from_json)
-                .transpose()?;
+        let task = fetch_active_task_schedule(tx, task_id)?;
+        let rule = task
+            .recurrence_rule_json
+            .as_deref()
+            .map(RecurrenceRule::from_json)
+            .transpose()?;
 
-            let existing: Option<(String, Option<i64>, Option<i64>)> = tx
-                .query_row(
-                    "SELECT status, completed_at, deleted_at
-                     FROM task_occurrences
-                     WHERE task_id = ?1 AND occurrence_key = ?2",
-                    params![task_id, occurrence_key],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
+        let existing: Option<(String, Option<i64>, Option<i64>)> = tx
+            .query_row(
+                "SELECT status, completed_at, deleted_at
+                 FROM task_occurrences
+                 WHERE task_id = ?1 AND occurrence_key = ?2",
+                params![task_id, occurrence_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
 
-            if let Some((status_raw, existing_completed_at, None)) = existing {
-                if OccurrenceStatus::parse(&status_raw)? == OccurrenceStatus::Done {
-                    return Ok(OccurrenceCompletionResult {
-                        task_id: task.id,
-                        occurrence_key: occurrence_key.to_string(),
-                        status: OccurrenceStatus::Done,
-                        completed_at: existing_completed_at.unwrap_or(completed_at_ms),
-                        already_completed: true,
-                        next_start_date: task.start_date,
-                        next_start_at: task.start_at,
-                        next_end_at: task.end_at,
-                    });
-                }
+        if let Some((status_raw, existing_completed_at, None)) = existing {
+            if OccurrenceStatus::parse(&status_raw)? == OccurrenceStatus::Done {
+                return Ok(OccurrenceCompletionResult {
+                    task_id: task.id,
+                    occurrence_key: occurrence_key.to_string(),
+                    status: OccurrenceStatus::Done,
+                    completed_at: existing_completed_at.unwrap_or(completed_at_ms),
+                    already_completed: true,
+                    next_start_date: task.start_date,
+                    next_start_at: task.start_at,
+                    next_end_at: task.end_at,
+                });
             }
+        }
 
-            let hlc = db.next_hlc();
-            let subtask_snapshot_json = if rule.is_some() {
-                snapshot_and_reset_subtasks(tx, db.device_id(), hlc, task_id, now)?
-            } else {
-                None
-            };
+        let hlc = alloc_hlc();
+        let subtask_snapshot_json = if rule.is_some() {
+            snapshot_and_reset_subtasks(tx, device_id, hlc, task_id, now)?
+        } else {
+            None
+        };
 
-            tx.execute(
-                "INSERT INTO task_occurrences (
-                    task_id, occurrence_key, status, completed_at, subtask_snapshot_json,
-                    created_at, updated_at, deleted_at
-                ) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?5, NULL)
-                ON CONFLICT(task_id, occurrence_key) DO UPDATE SET
-                    status = 'done',
-                    completed_at = excluded.completed_at,
-                    subtask_snapshot_json = excluded.subtask_snapshot_json,
-                    updated_at = excluded.updated_at,
-                    deleted_at = NULL",
-                params![
-                    task_id,
-                    occurrence_key,
+        tx.execute(
+            "INSERT INTO task_occurrences (
+                task_id, occurrence_key, status, completed_at, subtask_snapshot_json,
+                created_at, updated_at, deleted_at
+            ) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?5, NULL)
+            ON CONFLICT(task_id, occurrence_key) DO UPDATE SET
+                status = 'done',
+                completed_at = excluded.completed_at,
+                subtask_snapshot_json = excluded.subtask_snapshot_json,
+                updated_at = excluded.updated_at,
+                deleted_at = NULL",
+            params![
+                task_id,
+                occurrence_key,
+                completed_at_ms,
+                subtask_snapshot_json,
+                now
+            ],
+        )?;
+
+        let entity_id = occurrence_entity_id(task_id, occurrence_key);
+        let occ_patch = json!({
+            "task_id": task_id,
+            "occurrence_key": occurrence_key,
+            "status": OccurrenceStatus::Done.as_str(),
+            "completed_at": completed_at_ms,
+            "subtask_snapshot_json": subtask_snapshot_json,
+            "updated_at": now,
+            "deleted_at": Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(
+            tx,
+            device_id,
+            hlc,
+            "task_occurrence",
+            &entity_id,
+            &occ_patch,
+        )?;
+
+        let (next_start_date, next_start_at, next_end_at) = match rule {
+            Some(RecurrenceRule::AfterCompletion { interval_days }) => {
+                advance_after_completion(
+                    tx,
+                    device_id,
+                    hlc,
+                    &task,
+                    interval_days,
                     completed_at_ms,
-                    subtask_snapshot_json,
-                    now
-                ],
-            )?;
+                    now,
+                )?
+            }
+            _ => (task.start_date, task.start_at, task.end_at),
+        };
 
-            let entity_id = occurrence_entity_id(task_id, occurrence_key);
-            let occ_patch = json!({
-                "task_id": task_id,
-                "occurrence_key": occurrence_key,
-                "status": OccurrenceStatus::Done.as_str(),
-                "completed_at": completed_at_ms,
-                "subtask_snapshot_json": subtask_snapshot_json,
-                "updated_at": now,
-                "deleted_at": Value::Null,
-            })
-            .to_string();
-            DidaDb::record_sync_op(
-                tx,
-                db.device_id(),
-                hlc,
-                "task_occurrence",
-                &entity_id,
-                &occ_patch,
-            )?;
-
-            let (next_start_date, next_start_at, next_end_at) = match rule {
-                Some(RecurrenceRule::AfterCompletion { interval_days }) => {
-                    advance_after_completion(
-                        tx,
-                        db.device_id(),
-                        hlc,
-                        &task,
-                        interval_days,
-                        completed_at_ms,
-                        now,
-                    )?
-                }
-                _ => (task.start_date, task.start_at, task.end_at),
-            };
-
-            Ok(OccurrenceCompletionResult {
-                task_id: task.id,
-                occurrence_key: occurrence_key.to_string(),
-                status: OccurrenceStatus::Done,
-                completed_at: completed_at_ms,
-                already_completed: false,
-                next_start_date,
-                next_start_at,
-                next_end_at,
-            })
+        Ok(OccurrenceCompletionResult {
+            task_id: task.id,
+            occurrence_key: occurrence_key.to_string(),
+            status: OccurrenceStatus::Done,
+            completed_at: completed_at_ms,
+            already_completed: false,
+            next_start_date,
+            next_start_at,
+            next_end_at,
         })
     }
 
@@ -835,8 +864,10 @@ fn snapshot_and_reset_subtasks(
     Ok(Some(snapshot_json))
 }
 
-fn load_stored_occurrences(db: &DidaDb, task_id: &str) -> Result<HashMap<String, StoredOccurrence>> {
-    let conn = db.conn();
+fn load_stored_occurrences(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<HashMap<String, StoredOccurrence>> {
     let mut stmt = conn.prepare(
         "SELECT occurrence_key, status, override_start_date, override_start_at, override_end_at
          FROM task_occurrences

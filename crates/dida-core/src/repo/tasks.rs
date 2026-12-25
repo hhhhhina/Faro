@@ -17,6 +17,15 @@ pub struct TaskRepo;
 
 impl TaskRepo {
     pub fn create(db: &DidaDb, input: CreateTaskInput) -> Result<Task> {
+        db.with_immediate_tx(|tx| Self::create_in_tx(tx, db.device_id(), || db.next_hlc(), input))
+    }
+
+    pub(crate) fn create_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        input: CreateTaskInput,
+    ) -> Result<Task> {
         let title = input.title.trim();
         if title.is_empty() {
             return Err(DidaError::Validation("task title cannot be empty".into()));
@@ -35,352 +44,367 @@ impl TaskRepo {
         let now = Utc::now().timestamp_millis();
         let id = Uuid::now_v7().to_string();
 
-        db.with_immediate_tx(|tx| {
-            let (root_task_id, depth) = match input.parent_task_id.as_deref() {
-                Some(parent_id) => {
-                    let parent = fetch_active_parent_info(tx, parent_id)?;
-                    let root = parent.root_task_id.unwrap_or(parent.id);
-                    (Some(root), parent.depth + 1)
-                }
-                None => (None, 0),
-            };
-
-            if let Some(list_id) = input.list_id.as_deref() {
-                ensure_active_list(tx, list_id)?;
+        let (root_task_id, depth) = match input.parent_task_id.as_deref() {
+            Some(parent_id) => {
+                let parent = fetch_active_parent_info(tx, parent_id)?;
+                let root = parent.root_task_id.unwrap_or(parent.id);
+                (Some(root), parent.depth + 1)
             }
-            let hlc = db.next_hlc();
+            None => (None, 0),
+        };
 
-            tx.execute(
-                "INSERT INTO tasks (
-                    id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
-                    priority, status, quadrant_override, is_all_day, start_date, end_date,
-                    start_at, end_at, timezone, recurrence_rule_json, sort_order,
-                    completed_at, created_at, updated_at, deleted_at
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                    ?8, 'todo', ?9, ?10, ?11, ?12,
-                    ?13, ?14, ?15, ?16, ?17,
-                    NULL, ?18, ?18, NULL
-                )",
-                params![
-                    id,
-                    input.parent_task_id,
-                    root_task_id,
-                    depth,
-                    input.list_id,
-                    title,
-                    input.notes_md,
-                    input.priority.as_i64(),
-                    input.quadrant_override.map(Quadrant::as_i64),
-                    i64::from(input.is_all_day),
-                    input.start_date,
-                    input.end_date,
-                    input.start_at,
-                    input.end_at,
-                    input.timezone,
-                    input.recurrence_rule_json,
-                    input.sort_order,
-                    now,
-                ],
-            )?;
+        if let Some(list_id) = input.list_id.as_deref() {
+            ensure_active_list(tx, list_id)?;
+        }
+        let hlc = alloc_hlc();
 
-            let patch = json!({
-                "id": id,
-                "parent_task_id": input.parent_task_id,
-                "root_task_id": root_task_id,
-                "depth": depth,
-                "list_id": input.list_id,
-                "title": title,
-                "notes_md": input.notes_md,
-                "priority": input.priority.as_i64(),
-                "status": TaskStatus::Todo.as_str(),
-                "quadrant_override": input.quadrant_override.map(Quadrant::as_i64),
-                "is_all_day": input.is_all_day,
-                "start_date": input.start_date,
-                "end_date": input.end_date,
-                "start_at": input.start_at,
-                "end_at": input.end_at,
-                "timezone": input.timezone,
-                "recurrence_rule_json": input.recurrence_rule_json,
-                "sort_order": input.sort_order,
-                "completed_at": Value::Null,
-                "created_at": now,
-                "updated_at": now,
-                "deleted_at": Value::Null,
-            })
-            .to_string();
-            DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", &id, &patch)?;
-
-            let tags = sync_task_tags(tx, db.device_id(), hlc, &id, &normalized_tags, now)?;
-            let reminders = insert_reminders(
-                tx,
-                db.device_id(),
-                hlc,
-                &id,
-                &input.reminders,
-                input.is_all_day,
-                now,
-            )?;
-
-            Ok(Task {
+        tx.execute(
+            "INSERT INTO tasks (
+                id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
+                priority, status, quadrant_override, is_all_day, start_date, end_date,
+                start_at, end_at, timezone, recurrence_rule_json, sort_order,
+                completed_at, created_at, updated_at, deleted_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, 'todo', ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?17,
+                NULL, ?18, ?18, NULL
+            )",
+            params![
                 id,
-                parent_task_id: input.parent_task_id,
+                input.parent_task_id,
                 root_task_id,
                 depth,
-                list_id: input.list_id,
-                title: title.to_string(),
-                notes_md: input.notes_md,
-                priority: input.priority,
-                status: TaskStatus::Todo,
-                quadrant_override: input.quadrant_override,
-                is_all_day: input.is_all_day,
-                start_date: input.start_date,
-                end_date: input.end_date,
-                start_at: input.start_at,
-                end_at: input.end_at,
-                timezone: input.timezone,
-                recurrence_rule_json: input.recurrence_rule_json,
-                sort_order: input.sort_order,
-                completed_at: None,
-                created_at: now,
-                updated_at: now,
-                deleted_at: None,
-                tags,
-                reminders,
-            })
+                input.list_id,
+                title,
+                input.notes_md,
+                input.priority.as_i64(),
+                input.quadrant_override.map(Quadrant::as_i64),
+                i64::from(input.is_all_day),
+                input.start_date,
+                input.end_date,
+                input.start_at,
+                input.end_at,
+                input.timezone,
+                input.recurrence_rule_json,
+                input.sort_order,
+                now,
+            ],
+        )?;
+
+        let patch = json!({
+            "id": id,
+            "parent_task_id": input.parent_task_id,
+            "root_task_id": root_task_id,
+            "depth": depth,
+            "list_id": input.list_id,
+            "title": title,
+            "notes_md": input.notes_md,
+            "priority": input.priority.as_i64(),
+            "status": TaskStatus::Todo.as_str(),
+            "quadrant_override": input.quadrant_override.map(Quadrant::as_i64),
+            "is_all_day": input.is_all_day,
+            "start_date": input.start_date,
+            "end_date": input.end_date,
+            "start_at": input.start_at,
+            "end_at": input.end_at,
+            "timezone": input.timezone,
+            "recurrence_rule_json": input.recurrence_rule_json,
+            "sort_order": input.sort_order,
+            "completed_at": Value::Null,
+            "created_at": now,
+            "updated_at": now,
+            "deleted_at": Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "task", &id, &patch)?;
+
+        let tags = sync_task_tags(tx, device_id, hlc, &id, &normalized_tags, now)?;
+        let reminders = insert_reminders(
+            tx,
+            device_id,
+            hlc,
+            &id,
+            &input.reminders,
+            input.is_all_day,
+            now,
+        )?;
+
+        Ok(Task {
+            id,
+            parent_task_id: input.parent_task_id,
+            root_task_id,
+            depth,
+            list_id: input.list_id,
+            title: title.to_string(),
+            notes_md: input.notes_md,
+            priority: input.priority,
+            status: TaskStatus::Todo,
+            quadrant_override: input.quadrant_override,
+            is_all_day: input.is_all_day,
+            start_date: input.start_date,
+            end_date: input.end_date,
+            start_at: input.start_at,
+            end_at: input.end_at,
+            timezone: input.timezone,
+            recurrence_rule_json: input.recurrence_rule_json,
+            sort_order: input.sort_order,
+            completed_at: None,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            tags,
+            reminders,
         })
     }
 
     pub fn update(db: &DidaDb, id: &str, input: UpdateTaskInput) -> Result<Task> {
+        db.with_immediate_tx(|tx| Self::update_in_tx(tx, db.device_id(), || db.next_hlc(), id, input))
+    }
+
+    pub(crate) fn update_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        id: &str,
+        input: UpdateTaskInput,
+    ) -> Result<Task> {
         let now = Utc::now().timestamp_millis();
 
-        db.with_immediate_tx(|tx| {
-            let mut task = fetch_task_row(tx, id)?;
-            if task.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot update deleted task {id}"
-                )));
-            }
+        let mut task = fetch_task_row(tx, id)?;
+        if task.deleted_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "cannot update deleted task {id}"
+            )));
+        }
 
-            let old_is_all_day = task.is_all_day;
-            let mut patch = Map::new();
-            let mut reparented = false;
+        let old_is_all_day = task.is_all_day;
+        let mut patch = Map::new();
+        let mut reparented = false;
 
-            if let Some(new_parent_opt) = input.parent_task_id {
-                if new_parent_opt != task.parent_task_id {
-                    match new_parent_opt.as_deref() {
-                        Some(new_parent_id) => {
-                            let new_parent = ensure_no_cycle_and_fetch_parent(tx, id, new_parent_id)?;
-                            task.parent_task_id = Some(new_parent.id.clone());
-                            task.root_task_id = Some(new_parent.root_task_id.unwrap_or(new_parent.id));
-                            task.depth = new_parent.depth + 1;
-                        }
-                        None => {
-                            task.parent_task_id = None;
-                            task.root_task_id = None;
-                            task.depth = 0;
-                        }
+        if let Some(new_parent_opt) = input.parent_task_id {
+            if new_parent_opt != task.parent_task_id {
+                match new_parent_opt.as_deref() {
+                    Some(new_parent_id) => {
+                        let new_parent = ensure_no_cycle_and_fetch_parent(tx, id, new_parent_id)?;
+                        task.parent_task_id = Some(new_parent.id.clone());
+                        task.root_task_id = Some(new_parent.root_task_id.unwrap_or(new_parent.id));
+                        task.depth = new_parent.depth + 1;
                     }
-                    patch.insert("parent_task_id".into(), json!(task.parent_task_id));
-                    patch.insert("root_task_id".into(), json!(task.root_task_id));
-                    patch.insert("depth".into(), json!(task.depth));
-                    reparented = true;
+                    None => {
+                        task.parent_task_id = None;
+                        task.root_task_id = None;
+                        task.depth = 0;
+                    }
                 }
+                patch.insert("parent_task_id".into(), json!(task.parent_task_id));
+                patch.insert("root_task_id".into(), json!(task.root_task_id));
+                patch.insert("depth".into(), json!(task.depth));
+                reparented = true;
             }
+        }
 
-            if let Some(list_id) = input.list_id {
-                if let Some(lid) = list_id.as_deref() {
-                    ensure_active_list(tx, lid)?;
-                }
-                patch.insert("list_id".into(), json!(list_id));
-                task.list_id = list_id;
+        if let Some(list_id) = input.list_id {
+            if let Some(lid) = list_id.as_deref() {
+                ensure_active_list(tx, lid)?;
             }
+            patch.insert("list_id".into(), json!(list_id));
+            task.list_id = list_id;
+        }
 
-            if let Some(title) = input.title {
-                let trimmed = title.trim();
-                if trimmed.is_empty() {
-                    return Err(DidaError::Validation("task title cannot be empty".into()));
-                }
-                patch.insert("title".into(), json!(trimmed));
-                task.title = trimmed.to_string();
+        if let Some(title) = input.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err(DidaError::Validation("task title cannot be empty".into()));
             }
+            patch.insert("title".into(), json!(trimmed));
+            task.title = trimmed.to_string();
+        }
 
-            if let Some(notes_md) = input.notes_md {
-                patch.insert("notes_md".into(), json!(notes_md));
-                task.notes_md = notes_md;
+        if let Some(notes_md) = input.notes_md {
+            patch.insert("notes_md".into(), json!(notes_md));
+            task.notes_md = notes_md;
+        }
+
+        if let Some(priority) = input.priority {
+            patch.insert("priority".into(), json!(priority.as_i64()));
+            task.priority = priority;
+        }
+
+        if let Some(quadrant_override) = input.quadrant_override {
+            patch.insert(
+                "quadrant_override".into(),
+                json!(quadrant_override.map(Quadrant::as_i64)),
+            );
+            task.quadrant_override = quadrant_override;
+        }
+
+        if let Some(is_all_day) = input.is_all_day {
+            patch.insert("is_all_day".into(), json!(is_all_day));
+            task.is_all_day = is_all_day;
+        }
+
+        if let Some(start_date) = input.start_date {
+            validate_date_opt("start_date", start_date.as_deref())?;
+            patch.insert("start_date".into(), json!(start_date));
+            task.start_date = start_date;
+        }
+
+        if let Some(end_date) = input.end_date {
+            validate_date_opt("end_date", end_date.as_deref())?;
+            patch.insert("end_date".into(), json!(end_date));
+            task.end_date = end_date;
+        }
+        validate_date_range(task.start_date.as_deref(), task.end_date.as_deref())?;
+
+        if let Some(start_at) = input.start_at {
+            patch.insert("start_at".into(), json!(start_at));
+            task.start_at = start_at;
+        }
+
+        if let Some(end_at) = input.end_at {
+            patch.insert("end_at".into(), json!(end_at));
+            task.end_at = end_at;
+        }
+        validate_time_range(task.start_at, task.end_at)?;
+
+        if let Some(timezone) = input.timezone {
+            validate_timezone_opt(timezone.as_deref())?;
+            patch.insert("timezone".into(), json!(timezone));
+            task.timezone = timezone;
+        }
+
+        if let Some(recurrence_rule_json) = input.recurrence_rule_json {
+            validate_json_opt("recurrence_rule_json", recurrence_rule_json.as_deref())?;
+            patch.insert("recurrence_rule_json".into(), json!(recurrence_rule_json));
+            task.recurrence_rule_json = recurrence_rule_json;
+        }
+
+        if let Some(sort_order) = input.sort_order {
+            patch.insert("sort_order".into(), json!(sort_order));
+            task.sort_order = sort_order;
+        }
+
+        let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
+        if let Some(new_reminders) = input.reminders.as_deref() {
+            for reminder in new_reminders {
+                validate_hhmm_opt(reminder.fixed_time.as_deref())?;
             }
+        }
 
-            if let Some(priority) = input.priority {
-                patch.insert("priority".into(), json!(priority.as_i64()));
-                task.priority = priority;
-            }
+        let needs_write = !patch.is_empty() || normalized_tags.is_some() || input.reminders.is_some();
+        let hlc = needs_write.then(alloc_hlc);
 
-            if let Some(quadrant_override) = input.quadrant_override {
-                patch.insert(
-                    "quadrant_override".into(),
-                    json!(quadrant_override.map(Quadrant::as_i64)),
-                );
-                task.quadrant_override = quadrant_override;
-            }
+        if !patch.is_empty() {
+            let hlc = hlc.expect("hlc allocated when patch is non-empty");
+            task.updated_at = now;
+            patch.insert("updated_at".into(), json!(now));
 
-            if let Some(is_all_day) = input.is_all_day {
-                patch.insert("is_all_day".into(), json!(is_all_day));
-                task.is_all_day = is_all_day;
-            }
-
-            if let Some(start_date) = input.start_date {
-                validate_date_opt("start_date", start_date.as_deref())?;
-                patch.insert("start_date".into(), json!(start_date));
-                task.start_date = start_date;
-            }
-
-            if let Some(end_date) = input.end_date {
-                validate_date_opt("end_date", end_date.as_deref())?;
-                patch.insert("end_date".into(), json!(end_date));
-                task.end_date = end_date;
-            }
-            validate_date_range(task.start_date.as_deref(), task.end_date.as_deref())?;
-
-            if let Some(start_at) = input.start_at {
-                patch.insert("start_at".into(), json!(start_at));
-                task.start_at = start_at;
-            }
-
-            if let Some(end_at) = input.end_at {
-                patch.insert("end_at".into(), json!(end_at));
-                task.end_at = end_at;
-            }
-            validate_time_range(task.start_at, task.end_at)?;
-
-            if let Some(timezone) = input.timezone {
-                validate_timezone_opt(timezone.as_deref())?;
-                patch.insert("timezone".into(), json!(timezone));
-                task.timezone = timezone;
-            }
-
-            if let Some(recurrence_rule_json) = input.recurrence_rule_json {
-                validate_json_opt("recurrence_rule_json", recurrence_rule_json.as_deref())?;
-                patch.insert("recurrence_rule_json".into(), json!(recurrence_rule_json));
-                task.recurrence_rule_json = recurrence_rule_json;
-            }
-
-            if let Some(sort_order) = input.sort_order {
-                patch.insert("sort_order".into(), json!(sort_order));
-                task.sort_order = sort_order;
-            }
-
-            let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
-            if let Some(new_reminders) = input.reminders.as_deref() {
-                for reminder in new_reminders {
-                    validate_hhmm_opt(reminder.fixed_time.as_deref())?;
-                }
-            }
-
-            let needs_write = !patch.is_empty() || normalized_tags.is_some() || input.reminders.is_some();
-            let hlc = needs_write.then(|| db.next_hlc());
-
-            if !patch.is_empty() {
-                let hlc = hlc.expect("hlc allocated when patch is non-empty");
-                task.updated_at = now;
-                patch.insert("updated_at".into(), json!(now));
-
-                tx.execute(
-                    "UPDATE tasks SET
-                        parent_task_id = ?1,
-                        root_task_id = ?2,
-                        depth = ?3,
-                        list_id = ?4,
-                        title = ?5,
-                        notes_md = ?6,
-                        priority = ?7,
-                        quadrant_override = ?8,
-                        is_all_day = ?9,
-                        start_date = ?10,
-                        end_date = ?11,
-                        start_at = ?12,
-                        end_at = ?13,
-                        timezone = ?14,
-                        recurrence_rule_json = ?15,
-                        sort_order = ?16,
-                        updated_at = ?17
-                     WHERE id = ?18",
-                    params![
-                        task.parent_task_id,
-                        task.root_task_id,
-                        task.depth,
-                        task.list_id,
-                        task.title,
-                        task.notes_md,
-                        task.priority.as_i64(),
-                        task.quadrant_override.map(Quadrant::as_i64),
-                        i64::from(task.is_all_day),
-                        task.start_date,
-                        task.end_date,
-                        task.start_at,
-                        task.end_at,
-                        task.timezone,
-                        task.recurrence_rule_json,
-                        task.sort_order,
-                        now,
-                        id,
-                    ],
-                )?;
-
-                DidaDb::record_sync_op(
-                    tx,
-                    db.device_id(),
-                    hlc,
-                    "task",
-                    id,
-                    &Value::Object(patch).to_string(),
-                )?;
-
-                if reparented {
-                    let subtree_root = task.root_task_id.as_deref().unwrap_or(&task.id);
-                    recompute_descendant_tree(tx, db.device_id(), hlc, &task.id, subtree_root, task.depth, now)?;
-                }
-            }
-
-            if let Some(normalized) = normalized_tags {
-                let hlc = hlc.expect("hlc allocated when tags are updated");
-                task.tags = sync_task_tags(tx, db.device_id(), hlc, id, &normalized, now)?;
-            } else {
-                task.tags = load_tags_for_task(tx, id)?;
-            }
-
-            if let Some(new_reminders) = input.reminders {
-                let hlc = hlc.expect("hlc allocated when reminders are updated");
-                soft_delete_active_reminders(tx, db.device_id(), hlc, id, now)?;
-                task.reminders = insert_reminders(
-                    tx,
-                    db.device_id(),
-                    hlc,
-                    id,
-                    &new_reminders,
-                    task.is_all_day,
+            tx.execute(
+                "UPDATE tasks SET
+                    parent_task_id = ?1,
+                    root_task_id = ?2,
+                    depth = ?3,
+                    list_id = ?4,
+                    title = ?5,
+                    notes_md = ?6,
+                    priority = ?7,
+                    quadrant_override = ?8,
+                    is_all_day = ?9,
+                    start_date = ?10,
+                    end_date = ?11,
+                    start_at = ?12,
+                    end_at = ?13,
+                    timezone = ?14,
+                    recurrence_rule_json = ?15,
+                    sort_order = ?16,
+                    updated_at = ?17
+                 WHERE id = ?18",
+                params![
+                    task.parent_task_id,
+                    task.root_task_id,
+                    task.depth,
+                    task.list_id,
+                    task.title,
+                    task.notes_md,
+                    task.priority.as_i64(),
+                    task.quadrant_override.map(Quadrant::as_i64),
+                    i64::from(task.is_all_day),
+                    task.start_date,
+                    task.end_date,
+                    task.start_at,
+                    task.end_at,
+                    task.timezone,
+                    task.recurrence_rule_json,
+                    task.sort_order,
                     now,
-                )?;
-            } else {
-                if task.is_all_day && !old_is_all_day {
-                    let hlc = hlc.expect("hlc allocated when is_all_day changes");
-                    backfill_all_day_reminder_defaults(tx, db.device_id(), hlc, id, now)?;
-                }
-                task.reminders = load_reminders_for_task(tx, id)?;
-            }
+                    id,
+                ],
+            )?;
 
-            Ok(task)
-        })
+            DidaDb::record_sync_op(
+                tx,
+                device_id,
+                hlc,
+                "task",
+                id,
+                &Value::Object(patch).to_string(),
+            )?;
+
+            if reparented {
+                let subtree_root = task.root_task_id.as_deref().unwrap_or(&task.id);
+                recompute_descendant_tree(tx, device_id, hlc, &task.id, subtree_root, task.depth, now)?;
+            }
+        }
+
+        if let Some(normalized) = normalized_tags {
+            let hlc = hlc.expect("hlc allocated when tags are updated");
+            task.tags = sync_task_tags(tx, device_id, hlc, id, &normalized, now)?;
+        } else {
+            task.tags = load_tags_for_task(tx, id)?;
+        }
+
+        if let Some(new_reminders) = input.reminders {
+            let hlc = hlc.expect("hlc allocated when reminders are updated");
+            soft_delete_active_reminders(tx, device_id, hlc, id, now)?;
+            task.reminders = insert_reminders(
+                tx,
+                device_id,
+                hlc,
+                id,
+                &new_reminders,
+                task.is_all_day,
+                now,
+            )?;
+        } else {
+            if task.is_all_day && !old_is_all_day {
+                let hlc = hlc.expect("hlc allocated when is_all_day changes");
+                backfill_all_day_reminder_defaults(tx, device_id, hlc, id, now)?;
+            }
+            task.reminders = load_reminders_for_task(tx, id)?;
+        }
+
+        Ok(task)
     }
 
     pub fn get(db: &DidaDb, id: &str) -> Result<Task> {
         let conn = db.conn();
-        let mut task = fetch_task_row(&conn, id)?;
-        task.tags = load_tags_for_task(&conn, id)?;
-        task.reminders = load_reminders_for_task(&conn, id)?;
+        Self::get_with_conn(&conn, id)
+    }
+
+    pub(crate) fn get_with_conn(conn: &Connection, id: &str) -> Result<Task> {
+        let mut task = fetch_task_row(conn, id)?;
+        task.tags = load_tags_for_task(conn, id)?;
+        task.reminders = load_reminders_for_task(conn, id)?;
         Ok(task)
     }
 
     pub fn list(db: &DidaDb, filter: TaskFilter) -> Result<Vec<Task>> {
+        let conn = db.conn();
+        Self::list_with_conn(&conn, filter)
+    }
+
+    pub(crate) fn list_with_conn(conn: &Connection, filter: TaskFilter) -> Result<Vec<Task>> {
         let mut clauses: Vec<String> = Vec::new();
         let mut binds: Vec<SqlValue> = Vec::new();
         let mut date_cutoff: Option<NaiveDate> = None;
@@ -504,7 +528,6 @@ impl TaskRepo {
                 t.id ASC"
         );
 
-        let conn = db.conn();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params_from_iter(binds.iter()), map_task_row)?
@@ -534,8 +557,8 @@ impl TaskRepo {
         }
 
         let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
-        let mut tags_map = load_tags_batch(&conn, &ids)?;
-        let mut reminders_map = load_reminders_batch(&conn, &ids)?;
+        let mut tags_map = load_tags_batch(conn, &ids)?;
+        let mut reminders_map = load_reminders_batch(conn, &ids)?;
         for task in &mut tasks {
             if let Some(tags) = tags_map.remove(&task.id) {
                 task.tags = tags;
@@ -549,91 +572,108 @@ impl TaskRepo {
     }
 
     pub fn complete(db: &DidaDb, id: &str) -> Result<Task> {
+        db.with_immediate_tx(|tx| Self::complete_in_tx(tx, db.device_id(), || db.next_hlc(), id))
+    }
+
+    pub(crate) fn complete_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        id: &str,
+    ) -> Result<Task> {
         let now = Utc::now().timestamp_millis();
 
-        db.with_immediate_tx(|tx| {
-            let mut task = fetch_task_row(tx, id)?;
-            if task.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot complete deleted task {id}"
-                )));
-            }
-            if task.status != TaskStatus::Done {
-                let hlc = db.next_hlc();
-                task.status = TaskStatus::Done;
-                task.completed_at = Some(now);
-                task.updated_at = now;
-                tx.execute(
-                    "UPDATE tasks SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2",
-                    params![now, id],
-                )?;
-                let patch = json!({
-                    "status": TaskStatus::Done.as_str(),
-                    "completed_at": now,
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", id, &patch)?;
-            }
+        let mut task = fetch_task_row(tx, id)?;
+        if task.deleted_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "cannot complete deleted task {id}"
+            )));
+        }
+        if task.status != TaskStatus::Done {
+            let hlc = alloc_hlc();
+            task.status = TaskStatus::Done;
+            task.completed_at = Some(now);
+            task.updated_at = now;
+            tx.execute(
+                "UPDATE tasks SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+            let patch = json!({
+                "status": TaskStatus::Done.as_str(),
+                "completed_at": now,
+                "updated_at": now,
+            })
+            .to_string();
+            DidaDb::record_sync_op(tx, device_id, hlc, "task", id, &patch)?;
+        }
 
-            task.tags = load_tags_for_task(tx, id)?;
-            task.reminders = load_reminders_for_task(tx, id)?;
-            Ok(task)
-        })
+        task.tags = load_tags_for_task(tx, id)?;
+        task.reminders = load_reminders_for_task(tx, id)?;
+        Ok(task)
     }
 
     pub fn soft_delete(db: &DidaDb, id: &str) -> Result<()> {
-        let now = Utc::now().timestamp_millis();
-
         db.with_immediate_tx(|tx| {
-            let deleted_at: Option<Option<i64>> = tx
-                .query_row(
-                    "SELECT deleted_at FROM tasks WHERE id = ?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-
-            match deleted_at {
-                None => return Err(DidaError::NotFound(format!("task {id}"))),
-                Some(Some(_)) => return Ok(()),
-                Some(None) => {}
-            }
-
-            let hlc = db.next_hlc();
-            let mut stmt = tx.prepare(
-                "WITH RECURSIVE subtree(id) AS (
-                    SELECT id FROM tasks WHERE id = ?1 AND deleted_at IS NULL
-                    UNION ALL
-                    SELECT t.id FROM tasks t
-                    JOIN subtree s ON t.parent_task_id = s.id
-                    WHERE t.deleted_at IS NULL
-                )
-                SELECT id FROM subtree",
-            )?;
-            let ids = stmt
-                .query_map([id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
-
-            for task_id in &ids {
-                tx.execute(
-                    "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![hlc, now, task_id],
-                )?;
-                let patch = json!({
-                    "status": TaskStatus::Deleted.as_str(),
-                    "deleted_at": hlc,
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
-
-                soft_delete_active_reminders(tx, db.device_id(), hlc, task_id, now)?;
-            }
-
+            Self::soft_delete_in_tx(tx, db.device_id(), || db.next_hlc(), id)?;
             Ok(())
         })
+    }
+
+    pub(crate) fn soft_delete_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        id: &str,
+    ) -> Result<Vec<String>> {
+        let now = Utc::now().timestamp_millis();
+
+        let deleted_at: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT deleted_at FROM tasks WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        match deleted_at {
+            None => return Err(DidaError::NotFound(format!("task {id}"))),
+            Some(Some(_)) => return Ok(Vec::new()),
+            Some(None) => {}
+        }
+
+        let hlc = alloc_hlc();
+        let mut stmt = tx.prepare(
+            "WITH RECURSIVE subtree(id) AS (
+                SELECT id FROM tasks WHERE id = ?1 AND deleted_at IS NULL
+                UNION ALL
+                SELECT t.id FROM tasks t
+                JOIN subtree s ON t.parent_task_id = s.id
+                WHERE t.deleted_at IS NULL
+            )
+            SELECT id FROM subtree",
+        )?;
+        let ids = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        for task_id in &ids {
+            tx.execute(
+                "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![hlc, now, task_id],
+            )?;
+            let patch = json!({
+                "status": TaskStatus::Deleted.as_str(),
+                "deleted_at": hlc,
+                "updated_at": now,
+            })
+            .to_string();
+            DidaDb::record_sync_op(tx, device_id, hlc, "task", task_id, &patch)?;
+
+            soft_delete_active_reminders(tx, device_id, hlc, task_id, now)?;
+        }
+
+        Ok(ids)
     }
 
     pub fn restore(db: &DidaDb, id: &str) -> Result<()> {

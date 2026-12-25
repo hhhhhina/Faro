@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -250,6 +250,15 @@ impl FocusRepo {
     }
 
     pub fn list_range(db: &DidaDb, from_ms: i64, to_ms: i64) -> Result<Vec<FocusSession>> {
+        let conn = db.conn();
+        Self::list_range_with_conn(&conn, from_ms, to_ms)
+    }
+
+    pub(crate) fn list_range_with_conn(
+        conn: &Connection,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<FocusSession>> {
         if to_ms < from_ms {
             return Err(DidaError::Validation(format!(
                 "to_ms ({to_ms}) cannot be before from_ms ({from_ms})"
@@ -259,7 +268,6 @@ impl FocusRepo {
             return Ok(Vec::new());
         }
 
-        let conn = db.conn();
         let mut stmt = conn.prepare(
             "SELECT id, task_id, title, mode, started_at, ended_at, duration_sec, note,
                     created_at, updated_at, deleted_at
