@@ -527,7 +527,7 @@ pub fn import_full_backup_json(
         };
 
         if mode == BackupRestoreMode::Replace {
-            clear_synced_tables(tx, normalized_theme.is_none())?;
+            clear_synced_tables(tx, &device_id, &mut alloc_hlc, normalized_theme.is_none())?;
         }
 
         let mut summary = BackupRestoreSummary {
@@ -881,7 +881,89 @@ fn validate_backup_refs_in_tx(
     Ok(())
 }
 
-fn clear_synced_tables(tx: &Transaction<'_>, clear_theme: bool) -> Result<()> {
+fn emit_tombstones_for_query(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    alloc_hlc: &mut impl FnMut() -> i64,
+    entity_type: &str,
+    sql: &str,
+) -> Result<()> {
+    let ids = {
+        let mut stmt = tx.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for id in ids {
+        let hlc = alloc_hlc();
+        let patch = json!({ "deleted_at": hlc }).to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, entity_type, &id, &patch)?;
+    }
+    Ok(())
+}
+
+fn clear_synced_tables(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    alloc_hlc: &mut impl FnMut() -> i64,
+    clear_theme: bool,
+) -> Result<()> {
+    for (entity_type, sql) in [
+        (
+            "task_tag",
+            "SELECT task_id || ':' || tag_id FROM task_tags WHERE deleted_at IS NULL",
+        ),
+        (
+            "task_reminder",
+            "SELECT id FROM task_reminders WHERE deleted_at IS NULL",
+        ),
+        (
+            "task_occurrence",
+            "SELECT task_id || ':' || occurrence_key FROM task_occurrences WHERE deleted_at IS NULL",
+        ),
+        (
+            "focus_session",
+            "SELECT id FROM focus_sessions WHERE deleted_at IS NULL",
+        ),
+        (
+            "habit_log",
+            "SELECT habit_id || ':' || log_date FROM habit_logs WHERE deleted_at IS NULL",
+        ),
+        ("habit", "SELECT id FROM habits WHERE deleted_at IS NULL"),
+        ("task", "SELECT id FROM tasks WHERE deleted_at IS NULL"),
+        ("tag", "SELECT id FROM tags WHERE deleted_at IS NULL"),
+        ("list", "SELECT id FROM lists WHERE deleted_at IS NULL"),
+        (
+            "list_folder",
+            "SELECT id FROM list_folders WHERE deleted_at IS NULL",
+        ),
+    ] {
+        emit_tombstones_for_query(tx, device_id, alloc_hlc, entity_type, sql)?;
+    }
+
+    if clear_theme {
+        let has_active_theme: Option<String> = tx
+            .query_row(
+                "SELECT key FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+                [THEME_CONFIG_META_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has_active_theme.is_some() {
+            let hlc = alloc_hlc();
+            let patch = json!({ "deleted_at": hlc }).to_string();
+            DidaDb::record_sync_op(
+                tx,
+                device_id,
+                hlc,
+                "app_meta",
+                THEME_CONFIG_META_KEY,
+                &patch,
+            )?;
+        }
+    }
+
     tx.execute_batch(
         "DELETE FROM task_tags;
          DELETE FROM task_reminders;
@@ -1880,5 +1962,155 @@ mod tests {
             Err(DidaError::Validation(_))
         ));
         assert_eq!(db.current_hlc(), hlc_before);
+    }
+
+    #[test]
+    fn replace_mode_emits_tombstone_sync_ops_for_removed_rows_and_preserves_local_state() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let dev_id = db.device_id().to_string();
+        let folder = ListRepo::create_folder(&db, "Old Folder", 0).unwrap();
+        let list = ListRepo::create_list(
+            &db,
+            CreateListInput {
+                folder_id: Some(folder.id.clone()),
+                name: "Old List".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Old Task".into(),
+                list_id: Some(list.id.clone()),
+                tags: vec!["old-tag".into()],
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: Some(-10),
+                    fixed_time: None,
+                    mode: ReminderMode::Soft,
+                }],
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: 1 }.to_json().unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::complete_occurrence(&db, &task.id, "2026-12-25", 1_700_000_000_000)
+            .unwrap();
+        let habit = HabitRepo::create(
+            &db,
+            CreateHabitInput {
+                name: "Old Habit".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        HabitRepo::checkin(&db, &habit.id, "2026-12-25", 1).unwrap();
+        let session = FocusRepo::start(
+            &db,
+            Some(&task.id),
+            "Old Focus",
+            FocusMode::Countdown,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        ThemeRepo::save_theme(&db, &ThemeConfig::from_preset("obsidian-dark").unwrap()).unwrap();
+
+        let local = LocalAppearanceConfig {
+            background_image_path: Some(r"D:\keep-me.png".into()),
+            ..LocalAppearanceConfig::default()
+        };
+        ThemeRepo::save_local_appearance(&db, &local).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO reminder_fires (fire_key, task_id, occurrence_key, reminder_id, fired_at, updated_at)
+                 VALUES ('fk-1', ?1, '2026-12-25', 'r-1', 1234, 1234)",
+                [&task.id],
+            )
+            .unwrap();
+
+        let max_hlc_before: i64 = db
+            .conn()
+            .query_row("SELECT MAX(hlc_ts) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+
+        let empty_backup = r#"{"schema_version":1,"exported_at_ms":0}"#;
+        let summary =
+            import_full_backup_json(&db, empty_backup, BackupRestoreMode::Replace).unwrap();
+        assert_eq!(summary.tasks, 0);
+        assert!(!summary.theme_restored);
+
+        // Verify local-only state is untouched.
+        assert_eq!(db.device_id(), dev_id);
+        let schema_ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(schema_ver, "2");
+        assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
+        let fire_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM reminder_fires", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fire_count, 1);
+
+        // Verify tombstone sync_ops were recorded for every removed active synced entity.
+        let conn = db.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT entity_type, entity_id, patch_json, hlc_ts
+                 FROM sync_ops
+                 WHERE hlc_ts > ?1
+                 ORDER BY hlc_ts ASC",
+            )
+            .unwrap();
+        let tombstones: Vec<(String, String, String, i64)> = stmt
+            .query_map([max_hlc_before], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+
+        let entity_types: std::collections::HashSet<&str> =
+            tombstones.iter().map(|t| t.0.as_str()).collect();
+        for expected_type in [
+            "list_folder",
+            "list",
+            "task",
+            "tag",
+            "task_tag",
+            "task_reminder",
+            "task_occurrence",
+            "habit",
+            "habit_log",
+            "focus_session",
+            "app_meta",
+        ] {
+            assert!(
+                entity_types.contains(expected_type),
+                "missing tombstone for entity_type '{expected_type}': {tombstones:?}"
+            );
+        }
+        assert!(tombstones.iter().any(|(t, id, _, _)| t == "task" && id == &task.id));
+        assert!(tombstones.iter().any(|(t, id, _, _)| t == "focus_session" && id == &session.id));
+        assert!(tombstones
+            .iter()
+            .any(|(t, id, _, _)| t == "app_meta" && id == THEME_CONFIG_META_KEY));
+
+        let mut prev_hlc = max_hlc_before;
+        for (_, _, patch, hlc) in &tombstones {
+            assert!(*hlc > prev_hlc, "tombstone HLC must be strictly monotonic");
+            prev_hlc = *hlc;
+            let parsed: serde_json::Value = serde_json::from_str(patch).unwrap();
+            assert_eq!(parsed["deleted_at"], json!(*hlc));
+        }
     }
 }

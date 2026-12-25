@@ -148,13 +148,14 @@ pub(crate) fn resolve_or_create_list_in_tx(
     device_id: &str,
     alloc_hlc: &mut impl FnMut() -> i64,
     list_name: &str,
-    folder_id: Option<&str>,
-    cache: &mut HashMap<String, String>,
+    folder_name: Option<&str>,
+    folder_cache: &mut HashMap<String, String>,
+    list_cache: &mut HashMap<String, String>,
     now: i64,
 ) -> Result<(String, bool)> {
     let trimmed = list_name.trim();
     let lower = trimmed.to_lowercase();
-    if let Some(id) = cache.get(&lower) {
+    if let Some(id) = list_cache.get(&lower) {
         return Ok((id.clone(), false));
     }
     let existing: Option<String> = tx
@@ -165,9 +166,20 @@ pub(crate) fn resolve_or_create_list_in_tx(
         )
         .optional()?;
     if let Some(id) = existing {
-        cache.insert(lower, id.clone());
+        list_cache.insert(lower, id.clone());
         return Ok((id, false));
     }
+    let folder_id = match folder_name {
+        Some(fname) => Some(resolve_or_create_folder_in_tx(
+            tx,
+            device_id,
+            alloc_hlc,
+            fname,
+            folder_cache,
+            now,
+        )?),
+        None => None,
+    };
     let id = Uuid::now_v7().to_string();
     let hlc = alloc_hlc();
     tx.execute(
@@ -188,7 +200,7 @@ pub(crate) fn resolve_or_create_list_in_tx(
     })
     .to_string();
     DidaDb::record_sync_op(tx, device_id, hlc, "list", &id, &patch)?;
-    cache.insert(lower, id.clone());
+    list_cache.insert(lower, id.clone());
     Ok((id, true))
 }
 
@@ -256,10 +268,9 @@ pub(crate) fn parse_rrule_string(
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let body = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("RRULE:") {
-        &trimmed[6..]
-    } else {
-        trimmed
+    let body = match trimmed.get(..6) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("RRULE:") => &trimmed[6..],
+        _ => trimmed,
     };
     if body.trim().is_empty() {
         return Ok(None);
@@ -329,6 +340,9 @@ pub(crate) fn parse_rrule_string(
             if let Some(raw_days) = byday {
                 for tok in raw_days.split(',') {
                     let t = tok.trim();
+                    if !t.is_ascii() {
+                        return Err(format!("invalid RRULE BYDAY token '{t}'"));
+                    }
                     let code = if t.len() >= 2 { &t[t.len() - 2..] } else { t };
                     if let Some(wd) = parse_ics_weekday(code) {
                         if !weekdays.contains(&wd) {
@@ -351,6 +365,9 @@ pub(crate) fn parse_rrule_string(
         "MONTHLY" => {
             let mode = if let Some(raw_days) = byday {
                 let first = raw_days.split(',').next().unwrap_or("").trim();
+                if !first.is_ascii() {
+                    return Err(format!("invalid RRULE monthly BYDAY '{first}'"));
+                }
                 if first.len() > 2 {
                     let (ord_str, code) = first.split_at(first.len() - 2);
                     let nth = ord_str
@@ -405,5 +422,27 @@ fn parse_ics_weekday(code: &str) -> Option<u8> {
         "SA" => Some(6),
         "SU" => Some(7),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rrule_string_handles_non_ascii_without_panicking() {
+        for raw in [
+            "a每星期",
+            "RRULE:FREQ=WEEKLY;BYDAY=周一",
+            "FREQ=WEEKLY;BYDAY=周A",
+            "FREQ=MONTHLY;BYDAY=第2周",
+            "FREQ=MONTHLY;BYDAY=1周",
+            "每周一",
+        ] {
+            assert!(
+                parse_rrule_string(raw, None).is_err(),
+                "expected Err for non-ASCII RRULE input {raw:?}"
+            );
+        }
     }
 }

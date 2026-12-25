@@ -8,8 +8,8 @@ use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
 use crate::io::{
     load_active_list_name_map, load_existing_dup_map, make_dup_key, mark_task_done_in_tx,
-    parse_rrule_string, resolve_local_ms, resolve_or_create_folder_in_tx,
-    resolve_or_create_list_in_tx, strip_utf8_bom, ImportPreview, ImportResult,
+    parse_rrule_string, resolve_local_ms, resolve_or_create_list_in_tx, strip_utf8_bom,
+    ImportPreview, ImportResult,
 };
 use crate::models::{CreateTaskInput, Priority, TaskStatus};
 use crate::repo::TaskRepo;
@@ -129,17 +129,6 @@ pub fn import_ticktick_csv(
         // Topological order guarantees roots (pass 1) precede children by ascending depth (pass 2).
         for &idx in &parsed.order {
             let row = &parsed.rows[idx];
-            let folder_id = match row.folder_name.as_deref() {
-                Some(fname) if row.list_name.is_some() => Some(resolve_or_create_folder_in_tx(
-                    tx,
-                    &device_id,
-                    &mut alloc_hlc,
-                    fname,
-                    &mut folder_cache,
-                    now,
-                )?),
-                _ => None,
-            };
             let list_id = match row.list_name.as_deref() {
                 Some(lname) => {
                     let (lid, created) = resolve_or_create_list_in_tx(
@@ -147,7 +136,8 @@ pub fn import_ticktick_csv(
                         &device_id,
                         &mut alloc_hlc,
                         lname,
-                        folder_id.as_deref(),
+                        row.folder_name.as_deref(),
+                        &mut folder_cache,
                         &mut list_cache,
                         now,
                     )?;
@@ -479,40 +469,53 @@ fn build_topological_order(
         }
     }
 
-    // Break self-loops or cycles deterministically so every row gets a valid depth.
-    let mut depths: Vec<Option<usize>> = vec![None; rows.len()];
+    // Phase 1: break all self-loops and cycles so resolved_parent is strictly acyclic.
+    let mut state = vec![0u8; rows.len()]; // 0 = unvisited, 1 = active path, 2 = acyclic
     for i in 0..rows.len() {
-        let mut chain = Vec::new();
-        let mut seen = HashSet::new();
+        if state[i] == 2 {
+            continue;
+        }
+        let mut path = Vec::new();
         let mut curr = Some(i);
-        let base_depth = loop {
-            match curr {
-                None => break 0usize,
-                Some(idx) => {
-                    if let Some(d) = depths[idx] {
-                        break d;
-                    }
-                    if !seen.insert(idx) {
-                        warnings.push(format!(
-                            "parentId cycle detected at task '{}'; breaking link to root",
-                            rows[idx].title
-                        ));
-                        resolved_parent[idx] = None;
-                        break 0usize;
-                    }
-                    chain.push(idx);
+        while let Some(idx) = curr {
+            match state[idx] {
+                2 => break,
+                1 => {
+                    warnings.push(format!(
+                        "parentId cycle detected at task '{}'; breaking link to root",
+                        rows[idx].title
+                    ));
+                    resolved_parent[idx] = None;
+                    break;
+                }
+                _ => {
+                    state[idx] = 1;
+                    path.push(idx);
                     curr = resolved_parent[idx];
                 }
             }
-        };
-        let mut d = base_depth;
-        for &idx in chain.iter().rev() {
-            if resolved_parent[idx].is_none() {
-                d = 0;
-            } else {
-                d += 1;
+        }
+        for idx in path {
+            state[idx] = 2;
+        }
+    }
+
+    // Phase 2: compute depths top-down from roots on the acyclic resolved_parent graph.
+    let mut depths: Vec<Option<usize>> = vec![None; rows.len()];
+    for i in 0..rows.len() {
+        let mut chain = Vec::new();
+        let mut curr = Some(i);
+        let mut base_depth = 0usize;
+        while let Some(idx) = curr {
+            if let Some(d) = depths[idx] {
+                base_depth = d + 1;
+                break;
             }
-            depths[idx] = Some(d);
+            chain.push(idx);
+            curr = resolved_parent[idx];
+        }
+        for (offset, &idx) in chain.iter().rev().enumerate() {
+            depths[idx] = Some(base_depth + offset);
         }
     }
 
@@ -723,5 +726,88 @@ mod tests {
         assert_eq!(res2.imported_tasks, 0);
         assert_eq!(res2.imported_subtasks, 0);
         assert_eq!(res2.skipped_duplicates, 4);
+    }
+
+    #[test]
+    fn ticktick_csv_three_node_cycle_breaks_cleanly_and_orders_parents_before_children() {
+        let db = DidaDb::open_in_memory().unwrap();
+        // Cycle: n0 -> n1 -> n2 -> n0 (breaks at n0 -> None; n2 attaches to n0; n1 attaches to n2).
+        let raw_csv = concat!(
+            "\"Title\",\"Repeat\",\"taskId\",\"parentId\"\r\n",
+            "\"Node 0\",\"a每星期\",\"n0\",\"n1\"\r\n",
+            "\"Node 1\",\"RRULE:FREQ=WEEKLY;BYDAY=周一\",\"n1\",\"n2\"\r\n",
+            "\"Node 2\",\"\",\"n2\",\"n0\"\r\n"
+        );
+
+        let res = import_ticktick_csv(&db, raw_csv, true).unwrap();
+        assert_eq!(res.imported_tasks, 3);
+        assert_eq!(res.imported_subtasks, 2);
+        assert!(res.warnings.iter().any(|w| w.contains("cycle")));
+        assert!(res.warnings.iter().any(|w| w.contains("a每星期")));
+        assert!(res.warnings.iter().any(|w| w.contains("周一")));
+
+        let tasks = TaskRepo::list(&db, TaskFilter::default()).unwrap();
+        assert_eq!(tasks.len(), 3);
+        let n0 = tasks.iter().find(|t| t.title == "Node 0").unwrap();
+        let n2 = tasks.iter().find(|t| t.title == "Node 2").unwrap();
+        let n1 = tasks.iter().find(|t| t.title == "Node 1").unwrap();
+
+        assert!(n0.parent_task_id.is_none());
+        assert_eq!(n0.depth, 0);
+        assert_eq!(n2.parent_task_id.as_deref(), Some(n0.id.as_str()));
+        assert_eq!(n2.depth, 1);
+        assert_eq!(n1.parent_task_id.as_deref(), Some(n2.id.as_str()));
+        assert_eq!(n1.depth, 2);
+    }
+
+    #[test]
+    fn ticktick_csv_reimport_into_existing_list_skips_orphan_folder_and_leaves_hlc_unchanged() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let existing_list = ListRepo::create_list(
+            &db,
+            crate::models::CreateListInput {
+                name: "Sprint".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::create(
+            &db,
+            crate::models::CreateTaskInput {
+                title: "Existing Task".into(),
+                list_id: Some(existing_list.id.clone()),
+                start_date: Some("2026-12-25".into()),
+                is_all_day: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let hlc_before = db.current_hlc();
+        let ops_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+
+        let raw_csv = concat!(
+            "\"Folder Name\",\"List Name\",\"Title\",\"Start Date\",\"Is All Day\"\r\n",
+            "\"OrphanFolder\",\"Sprint\",\"Existing Task\",\"2026-12-25\",\"true\"\r\n"
+        );
+        let res = import_ticktick_csv(&db, raw_csv, true).unwrap();
+        assert_eq!(res.imported_lists, 0);
+        assert_eq!(res.imported_tasks, 0);
+        assert_eq!(res.skipped_duplicates, 1);
+
+        let tree = ListRepo::list_all(&db).unwrap();
+        assert!(tree.folders.is_empty(), "must not create orphaned folder");
+        assert_eq!(tree.lists.len(), 1);
+        assert!(tree.lists[0].folder_id.is_none());
+
+        assert_eq!(db.current_hlc(), hlc_before);
+        let ops_after: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ops_after, ops_before);
     }
 }
