@@ -277,32 +277,58 @@ impl FocusRepo {
     }
 
     pub fn stats(db: &DidaDb, from_ms: i64, to_ms: i64) -> Result<FocusStats> {
-        let sessions = Self::list_range(db, from_ms, to_ms)?;
+        if to_ms < from_ms {
+            return Err(DidaError::Validation(format!(
+                "to_ms ({to_ms}) cannot be before from_ms ({from_ms})"
+            )));
+        }
+        if to_ms == from_ms {
+            return Ok(FocusStats::default());
+        }
+
+        let conn = db.conn();
+        let mut stmt = conn.prepare(
+            "SELECT f.task_id, COALESCE(t.title, f.title), f.mode, f.started_at, f.ended_at
+             FROM focus_sessions f
+             LEFT JOIN tasks t ON t.id = f.task_id
+             WHERE f.deleted_at IS NULL
+               AND f.ended_at IS NOT NULL
+               AND f.started_at < ?2
+               AND f.ended_at > ?1
+             ORDER BY f.started_at ASC, f.id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![from_ms, to_ms], |row| {
+                let task_id: Option<String> = row.get(0)?;
+                let title: String = row.get(1)?;
+                let mode_raw: String = row.get(2)?;
+                let started_at: i64 = row.get(3)?;
+                let ended_at: i64 = row.get(4)?;
+                Ok(FocusMode::parse(&mode_raw).map(|mode| (task_id, title, mode, started_at, ended_at)))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
         let mut stats = FocusStats::default();
         let mut task_map: HashMap<Option<String>, TaskFocusStat> = HashMap::new();
 
-        for session in sessions {
-            let ended = session.ended_at.unwrap_or(session.started_at);
-            let clamped_start = session.started_at.max(from_ms);
-            let clamped_end = ended.min(to_ms);
+        for row in rows {
+            let (task_id, resolved_title, mode, started_at, ended_at) = row?;
+            let clamped_start = started_at.max(from_ms);
+            let clamped_end = ended_at.min(to_ms);
             let overlap_sec = (clamped_end - clamped_start).max(0) / 1000;
 
             stats.session_count += 1;
             stats.total_duration_sec += overlap_sec;
-            match session.mode {
+            match mode {
                 FocusMode::Countdown => stats.countdown_duration_sec += overlap_sec,
                 FocusMode::Countup => stats.countup_duration_sec += overlap_sec,
             }
 
             let entry = task_map
-                .entry(session.task_id.clone())
+                .entry(task_id.clone())
                 .or_insert_with(|| TaskFocusStat {
-                    title: if session.task_id.is_some() {
-                        session.title.clone()
-                    } else {
-                        "Unbound".to_string()
-                    },
-                    task_id: session.task_id.clone(),
+                    task_id,
+                    title: resolved_title,
                     session_count: 0,
                     total_duration_sec: 0,
                 });
@@ -380,7 +406,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     use super::*;
-    use crate::{CreateTaskInput, DidaDb, DidaError, TaskRepo};
+    use crate::{CreateTaskInput, DidaDb, DidaError, TaskRepo, UpdateTaskInput};
 
     fn utc_ms(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> i64 {
         Utc.with_ymd_and_hms(y, m, d, hh, mm, ss)
@@ -523,12 +549,32 @@ mod tests {
         assert_eq!(stats.countup_duration_sec, 900 + 3600);
         assert_eq!(stats.by_task.len(), 3);
         assert_eq!(stats.by_task[0].task_id, None);
+        assert_eq!(stats.by_task[0].title, "Free flow");
         assert_eq!(stats.by_task[0].total_duration_sec, 3600);
         assert_eq!(stats.by_task[1].task_id.as_deref(), Some(task_a.id.as_str()));
+        assert_eq!(stats.by_task[1].title, "Task A");
         assert_eq!(stats.by_task[1].session_count, 2);
         assert_eq!(stats.by_task[1].total_duration_sec, 2400);
         assert_eq!(stats.by_task[2].task_id.as_deref(), Some(task_b.id.as_str()));
+        assert_eq!(stats.by_task[2].title, "Task B");
         assert_eq!(stats.by_task[2].total_duration_sec, 1800);
+
+        // Renaming the linked task updates TaskFocusStat.title in stats().
+        TaskRepo::update(
+            &db,
+            &task_a.id,
+            UpdateTaskInput {
+                title: Some("Task A Renamed".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let renamed_stats = FocusRepo::stats(&db, dec25_from, dec26_from).unwrap();
+        assert_eq!(
+            renamed_stats.by_task[1].task_id.as_deref(),
+            Some(task_a.id.as_str())
+        );
+        assert_eq!(renamed_stats.by_task[1].title, "Task A Renamed");
     }
 
     #[test]
