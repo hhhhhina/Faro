@@ -201,6 +201,15 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(win)
 }
 
+pub fn is_widget_open(app: &AppHandle, kind: &str) -> bool {
+    let Ok(desc) = resolve_widget_descriptor(kind) else {
+        return false;
+    };
+    app.get_webview_window(desc.label)
+        .and_then(|win| win.is_visible().ok())
+        .unwrap_or(false)
+}
+
 pub fn list_widgets_state(app: &AppHandle, db: &DidaDb) -> Result<Vec<WidgetRuntimeInfo>, String> {
     let appearance = ThemeRepo::load_local_appearance(db).map_err(|err| err.to_string())?;
     let default_style = WidgetStyle::default();

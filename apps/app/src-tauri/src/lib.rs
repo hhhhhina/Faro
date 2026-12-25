@@ -15,7 +15,7 @@ pub mod windows;
 
 use commands::{AppState, FocusRuntimeSnapshot};
 use ipc_server::IpcServer;
-use reminders::ReminderWorker;
+use reminders::{OngoingReminders, ReminderWorker};
 use windows::TrayLifecycle;
 
 struct IpcServerState(Mutex<Option<IpcServer>>);
@@ -88,6 +88,7 @@ pub fn run() {
                 db: Arc::clone(&db),
                 cal: Arc::clone(&cal),
                 active_alert: Mutex::new(None),
+                ongoing_reminders: Mutex::new(OngoingReminders::new()),
                 focus_runtime: Mutex::new(FocusRuntimeSnapshot::default()),
             });
             app.manage(IpcServerState(Mutex::new(Some(server))));

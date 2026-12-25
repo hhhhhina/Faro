@@ -32,12 +32,38 @@ pub fn apply_soft_vibrancy(window: &WebviewWindow) {
     }
 }
 
+/// Chooses the top-level desktop owner HWND for `GWLP_HWNDPARENT`.
+/// Win32 expects a top-level owner (`Progman` or the `WorkerW` hosting `SHELLDLL_DefView`),
+/// never the child `SHELLDLL_DefView` window itself.
+pub fn choose_desktop_owner_hwnd(
+    shelldll_under_progman: bool,
+    progman_hwnd: isize,
+    worker_w_host_hwnd: isize,
+) -> isize {
+    if shelldll_under_progman && progman_hwnd != 0 {
+        progman_hwnd
+    } else if worker_w_host_hwnd != 0 {
+        worker_w_host_hwnd
+    } else {
+        progman_hwnd
+    }
+}
+
+/// Validates that the autostart registry entry is a non-empty string value (`REG_SZ` or
+/// `REG_EXPAND_SZ`). A UTF-16 null-terminated empty string has byte length 2.
+pub fn is_autostart_registry_value_valid(value_type: u32, data_len: u32) -> bool {
+    const REG_SZ_VALUE: u32 = 1;
+    const REG_EXPAND_SZ_VALUE: u32 = 2;
+    matches!(value_type, REG_SZ_VALUE | REG_EXPAND_SZ_VALUE) && data_len > 2
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::Once;
 
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND};
     use windows_sys::Win32::System::Registry::{
@@ -52,20 +78,33 @@ mod imp {
 
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "DidaLike";
+    const AUMID_KEY_PATH: &str = r"Software\Classes\AppUserModelId\com.didalike.app";
+    const AUMID_DISPLAY_NAME: &str = "DidaLike";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static REGISTER_AUMID: Once = Once::new();
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    unsafe extern "system" fn enum_find_shelldll(hwnd: HWND, lparam: isize) -> i32 {
-        let shelldll_class = to_wide("SHELLDLL_DefView");
-        let found = FindWindowExW(hwnd, std::ptr::null_mut(), shelldll_class.as_ptr(), std::ptr::null());
-        if !found.is_null() {
-            let slot = lparam as *mut HWND;
-            if !slot.is_null() {
-                *slot = found;
-            }
+    struct DesktopSearch {
+        shelldll_class: Vec<u16>,
+        host_hwnd: HWND,
+    }
+
+    unsafe extern "system" fn enum_find_shelldll_host(hwnd: HWND, lparam: isize) -> i32 {
+        let search = lparam as *mut DesktopSearch;
+        if search.is_null() {
+            return 0;
+        }
+        let found_child = FindWindowExW(
+            hwnd,
+            std::ptr::null_mut(),
+            (*search).shelldll_class.as_ptr(),
+            std::ptr::null(),
+        );
+        if !found_child.is_null() {
+            (*search).host_hwnd = hwnd;
             return 0;
         }
         1
@@ -76,25 +115,34 @@ mod imp {
             let progman_class = to_wide("Progman");
             let shelldll_class = to_wide("SHELLDLL_DefView");
             let progman = FindWindowW(progman_class.as_ptr(), std::ptr::null());
-            if !progman.is_null() {
-                let under_progman = FindWindowExW(
+            let shelldll_under_progman = !progman.is_null()
+                && !FindWindowExW(
                     progman,
                     std::ptr::null_mut(),
                     shelldll_class.as_ptr(),
                     std::ptr::null(),
-                );
-                if !under_progman.is_null() {
-                    return under_progman;
-                }
-            }
+                )
+                .is_null();
 
-            let mut found: HWND = std::ptr::null_mut();
-            EnumWindows(Some(enum_find_shelldll), &mut found as *mut HWND as isize);
-            if !found.is_null() {
-                found
+            let worker_w_host = if shelldll_under_progman {
+                std::ptr::null_mut()
             } else {
-                progman
-            }
+                let mut search = DesktopSearch {
+                    shelldll_class,
+                    host_hwnd: std::ptr::null_mut(),
+                };
+                EnumWindows(
+                    Some(enum_find_shelldll_host),
+                    &mut search as *mut DesktopSearch as isize,
+                );
+                search.host_hwnd
+            };
+
+            super::choose_desktop_owner_hwnd(
+                shelldll_under_progman,
+                progman as isize,
+                worker_w_host as isize,
+            ) as HWND
         }
     }
 
@@ -121,6 +169,31 @@ mod imp {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
+    }
+
+    fn ensure_toast_aumid_registered() {
+        REGISTER_AUMID.call_once(|| {
+            let key_w = to_wide(AUMID_KEY_PATH);
+            let value_name_w = to_wide("DisplayName");
+            let display_w = to_wide(AUMID_DISPLAY_NAME);
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, key_w.as_ptr(), &mut hkey) };
+            if status == ERROR_SUCCESS {
+                let _ = unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        value_name_w.as_ptr(),
+                        0,
+                        REG_SZ,
+                        display_w.as_ptr() as *const u8,
+                        (display_w.len() * std::mem::size_of::<u16>()) as u32,
+                    )
+                };
+                unsafe {
+                    RegCloseKey(hkey);
+                }
+            }
+        });
     }
 
     pub fn autostart_is_enabled() -> Result<bool, String> {
@@ -159,7 +232,7 @@ mod imp {
                 "failed to query autostart registry value (code {query_status})"
             ));
         }
-        Ok(data_len > 2)
+        Ok(super::is_autostart_registry_value_valid(value_type, data_len))
     }
 
     pub fn set_autostart(enabled: bool) -> Result<bool, String> {
@@ -219,6 +292,7 @@ mod imp {
     }
 
     pub fn show_windows_toast(title: &str, body: &str) {
+        ensure_toast_aumid_registered();
         let safe_title = super::escape_powershell_xml(title);
         let safe_body = super::escape_powershell_xml(body);
         const SCRIPT: &str = r#"try {
@@ -280,5 +354,27 @@ mod tests {
         );
         assert!(!escaped.contains('\u{0000}'));
         assert!(!escaped.contains('\u{0007}'));
+    }
+
+    #[test]
+    fn choose_desktop_owner_prefers_top_level_progman_or_worker_w_host() {
+        // When SHELLDLL_DefView is directly under Progman (Win11 24H2+), return Progman.
+        assert_eq!(choose_desktop_owner_hwnd(true, 100, 200), 100);
+        // When SHELLDLL_DefView is under WorkerW (Win10/Win11), return hosting WorkerW.
+        assert_eq!(choose_desktop_owner_hwnd(false, 100, 200), 200);
+        // Fallback to Progman if no WorkerW host was found.
+        assert_eq!(choose_desktop_owner_hwnd(false, 100, 0), 100);
+        assert_eq!(choose_desktop_owner_hwnd(true, 0, 200), 200);
+    }
+
+    #[test]
+    fn autostart_registry_value_check_requires_non_empty_string_type() {
+        // REG_SZ = 1, REG_EXPAND_SZ = 2
+        assert!(is_autostart_registry_value_valid(1, 20));
+        assert!(is_autostart_registry_value_valid(2, 20));
+        assert!(!is_autostart_registry_value_valid(1, 2));
+        assert!(!is_autostart_registry_value_valid(1, 0));
+        assert!(!is_autostart_registry_value_valid(4, 20)); // REG_DWORD
+        assert!(!is_autostart_registry_value_valid(3, 20)); // REG_BINARY
     }
 }

@@ -32,6 +32,61 @@ pub fn resolve_default_tz() -> String {
         .unwrap_or_else(|| "Asia/Shanghai".to_string())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OngoingReminders {
+    entries: Vec<(String, String)>, // (fire_key, title)
+}
+
+impl OngoingReminders {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn upsert(&mut self, fire_key: String, title: String) -> bool {
+        if let Some((_, existing_title)) = self.entries.iter_mut().find(|(k, _)| k == &fire_key) {
+            if *existing_title == title {
+                return false;
+            }
+            *existing_title = title;
+            return true;
+        }
+        self.entries.push((fire_key, title));
+        true
+    }
+
+    pub fn remove(&mut self, fire_key: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|(k, _)| k != fire_key);
+        self.entries.len() != before
+    }
+
+    /// Replaces any prior synthetic `test::` ongoing entry without disturbing real active reminders.
+    pub fn replace_test_entry(&mut self, fire_key: String, title: String) {
+        self.entries.retain(|(k, _)| !k.starts_with("test::"));
+        self.entries.push((fire_key, title));
+    }
+
+    pub fn titles(&self) -> Vec<String> {
+        self.entries.iter().map(|(_, title)| title.clone()).collect()
+    }
+}
+
+pub fn remove_ongoing_and_refresh_tooltip(app: &AppHandle, state: &AppState, fire_key: &str) {
+    let updated_titles = match state.ongoing_reminders.lock() {
+        Ok(mut guard) => {
+            if guard.remove(fire_key) {
+                Some(guard.titles())
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    if let Some(titles) = updated_titles {
+        tray::update_ongoing_tooltip(app, &titles);
+    }
+}
+
 pub struct ReminderWorker {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -45,25 +100,32 @@ impl ReminderWorker {
         let handle = thread::Builder::new()
             .name("dida-reminder-ticker".into())
             .spawn(move || {
-                let mut ongoing_titles: Vec<String> = Vec::new();
                 let ticks_per_poll = (POLL_INTERVAL_SECS * 1000) / SLEEP_SLICE.as_millis() as u64;
 
                 while !stop_worker.load(Ordering::Acquire) {
                     let now_ms = Utc::now().timestamp_millis();
                     let tz = resolve_default_tz();
-                    if let Ok(due_list) =
-                        ReminderScheduler::poll_due(&db, &cal, now_ms, LOOKBACK_MS, &tz)
-                    {
-                        for due in due_list {
-                            dispatch_due_reminder(&app, &db, &due, &mut ongoing_titles);
-                            let _ = ReminderScheduler::mark_fired(
-                                &db,
-                                &due.fire_key,
-                                &due.task_id,
-                                &due.occurrence_key,
-                                &due.reminder_id,
-                                now_ms,
-                            );
+                    match ReminderScheduler::poll_due(&db, &cal, now_ms, LOOKBACK_MS, &tz) {
+                        Ok(due_list) => {
+                            for due in due_list {
+                                dispatch_due_reminder(&app, &db, &due);
+                                if let Err(err) = ReminderScheduler::mark_fired(
+                                    &db,
+                                    &due.fire_key,
+                                    &due.task_id,
+                                    &due.occurrence_key,
+                                    &due.reminder_id,
+                                    now_ms,
+                                ) {
+                                    eprintln!(
+                                        "[dida-app] warning: failed to mark reminder '{}' fired: {err}",
+                                        due.fire_key
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[dida-app] warning: reminder poll failed: {err}");
                         }
                     }
 
@@ -94,12 +156,7 @@ impl Drop for ReminderWorker {
     }
 }
 
-pub fn dispatch_due_reminder(
-    app: &AppHandle,
-    db: &Arc<DidaDb>,
-    due: &DueReminder,
-    ongoing_titles: &mut Vec<String>,
-) {
+pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     match due.mode {
         ReminderMode::Soft => {
             desktop_win::show_windows_toast("DidaLike 提醒", &due.title);
@@ -113,15 +170,31 @@ pub fn dispatch_due_reminder(
             let app_for_ui = app.clone();
             let db_for_ui = Arc::clone(db);
             let due_for_ui = due.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = windows::open_strong_alert(&app_for_ui, &db_for_ui, &due_for_ui);
-            });
+            if let Err(err) = app.run_on_main_thread(move || {
+                if let Err(open_err) =
+                    windows::open_strong_alert(&app_for_ui, &db_for_ui, &due_for_ui)
+                {
+                    eprintln!("[dida-app] warning: failed to open strong alert window: {open_err}");
+                }
+            }) {
+                eprintln!("[dida-app] warning: failed to dispatch strong alert to main thread: {err}");
+            }
         }
         ReminderMode::Ongoing => {
-            if !ongoing_titles.iter().any(|existing| existing == &due.title) {
-                ongoing_titles.push(due.title.clone());
+            let updated_titles = app.try_state::<AppState>().and_then(|state| {
+                let mut guard = state.ongoing_reminders.lock().ok()?;
+                if due.fire_key.starts_with("test::") {
+                    guard.replace_test_entry(due.fire_key.clone(), due.title.clone());
+                    Some(guard.titles())
+                } else if guard.upsert(due.fire_key.clone(), due.title.clone()) {
+                    Some(guard.titles())
+                } else {
+                    None
+                }
+            });
+            if let Some(titles) = updated_titles {
+                tray::update_ongoing_tooltip(app, &titles);
             }
-            tray::update_ongoing_tooltip(app, ongoing_titles);
         }
     }
 }
@@ -149,8 +222,7 @@ pub fn trigger_test_reminder(
         start_date: None,
         is_all_day: false,
     };
-    let mut ongoing = Vec::new();
-    dispatch_due_reminder(app, db, &sample, &mut ongoing);
+    dispatch_due_reminder(app, db, &sample);
     Ok(())
 }
 
@@ -164,5 +236,41 @@ mod tests {
         assert!(should_spawn_background_daemons_from_val(Some("")));
         assert!(should_spawn_background_daemons_from_val(Some("0")));
         assert!(!should_spawn_background_daemons_from_val(Some("1")));
+    }
+
+    #[test]
+    fn ongoing_reminders_deduplicate_prune_and_test_entry_does_not_clobber_real_ones() {
+        let mut tracker = OngoingReminders::new();
+        assert!(tracker.upsert("k1".into(), "架构评审".into()));
+        assert!(!tracker.upsert("k1".into(), "架构评审".into()));
+        assert!(tracker.upsert("k2".into(), "发布检查".into()));
+        assert_eq!(tracker.titles(), vec!["架构评审", "发布检查"]);
+
+        // Updating title for existing fire_key updates in place without duplicating.
+        assert!(tracker.upsert("k1".into(), "架构评审（更新）".into()));
+        assert_eq!(tracker.titles(), vec!["架构评审（更新）", "发布检查"]);
+
+        // Test ongoing reminder appends alongside real reminders without clobbering them.
+        tracker.replace_test_entry("test::ongoing::1".into(), "测试提醒 1".into());
+        assert_eq!(
+            tracker.titles(),
+            vec!["架构评审（更新）", "发布检查", "测试提醒 1"]
+        );
+
+        // Subsequent test reminder replaces only the prior synthetic entry.
+        tracker.replace_test_entry("test::ongoing::2".into(), "测试提醒 2".into());
+        assert_eq!(
+            tracker.titles(),
+            vec!["架构评审（更新）", "发布检查", "测试提醒 2"]
+        );
+
+        // Dismissing/snoozing prunes exact fire_key and leaves other entries intact.
+        assert!(tracker.remove("k1"));
+        assert!(!tracker.remove("k1"));
+        assert_eq!(tracker.titles(), vec!["发布检查", "测试提醒 2"]);
+        assert!(tracker.remove("test::ongoing::2"));
+        assert!(tracker.remove("k2"));
+        assert!(tracker.titles().is_empty());
+        assert_eq!(tray::format_ongoing_tooltip(&tracker.titles()), "DidaLike");
     }
 }

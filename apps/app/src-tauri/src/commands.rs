@@ -18,8 +18,9 @@ use dida_core::{
     UpdateListInput, UpdateTaskInput, DEFAULT_MIN_PERSIST_SEC,
 };
 
+use crate::reminders::{self, OngoingReminders};
 use crate::windows::{self, WidgetRuntimeInfo};
-use crate::{desktop_win, reminders};
+use crate::{desktop_win, tray};
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -182,6 +183,7 @@ pub struct AppState {
     pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
     pub active_alert: Mutex<Option<DueReminder>>,
+    pub ongoing_reminders: Mutex<OngoingReminders>,
     pub focus_runtime: Mutex<FocusRuntimeSnapshot>,
 }
 
@@ -676,12 +678,15 @@ pub fn autostart_get() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn autostart_set(enabled: bool) -> Result<bool, String> {
-    desktop_win::set_autostart(enabled)
+pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let actual = desktop_win::set_autostart(enabled)?;
+    tray::sync_autostart_check(&app, actual);
+    Ok(actual)
 }
 
 #[tauri::command]
 pub fn reminder_snooze(
+    app: AppHandle,
     state: State<'_, AppState>,
     fire_key: String,
     task_id: String,
@@ -707,11 +712,13 @@ pub fn reminder_snooze(
         .map_err(err_to_string)?;
     }
     clear_active_alert_if_match(&state, &fire_key);
+    reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
     Ok(())
 }
 
 #[tauri::command]
 pub fn reminder_dismiss(
+    app: AppHandle,
     state: State<'_, AppState>,
     fire_key: String,
     task_id: String,
@@ -724,6 +731,7 @@ pub fn reminder_dismiss(
             .map_err(err_to_string)?;
     }
     clear_active_alert_if_match(&state, &fire_key);
+    reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
     Ok(())
 }
 

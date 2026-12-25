@@ -25,6 +25,26 @@ pub fn format_ongoing_tooltip(titles: &[String]) -> String {
     }
 }
 
+pub fn widget_kind_from_menu_id(id: &str) -> Option<&'static str> {
+    match id {
+        "widget-today" => Some("today"),
+        "widget-calendar" => Some("calendar"),
+        "widget-habits" => Some("habits"),
+        "widget-capsule" => Some("capsule"),
+        _ => None,
+    }
+}
+
+/// Resolves the tray `CheckMenuItem` state after a toggle command: keeps the returned actual state
+/// on success, or reverts back to `fallback_actual` if the operation failed (since `muda` flips the
+/// checkmark before invoking the menu handler).
+pub fn resolve_check_state_after_toggle(
+    result: Result<bool, &str>,
+    fallback_actual: bool,
+) -> bool {
+    result.unwrap_or(fallback_actual)
+}
+
 pub fn sync_widget_check(app: &AppHandle, kind: &str, checked: bool) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         if let Some(item) = state.widget_items.get(kind) {
@@ -56,14 +76,38 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
     )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
-    let widget_today =
-        CheckMenuItem::with_id(app, "widget-today", "今日待办小部件", true, false, None::<&str>)?;
-    let widget_calendar =
-        CheckMenuItem::with_id(app, "widget-calendar", "日历小部件", true, false, None::<&str>)?;
-    let widget_habits =
-        CheckMenuItem::with_id(app, "widget-habits", "习惯打卡小部件", true, false, None::<&str>)?;
-    let widget_capsule =
-        CheckMenuItem::with_id(app, "widget-capsule", "番茄悬浮胶囊", true, false, None::<&str>)?;
+    let widget_today = CheckMenuItem::with_id(
+        app,
+        "widget-today",
+        "今日待办小部件",
+        true,
+        windows::is_widget_open(app, "today"),
+        None::<&str>,
+    )?;
+    let widget_calendar = CheckMenuItem::with_id(
+        app,
+        "widget-calendar",
+        "日历小部件",
+        true,
+        windows::is_widget_open(app, "calendar"),
+        None::<&str>,
+    )?;
+    let widget_habits = CheckMenuItem::with_id(
+        app,
+        "widget-habits",
+        "习惯打卡小部件",
+        true,
+        windows::is_widget_open(app, "habits"),
+        None::<&str>,
+    )?;
+    let widget_capsule = CheckMenuItem::with_id(
+        app,
+        "widget-capsule",
+        "番茄悬浮胶囊",
+        true,
+        windows::is_widget_open(app, "capsule"),
+        None::<&str>,
+    )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
 
     let initial_autostart = desktop_win::autostart_is_enabled().unwrap_or(false);
@@ -116,30 +160,42 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
         })
         .on_menu_event(move |app_handle, event| {
             let id = event.id().as_ref();
+            if let Some(kind) = widget_kind_from_menu_id(id) {
+                let res = windows::open_or_toggle_widget(app_handle, &db, kind, None);
+                if let Err(ref err) = res {
+                    eprintln!("[dida-app] warning: failed to toggle widget '{kind}': {err}");
+                }
+                let fallback = windows::is_widget_open(app_handle, kind);
+                let checked = resolve_check_state_after_toggle(
+                    res.as_ref().map(|info| info.open).map_err(String::as_str),
+                    fallback,
+                );
+                sync_widget_check(app_handle, kind, checked);
+                return;
+            }
+
             match id {
                 "open-main" => {
-                    let _ = windows::ensure_main_window(app_handle);
+                    if let Err(err) = windows::ensure_main_window(app_handle) {
+                        eprintln!("[dida-app] warning: failed to open main window: {err}");
+                    }
                 }
                 "quick-capture" => {
-                    let _ = windows::toggle_quick_capture(app_handle, &db);
-                }
-                "widget-today" => {
-                    let _ = windows::open_or_toggle_widget(app_handle, &db, "today", None);
-                }
-                "widget-calendar" => {
-                    let _ = windows::open_or_toggle_widget(app_handle, &db, "calendar", None);
-                }
-                "widget-habits" => {
-                    let _ = windows::open_or_toggle_widget(app_handle, &db, "habits", None);
-                }
-                "widget-capsule" => {
-                    let _ = windows::open_or_toggle_widget(app_handle, &db, "capsule", None);
+                    if let Err(err) = windows::toggle_quick_capture(app_handle, &db) {
+                        eprintln!("[dida-app] warning: failed to toggle quick capture: {err}");
+                    }
                 }
                 "autostart" => {
                     let current = desktop_win::autostart_is_enabled().unwrap_or(false);
-                    if let Ok(actual) = desktop_win::set_autostart(!current) {
-                        sync_autostart_check(app_handle, actual);
+                    let res = desktop_win::set_autostart(!current);
+                    if let Err(ref err) = res {
+                        eprintln!("[dida-app] warning: failed to update autostart: {err}");
                     }
+                    let actual = resolve_check_state_after_toggle(
+                        res.as_ref().copied().map_err(String::as_str),
+                        current,
+                    );
+                    sync_autostart_check(app_handle, actual);
                 }
                 "quit" => {
                     if let Some(lifecycle) = app_handle.try_state::<TrayLifecycle>() {
@@ -174,5 +230,20 @@ mod tests {
             format_ongoing_tooltip(&["架构评审".into(), "发布检查".into()]),
             "DidaLike · 2 个进行中提醒: 架构评审、发布检查"
         );
+    }
+
+    #[test]
+    fn tray_toggle_check_state_syncs_on_success_and_reverts_on_error() {
+        assert!(resolve_check_state_after_toggle(Ok(true), false));
+        assert!(!resolve_check_state_after_toggle(Ok(false), true));
+        // Revert to fallback actual state when toggling fails
+        assert!(!resolve_check_state_after_toggle(Err("boom"), false));
+        assert!(resolve_check_state_after_toggle(Err("boom"), true));
+
+        assert_eq!(widget_kind_from_menu_id("widget-today"), Some("today"));
+        assert_eq!(widget_kind_from_menu_id("widget-calendar"), Some("calendar"));
+        assert_eq!(widget_kind_from_menu_id("widget-habits"), Some("habits"));
+        assert_eq!(widget_kind_from_menu_id("widget-capsule"), Some("capsule"));
+        assert_eq!(widget_kind_from_menu_id("autostart"), None);
     }
 }
