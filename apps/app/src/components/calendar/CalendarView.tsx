@@ -32,6 +32,7 @@ export type CalendarMode = "day" | "week" | "month";
 export interface CalendarViewProps {
   initialMode?: CalendarMode;
   initialDate?: string;
+  refreshSignal?: number;
 }
 
 const EMPTY_CALENDAR_DATA: CalendarRangeData = {
@@ -50,6 +51,7 @@ const MODE_OPTIONS: Array<{ key: CalendarMode; label: string }> = [
 export function CalendarView({
   initialMode = "week",
   initialDate,
+  refreshSignal,
 }: CalendarViewProps = {}) {
   const todayDate = useAppStore((s) => s.todayDate);
   const timezone = useAppStore((s) => s.timezone);
@@ -68,6 +70,7 @@ export function CalendarView({
   const [error, setError] = useState<string | null>(null);
 
   const fetchSeqRef = useRef(0);
+  const prevSignalRef = useRef<number | undefined>(refreshSignal);
 
   const visibleDates = useMemo(() => {
     if (mode === "day") return [anchorDate];
@@ -115,6 +118,13 @@ export function CalendarView({
   }, [loadRange]);
 
   useEffect(() => {
+    if (refreshSignal !== undefined) {
+      if (prevSignalRef.current !== refreshSignal) {
+        prevSignalRef.current = refreshSignal;
+        void loadRange();
+      }
+      return;
+    }
     let active = true;
     let unlisten: (() => void) | undefined;
     void onDataChanged(() => {
@@ -134,7 +144,7 @@ export function CalendarView({
       active = false;
       unlisten?.();
     };
-  }, [loadRange]);
+  }, [refreshSignal, loadRange]);
 
   const headingLabel = useMemo(() => {
     if (mode === "day") return `${anchorDate.slice(0, 4)}年${formatDayShort(anchorDate)}`;

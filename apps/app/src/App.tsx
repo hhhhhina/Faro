@@ -1,0 +1,130 @@
+import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { onDataChanged } from "./lib/api";
+import { useAppStore } from "./stores/appStore";
+import { useThemeStore } from "./stores/themeStore";
+import { Sidebar } from "./components/Sidebar";
+import { TaskListView } from "./components/TaskListView";
+import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
+import { EisenhowerView } from "./components/EisenhowerView";
+import { UndoHistoryDrawer } from "./components/UndoHistoryDrawer";
+import { CalendarView } from "./components/calendar/CalendarView";
+import { HabitsView } from "./components/HabitsView";
+import { PomodoroView } from "./components/PomodoroView";
+import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
+
+export function App() {
+  const activeView = useAppStore((s) => s.activeView);
+  const error = useAppStore((s) => s.error);
+  const clearError = useAppStore((s) => s.clearError);
+  const colorMode = useThemeStore((s) => s.theme.color_mode);
+
+  const [dataVersion, setDataVersion] = useState(0);
+
+  useEffect(() => {
+    void useThemeStore.getState().loadAppearance();
+    void useAppStore.getState().refreshAll();
+
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void onDataChanged(() => {
+      if (!active) return;
+      void useAppStore.getState().refreshAll();
+      setDataVersion((v) => v + 1);
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      colorMode !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleChange = () => {
+      useThemeStore.getState().applyCssTokens();
+    };
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, [colorMode]);
+
+  function renderActiveView() {
+    switch (activeView.key) {
+      case "calendar":
+        return <CalendarView refreshSignal={dataVersion} />;
+      case "eisenhower":
+        return <EisenhowerView />;
+      case "habits":
+        return <HabitsView refreshSignal={dataVersion} />;
+      case "pomodoro":
+        return (
+          <PomodoroView
+            refreshSignal={dataVersion}
+            onSessionLogged={() => setDataVersion((v) => v + 1)}
+          />
+        );
+      default:
+        return <TaskListView />;
+    }
+  }
+
+  return (
+    <div className="app-shell-root flex h-screen w-screen">
+      {/* Device-local wallpaper & dim layers */}
+      <div className="app-wallpaper-layer" aria-hidden="true" />
+      <div className="app-dim-layer" aria-hidden="true" />
+
+      {/* Main translucent shell */}
+      <div className="relative z-10 flex h-full w-full min-w-0">
+        <Sidebar />
+
+        <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          {error && (
+            <div
+              role="alert"
+              className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+              style={{
+                borderColor: "rgba(239, 68, 68, 0.35)",
+                backgroundColor: "rgba(239, 68, 68, 0.12)",
+                color: "#ef4444",
+              }}
+            >
+              <span className="truncate">{error}</span>
+              <button
+                type="button"
+                aria-label="关闭全局错误提示"
+                onClick={clearError}
+                className="rounded p-0.5 hover:bg-black/10"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {renderActiveView()}
+          </div>
+        </main>
+
+        <TaskDetailDrawer />
+      </div>
+
+      <UndoHistoryDrawer />
+      <SettingsAppearanceModal />
+    </div>
+  );
+}
