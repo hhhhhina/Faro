@@ -1,0 +1,622 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+export type Priority = "none" | "low" | "medium" | "high";
+export type TaskStatus = "todo" | "done" | "deleted";
+export type ReminderMode = "soft" | "strong" | "ongoing";
+export type Quadrant =
+  | "q1_important_urgent"
+  | "q2_important_not_urgent"
+  | "q3_not_important_urgent"
+  | "q4_neither";
+
+export interface ListFolder {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_collapsed: boolean;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface List {
+  id: string;
+  folder_id: string | null;
+  name: string;
+  color: string | null;
+  icon: string | null;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface ListTree {
+  folders: ListFolder[];
+  lists: List[];
+}
+
+export interface CreateListInput {
+  folder_id?: string | null;
+  name: string;
+  color?: string | null;
+  icon?: string | null;
+  sort_order?: number;
+}
+
+export interface UpdateListInput {
+  folder_id?: string | null;
+  name?: string;
+  color?: string | null;
+  icon?: string | null;
+  sort_order?: number;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface TaskReminder {
+  id: string;
+  task_id: string;
+  offset_minutes: number | null;
+  fixed_time: string | null;
+  mode: ReminderMode;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface TaskReminderInput {
+  offset_minutes?: number | null;
+  fixed_time?: string | null;
+  mode: ReminderMode;
+}
+
+export interface Task {
+  id: string;
+  parent_task_id: string | null;
+  root_task_id: string | null;
+  depth: number;
+  list_id: string | null;
+  title: string;
+  notes_md: string;
+  priority: Priority;
+  status: TaskStatus;
+  quadrant_override: Quadrant | null;
+  is_all_day: boolean;
+  start_date: string | null;
+  end_date: string | null;
+  start_at: number | null;
+  end_at: number | null;
+  timezone: string | null;
+  recurrence_rule_json: string | null;
+  sort_order: number;
+  completed_at: number | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+  tags: string[];
+  reminders: TaskReminder[];
+}
+
+export interface CreateTaskInput {
+  title: string;
+  parent_task_id?: string | null;
+  list_id?: string | null;
+  notes_md?: string;
+  priority?: Priority;
+  quadrant_override?: Quadrant | null;
+  is_all_day?: boolean;
+  start_date?: string | null;
+  end_date?: string | null;
+  start_at?: number | null;
+  end_at?: number | null;
+  timezone?: string | null;
+  recurrence_rule_json?: string | null;
+  sort_order?: number;
+  tags?: string[];
+  reminders?: TaskReminderInput[];
+}
+
+/**
+ * Patch payload for `task_update`.
+ * - Omit a key (`undefined`): keep the existing value unchanged.
+ * - Pass `null` for a nullable field: explicitly clear the field in SQLite.
+ */
+export interface UpdateTaskInput {
+  title?: string;
+  parent_task_id?: string | null;
+  list_id?: string | null;
+  notes_md?: string;
+  priority?: Priority;
+  quadrant_override?: Quadrant | null;
+  is_all_day?: boolean;
+  start_date?: string | null;
+  end_date?: string | null;
+  start_at?: number | null;
+  end_at?: number | null;
+  timezone?: string | null;
+  recurrence_rule_json?: string | null;
+  sort_order?: number;
+  tags?: string[];
+  reminders?: TaskReminderInput[];
+}
+
+export type TaskView =
+  | "inbox"
+  | { today: { date: string } }
+  | { next7_days: { from_date: string } }
+  | "completed"
+  | "trash";
+
+export interface TaskFilter {
+  view?: TaskView | null;
+  list_id?: string | null;
+  tag?: string | null;
+  priority?: Priority | null;
+  parent_task_id?: string | null;
+  include_done?: boolean;
+  include_deleted?: boolean;
+  timezone?: string | null;
+}
+
+export type OccurrenceStatus = "todo" | "done" | "skipped";
+
+export interface ProjectedOccurrence {
+  task_id: string;
+  occurrence_key: string;
+  start_date: string;
+  start_at: number | null;
+  end_at: number | null;
+  status: OccurrenceStatus;
+  is_virtual: boolean;
+}
+
+export interface OccurrenceCompletionResult {
+  task_id: string;
+  occurrence_key: string;
+  status: OccurrenceStatus;
+  completed_at: number;
+  already_completed: boolean;
+  next_start_date: string | null;
+  next_start_at: number | null;
+  next_end_at: number | null;
+}
+
+export interface EisenhowerTaskItem {
+  task: Task;
+  quadrant: Quadrant;
+}
+
+export type HabitSection = "morning" | "afternoon" | "evening" | "anytime";
+
+export type HabitFrequency =
+  | "daily"
+  | { weekdays: number[] }
+  | { times_per_week: number };
+
+export interface Habit {
+  id: string;
+  name: string;
+  section: HabitSection;
+  frequency: HabitFrequency;
+  target_count: number;
+  color: string | null;
+  icon: string | null;
+  reminder_time: string | null;
+  sort_order: number;
+  is_archived: boolean;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface CreateHabitInput {
+  name: string;
+  section: HabitSection;
+  frequency: HabitFrequency;
+  target_count: number;
+  color?: string | null;
+  icon?: string | null;
+  reminder_time?: string | null;
+  sort_order?: number;
+}
+
+export interface UpdateHabitInput {
+  name?: string;
+  section?: HabitSection;
+  frequency?: HabitFrequency;
+  target_count?: number;
+  color?: string | null;
+  icon?: string | null;
+  reminder_time?: string | null;
+  sort_order?: number;
+}
+
+export interface HabitStatusItem {
+  habit: Habit;
+  today_count: number;
+  completed: boolean;
+  current_streak: number;
+}
+
+export type FocusMode = "countdown" | "countup";
+
+export interface FocusSession {
+  id: string;
+  task_id: string | null;
+  title: string;
+  mode: FocusMode;
+  started_at: number;
+  ended_at: number | null;
+  duration_sec: number | null;
+  note: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface TaskFocusStat {
+  task_id: string | null;
+  title: string;
+  session_count: number;
+  total_duration_sec: number;
+}
+
+export interface FocusStats {
+  session_count: number;
+  total_duration_sec: number;
+  countdown_duration_sec: number;
+  countup_duration_sec: number;
+  by_task: TaskFocusStat[];
+}
+
+export interface CalendarRangeData {
+  scheduled_items: ProjectedOccurrence[];
+  all_day_items: ProjectedOccurrence[];
+  focus_sessions: FocusSession[];
+  habit_strips: Record<string, HabitStatusItem[]>;
+}
+
+export interface BatchUndoEntry {
+  batch_id: string;
+  source: string;
+  summary: string;
+  undone_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UndoSummary {
+  batch_id: string;
+  source: string;
+  summary: string;
+  restored_task_count: number;
+  restored_occurrence_count: number;
+  undone_at: number;
+}
+
+export type ColorMode = "light" | "dark" | "system";
+export type CornerRadius = "sharp" | "standard" | "rounded";
+export type Density = "compact" | "comfortable";
+
+export interface VisibleModules {
+  today: boolean;
+  next_7_days: boolean;
+  calendar: boolean;
+  eisenhower: boolean;
+  habits: boolean;
+  pomodoro: boolean;
+}
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  color_mode: ColorMode;
+  accent_color: string;
+  surface_bg: string;
+  card_bg: string;
+  text_primary: string;
+  text_secondary: string;
+  corner_radius: CornerRadius;
+  density: Density;
+}
+
+export interface ThemeConfig {
+  preset_id: string;
+  color_mode: ColorMode;
+  accent_color: string;
+  corner_radius: CornerRadius;
+  font_scale: number;
+  density: Density;
+  visible_modules: VisibleModules;
+}
+
+export interface WidgetStyle {
+  opacity: number;
+  blur_px: number;
+  x: number | null;
+  y: number | null;
+  width: number | null;
+  height: number | null;
+  locked: boolean;
+}
+
+export interface LocalAppearanceConfig {
+  background_image_path: string | null;
+  background_blur_px: number;
+  background_dim_opacity: number;
+  window_opacity: number;
+  widget_styles: Record<string, WidgetStyle>;
+}
+
+export type MonthlyMode =
+  | { day_of_month: number }
+  | { nth_weekday: { nth: number; weekday: number } };
+
+export type RecurrenceRule =
+  | { type: "daily"; interval: number }
+  | { type: "weekly"; interval: number; weekdays: number[] }
+  | { type: "monthly"; interval: number; mode: MonthlyMode }
+  | { type: "yearly"; interval: number; month: number; day: number }
+  | {
+      type: "lunar_yearly";
+      month: number;
+      day: number;
+      repeat_leap_month: boolean;
+      clamp_short_month: boolean;
+    }
+  | { type: "lunar_monthly"; day: number; clamp_short_month: boolean }
+  | { type: "cn_workday" }
+  | { type: "cn_holiday" }
+  | { type: "after_completion"; interval_days: number };
+
+function stripUndefined<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out as T;
+}
+
+/** Preserves explicit `null` (clear field) while stripping `undefined` (leave unchanged). */
+export function buildTaskUpdatePatch(patch: UpdateTaskInput): UpdateTaskInput {
+  return stripUndefined(patch);
+}
+
+/** Builds a normalized CreateTaskInput with Rust-required non-optional defaults filled in. */
+export function buildCreateTaskInput(input: CreateTaskInput): Required<Pick<CreateTaskInput, "title" | "notes_md" | "priority" | "is_all_day" | "sort_order" | "tags" | "reminders">> & CreateTaskInput {
+  return {
+    ...input,
+    notes_md: input.notes_md ?? "",
+    priority: input.priority ?? "none",
+    is_all_day: input.is_all_day ?? true,
+    sort_order: input.sort_order ?? 0,
+    tags: input.tags ?? [],
+    reminders: input.reminders ?? [],
+  };
+}
+
+/** Builds a normalized TaskFilter with Rust-required boolean defaults filled in. */
+export function normalizeTaskFilter(filter: TaskFilter = {}): TaskFilter {
+  return {
+    view: filter.view ?? null,
+    list_id: filter.list_id ?? null,
+    tag: filter.tag ?? null,
+    priority: filter.priority ?? null,
+    parent_task_id: filter.parent_task_id ?? null,
+    include_done: filter.include_done ?? false,
+    include_deleted: filter.include_deleted ?? false,
+    timezone: filter.timezone ?? null,
+  };
+}
+
+export const createTaskFilter = {
+  inbox: (timezone?: string): TaskFilter =>
+    normalizeTaskFilter({ view: "inbox", timezone: timezone ?? null }),
+  today: (date: string, timezone?: string): TaskFilter =>
+    normalizeTaskFilter({ view: { today: { date } }, timezone: timezone ?? null }),
+  next7Days: (fromDate: string, timezone?: string): TaskFilter =>
+    normalizeTaskFilter({
+      view: { next7_days: { from_date: fromDate } },
+      timezone: timezone ?? null,
+    }),
+  list: (listId: string, timezone?: string): TaskFilter =>
+    normalizeTaskFilter({ list_id: listId, timezone: timezone ?? null }),
+  completed: (timezone?: string): TaskFilter =>
+    normalizeTaskFilter({
+      view: "completed",
+      include_done: true,
+      timezone: timezone ?? null,
+    }),
+  trash: (timezone?: string): TaskFilter =>
+    normalizeTaskFilter({
+      view: "trash",
+      include_deleted: true,
+      timezone: timezone ?? null,
+    }),
+};
+
+export function hasTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>)
+  );
+}
+
+export async function onDataChanged(callback: () => void): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen("dida://data-changed", () => {
+    callback();
+  });
+  return () => {
+    unlisten();
+  };
+}
+
+export const windowControls = {
+  async minimize(): Promise<void> {
+    if (!hasTauriRuntime()) return;
+    await getCurrentWindow().minimize();
+  },
+  async toggleMaximize(): Promise<void> {
+    if (!hasTauriRuntime()) return;
+    await getCurrentWindow().toggleMaximize();
+  },
+  async close(): Promise<void> {
+    if (!hasTauriRuntime()) return;
+    await getCurrentWindow().close();
+  },
+};
+
+export const api = {
+  listsAll: (): Promise<ListTree> => invoke<ListTree>("lists_all"),
+  listCreate: (input: CreateListInput): Promise<List> =>
+    invoke<List>("list_create", {
+      input: {
+        folder_id: input.folder_id ?? null,
+        name: input.name,
+        color: input.color ?? null,
+        icon: input.icon ?? null,
+        sort_order: input.sort_order ?? 0,
+      },
+    }),
+  listUpdate: (id: string, input: UpdateListInput): Promise<List> =>
+    invoke<List>("list_update", { id, input: stripUndefined(input) }),
+  listDelete: (id: string): Promise<void> => invoke<void>("list_delete", { id }),
+
+  tasksList: (filter: TaskFilter): Promise<Task[]> =>
+    invoke<Task[]>("tasks_list", { filter: normalizeTaskFilter(filter) }),
+  taskCreate: (input: CreateTaskInput): Promise<Task> =>
+    invoke<Task>("task_create", { input: buildCreateTaskInput(input) }),
+  taskUpdate: (id: string, input: UpdateTaskInput): Promise<Task> =>
+    invoke<Task>("task_update", { id, input: buildTaskUpdatePatch(input) }),
+  taskComplete: (id: string): Promise<Task> =>
+    invoke<Task>("task_complete", { id }),
+  taskDelete: (id: string): Promise<void> => invoke<void>("task_delete", { id }),
+  taskRestore: (id: string): Promise<void> => invoke<void>("task_restore", { id }),
+
+  occurrenceComplete: (
+    taskId: string,
+    occurrenceKey: string,
+    completedAtMs?: number | null,
+  ): Promise<OccurrenceCompletionResult> =>
+    invoke<OccurrenceCompletionResult>("occurrence_complete", {
+      taskId,
+      occurrenceKey,
+      completedAtMs: completedAtMs ?? null,
+    }),
+  occurrenceSkip: (taskId: string, occurrenceKey: string): Promise<void> =>
+    invoke<void>("occurrence_skip", { taskId, occurrenceKey }),
+  occurrenceOverride: (
+    taskId: string,
+    occurrenceKey: string,
+    newStartAt?: number | null,
+    newEndAt?: number | null,
+    newStartDate?: string | null,
+  ): Promise<void> =>
+    invoke<void>("occurrence_override", {
+      taskId,
+      occurrenceKey,
+      newStartAt: newStartAt ?? null,
+      newEndAt: newEndAt ?? null,
+      newStartDate: newStartDate ?? null,
+    }),
+
+  calendarRange: (from: string, to: string, tz: string): Promise<CalendarRangeData> =>
+    invoke<CalendarRangeData>("calendar_range", { from, to, tz }),
+  eisenhowerList: (
+    nowMs: number | null | undefined,
+    tz: string,
+  ): Promise<EisenhowerTaskItem[]> =>
+    invoke<EisenhowerTaskItem[]>("eisenhower_list", {
+      nowMs: nowMs ?? null,
+      tz,
+    }),
+
+  habitsStatus: (date: string): Promise<HabitStatusItem[]> =>
+    invoke<HabitStatusItem[]>("habits_status", { date }),
+  habitCreate: (input: CreateHabitInput): Promise<Habit> =>
+    invoke<Habit>("habit_create", {
+      input: {
+        name: input.name,
+        section: input.section,
+        frequency: input.frequency,
+        target_count: input.target_count,
+        color: input.color ?? null,
+        icon: input.icon ?? null,
+        reminder_time: input.reminder_time ?? null,
+        sort_order: input.sort_order ?? 0,
+      },
+    }),
+  habitUpdate: (id: string, input: UpdateHabitInput): Promise<Habit> =>
+    invoke<Habit>("habit_update", { id, input: stripUndefined(input) }),
+  habitArchive: (id: string): Promise<Habit> =>
+    invoke<Habit>("habit_archive", { id }),
+  habitCheckin: (
+    habitId: string,
+    date: string,
+    delta: number,
+  ): Promise<HabitStatusItem> =>
+    invoke<HabitStatusItem>("habit_checkin", { habitId, date, delta }),
+
+  focusStart: (
+    taskId: string | null | undefined,
+    title: string,
+    mode: FocusMode,
+    startedAtMs?: number | null,
+  ): Promise<FocusSession> =>
+    invoke<FocusSession>("focus_start", {
+      taskId: taskId ?? null,
+      title,
+      mode,
+      startedAtMs: startedAtMs ?? null,
+    }),
+  focusSwitchMode: (sessionId: string, mode: FocusMode): Promise<FocusSession> =>
+    invoke<FocusSession>("focus_switch_mode", { sessionId, mode }),
+  focusFinish: (
+    sessionId: string,
+    endedAtMs?: number | null,
+    minPersistSec?: number | null,
+    note?: string | null,
+  ): Promise<FocusSession | null> =>
+    invoke<FocusSession | null>("focus_finish", {
+      sessionId,
+      endedAtMs: endedAtMs ?? null,
+      minPersistSec: minPersistSec ?? null,
+      note: note ?? null,
+    }),
+  focusStats: (fromMs: number, toMs: number): Promise<FocusStats> =>
+    invoke<FocusStats>("focus_stats", { fromMs, toMs }),
+
+  undoHistory: (limit?: number | null): Promise<BatchUndoEntry[]> =>
+    invoke<BatchUndoEntry[]>("undo_history", { limit: limit ?? 20 }),
+  undoBatch: (batchId?: string | null): Promise<UndoSummary> =>
+    invoke<UndoSummary>("undo_batch", { batchId: batchId ?? null }),
+
+  themeGet: (): Promise<ThemeConfig> => invoke<ThemeConfig>("theme_get"),
+  themeSave: (config: ThemeConfig): Promise<ThemeConfig> =>
+    invoke<ThemeConfig>("theme_save", { config }),
+  themeExportJson: (): Promise<string> => invoke<string>("theme_export_json"),
+  themeImportJson: (raw: string): Promise<ThemeConfig> =>
+    invoke<ThemeConfig>("theme_import_json", { raw }),
+
+  localAppearanceGet: (): Promise<LocalAppearanceConfig> =>
+    invoke<LocalAppearanceConfig>("local_appearance_get"),
+  localAppearanceSave: (
+    config: LocalAppearanceConfig,
+  ): Promise<LocalAppearanceConfig> =>
+    invoke<LocalAppearanceConfig>("local_appearance_save", { config }),
+};
