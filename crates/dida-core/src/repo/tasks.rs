@@ -1,0 +1,1823 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use chrono::{Duration, NaiveDate, TimeZone, Utc};
+use chrono_tz::Tz;
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row, Transaction};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use crate::db::DidaDb;
+use crate::error::{DidaError, Result};
+use crate::models::{
+    CreateTaskInput, Priority, Quadrant, ReminderMode, Task, TaskFilter, TaskReminder,
+    TaskReminderInput, TaskStatus, TaskView, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+};
+
+pub struct TaskRepo;
+
+impl TaskRepo {
+    pub fn create(db: &DidaDb, input: CreateTaskInput) -> Result<Task> {
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(DidaError::Validation("task title cannot be empty".into()));
+        }
+        validate_date_opt("start_date", input.start_date.as_deref())?;
+        validate_date_opt("end_date", input.end_date.as_deref())?;
+        validate_date_range(input.start_date.as_deref(), input.end_date.as_deref())?;
+        validate_time_range(input.start_at, input.end_at)?;
+        validate_timezone_opt(input.timezone.as_deref())?;
+        validate_json_opt("recurrence_rule_json", input.recurrence_rule_json.as_deref())?;
+        for reminder in &input.reminders {
+            validate_hhmm_opt(reminder.fixed_time.as_deref())?;
+        }
+        let normalized_tags = normalize_tags(&input.tags)?;
+
+        let now = Utc::now().timestamp_millis();
+        let hlc = db.next_hlc();
+        let id = Uuid::now_v7().to_string();
+
+        db.with_immediate_tx(|tx| {
+            let (root_task_id, depth) = match input.parent_task_id.as_deref() {
+                Some(parent_id) => {
+                    let parent = fetch_active_parent_info(tx, parent_id)?;
+                    let root = parent.root_task_id.unwrap_or(parent.id);
+                    (Some(root), parent.depth + 1)
+                }
+                None => (None, 0),
+            };
+
+            if let Some(list_id) = input.list_id.as_deref() {
+                ensure_active_list(tx, list_id)?;
+            }
+
+            tx.execute(
+                "INSERT INTO tasks (
+                    id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
+                    priority, status, quadrant_override, is_all_day, start_date, end_date,
+                    start_at, end_at, timezone, recurrence_rule_json, sort_order,
+                    completed_at, created_at, updated_at, deleted_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                    ?8, 'todo', ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16, ?17,
+                    NULL, ?18, ?18, NULL
+                )",
+                params![
+                    id,
+                    input.parent_task_id,
+                    root_task_id,
+                    depth,
+                    input.list_id,
+                    title,
+                    input.notes_md,
+                    input.priority.as_i64(),
+                    input.quadrant_override.map(Quadrant::as_i64),
+                    i64::from(input.is_all_day),
+                    input.start_date,
+                    input.end_date,
+                    input.start_at,
+                    input.end_at,
+                    input.timezone,
+                    input.recurrence_rule_json,
+                    input.sort_order,
+                    now,
+                ],
+            )?;
+
+            let patch = json!({
+                "id": id,
+                "parent_task_id": input.parent_task_id,
+                "root_task_id": root_task_id,
+                "depth": depth,
+                "list_id": input.list_id,
+                "title": title,
+                "notes_md": input.notes_md,
+                "priority": input.priority.as_i64(),
+                "status": TaskStatus::Todo.as_str(),
+                "quadrant_override": input.quadrant_override.map(Quadrant::as_i64),
+                "is_all_day": input.is_all_day,
+                "start_date": input.start_date,
+                "end_date": input.end_date,
+                "start_at": input.start_at,
+                "end_at": input.end_at,
+                "timezone": input.timezone,
+                "recurrence_rule_json": input.recurrence_rule_json,
+                "sort_order": input.sort_order,
+                "completed_at": Value::Null,
+                "created_at": now,
+                "updated_at": now,
+                "deleted_at": Value::Null,
+            })
+            .to_string();
+            DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", &id, &patch)?;
+
+            let tags = sync_task_tags(tx, db.device_id(), hlc, &id, &normalized_tags, now)?;
+            let reminders = insert_reminders(
+                tx,
+                db.device_id(),
+                hlc,
+                &id,
+                &input.reminders,
+                input.is_all_day,
+                now,
+            )?;
+
+            Ok(Task {
+                id,
+                parent_task_id: input.parent_task_id,
+                root_task_id,
+                depth,
+                list_id: input.list_id,
+                title: title.to_string(),
+                notes_md: input.notes_md,
+                priority: input.priority,
+                status: TaskStatus::Todo,
+                quadrant_override: input.quadrant_override,
+                is_all_day: input.is_all_day,
+                start_date: input.start_date,
+                end_date: input.end_date,
+                start_at: input.start_at,
+                end_at: input.end_at,
+                timezone: input.timezone,
+                recurrence_rule_json: input.recurrence_rule_json,
+                sort_order: input.sort_order,
+                completed_at: None,
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+                tags,
+                reminders,
+            })
+        })
+    }
+
+    pub fn update(db: &DidaDb, id: &str, input: UpdateTaskInput) -> Result<Task> {
+        let now = Utc::now().timestamp_millis();
+        let hlc = db.next_hlc();
+
+        db.with_immediate_tx(|tx| {
+            let mut task = fetch_task_row(tx, id)?;
+            if task.deleted_at.is_some() {
+                return Err(DidaError::Validation(format!(
+                    "cannot update deleted task {id}"
+                )));
+            }
+
+            let old_is_all_day = task.is_all_day;
+            let mut patch = Map::new();
+            let mut reparented = false;
+
+            if let Some(new_parent_opt) = input.parent_task_id {
+                if new_parent_opt != task.parent_task_id {
+                    match new_parent_opt.as_deref() {
+                        Some(new_parent_id) => {
+                            let new_parent = ensure_no_cycle_and_fetch_parent(tx, id, new_parent_id)?;
+                            task.parent_task_id = Some(new_parent.id.clone());
+                            task.root_task_id = Some(new_parent.root_task_id.unwrap_or(new_parent.id));
+                            task.depth = new_parent.depth + 1;
+                        }
+                        None => {
+                            task.parent_task_id = None;
+                            task.root_task_id = None;
+                            task.depth = 0;
+                        }
+                    }
+                    patch.insert("parent_task_id".into(), json!(task.parent_task_id));
+                    patch.insert("root_task_id".into(), json!(task.root_task_id));
+                    patch.insert("depth".into(), json!(task.depth));
+                    reparented = true;
+                }
+            }
+
+            if let Some(list_id) = input.list_id {
+                if let Some(lid) = list_id.as_deref() {
+                    ensure_active_list(tx, lid)?;
+                }
+                patch.insert("list_id".into(), json!(list_id));
+                task.list_id = list_id;
+            }
+
+            if let Some(title) = input.title {
+                let trimmed = title.trim();
+                if trimmed.is_empty() {
+                    return Err(DidaError::Validation("task title cannot be empty".into()));
+                }
+                patch.insert("title".into(), json!(trimmed));
+                task.title = trimmed.to_string();
+            }
+
+            if let Some(notes_md) = input.notes_md {
+                patch.insert("notes_md".into(), json!(notes_md));
+                task.notes_md = notes_md;
+            }
+
+            if let Some(priority) = input.priority {
+                patch.insert("priority".into(), json!(priority.as_i64()));
+                task.priority = priority;
+            }
+
+            if let Some(quadrant_override) = input.quadrant_override {
+                patch.insert(
+                    "quadrant_override".into(),
+                    json!(quadrant_override.map(Quadrant::as_i64)),
+                );
+                task.quadrant_override = quadrant_override;
+            }
+
+            if let Some(is_all_day) = input.is_all_day {
+                patch.insert("is_all_day".into(), json!(is_all_day));
+                task.is_all_day = is_all_day;
+            }
+
+            if let Some(start_date) = input.start_date {
+                validate_date_opt("start_date", start_date.as_deref())?;
+                patch.insert("start_date".into(), json!(start_date));
+                task.start_date = start_date;
+            }
+
+            if let Some(end_date) = input.end_date {
+                validate_date_opt("end_date", end_date.as_deref())?;
+                patch.insert("end_date".into(), json!(end_date));
+                task.end_date = end_date;
+            }
+            validate_date_range(task.start_date.as_deref(), task.end_date.as_deref())?;
+
+            if let Some(start_at) = input.start_at {
+                patch.insert("start_at".into(), json!(start_at));
+                task.start_at = start_at;
+            }
+
+            if let Some(end_at) = input.end_at {
+                patch.insert("end_at".into(), json!(end_at));
+                task.end_at = end_at;
+            }
+            validate_time_range(task.start_at, task.end_at)?;
+
+            if let Some(timezone) = input.timezone {
+                validate_timezone_opt(timezone.as_deref())?;
+                patch.insert("timezone".into(), json!(timezone));
+                task.timezone = timezone;
+            }
+
+            if let Some(recurrence_rule_json) = input.recurrence_rule_json {
+                validate_json_opt("recurrence_rule_json", recurrence_rule_json.as_deref())?;
+                patch.insert("recurrence_rule_json".into(), json!(recurrence_rule_json));
+                task.recurrence_rule_json = recurrence_rule_json;
+            }
+
+            if let Some(sort_order) = input.sort_order {
+                patch.insert("sort_order".into(), json!(sort_order));
+                task.sort_order = sort_order;
+            }
+
+            let tags_updated = input.tags.is_some();
+
+            if !patch.is_empty() {
+                task.updated_at = now;
+                patch.insert("updated_at".into(), json!(now));
+
+                tx.execute(
+                    "UPDATE tasks SET
+                        parent_task_id = ?1,
+                        root_task_id = ?2,
+                        depth = ?3,
+                        list_id = ?4,
+                        title = ?5,
+                        notes_md = ?6,
+                        priority = ?7,
+                        quadrant_override = ?8,
+                        is_all_day = ?9,
+                        start_date = ?10,
+                        end_date = ?11,
+                        start_at = ?12,
+                        end_at = ?13,
+                        timezone = ?14,
+                        recurrence_rule_json = ?15,
+                        sort_order = ?16,
+                        updated_at = ?17
+                     WHERE id = ?18",
+                    params![
+                        task.parent_task_id,
+                        task.root_task_id,
+                        task.depth,
+                        task.list_id,
+                        task.title,
+                        task.notes_md,
+                        task.priority.as_i64(),
+                        task.quadrant_override.map(Quadrant::as_i64),
+                        i64::from(task.is_all_day),
+                        task.start_date,
+                        task.end_date,
+                        task.start_at,
+                        task.end_at,
+                        task.timezone,
+                        task.recurrence_rule_json,
+                        task.sort_order,
+                        now,
+                        id,
+                    ],
+                )?;
+
+                DidaDb::record_sync_op(
+                    tx,
+                    db.device_id(),
+                    hlc,
+                    "task",
+                    id,
+                    &Value::Object(patch).to_string(),
+                )?;
+
+                if reparented {
+                    let subtree_root = task.root_task_id.as_deref().unwrap_or(&task.id);
+                    recompute_descendant_tree(tx, db.device_id(), hlc, &task.id, subtree_root, task.depth, now)?;
+                }
+            }
+
+            if tags_updated {
+                let normalized = normalize_tags(input.tags.as_deref().unwrap_or_default())?;
+                task.tags = sync_task_tags(tx, db.device_id(), hlc, id, &normalized, now)?;
+            } else {
+                task.tags = load_tags_for_task(tx, id)?;
+            }
+
+            if let Some(new_reminders) = input.reminders {
+                for reminder in &new_reminders {
+                    validate_hhmm_opt(reminder.fixed_time.as_deref())?;
+                }
+                soft_delete_active_reminders(tx, db.device_id(), hlc, id, now)?;
+                task.reminders = insert_reminders(
+                    tx,
+                    db.device_id(),
+                    hlc,
+                    id,
+                    &new_reminders,
+                    task.is_all_day,
+                    now,
+                )?;
+            } else {
+                if task.is_all_day && !old_is_all_day {
+                    backfill_all_day_reminder_defaults(tx, db.device_id(), hlc, id, now)?;
+                }
+                task.reminders = load_reminders_for_task(tx, id)?;
+            }
+
+            Ok(task)
+        })
+    }
+
+    pub fn get(db: &DidaDb, id: &str) -> Result<Task> {
+        let conn = db.conn();
+        let mut task = fetch_task_row(&conn, id)?;
+        task.tags = load_tags_for_task(&conn, id)?;
+        task.reminders = load_reminders_for_task(&conn, id)?;
+        Ok(task)
+    }
+
+    pub fn list(db: &DidaDb, filter: TaskFilter) -> Result<Vec<Task>> {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut binds: Vec<SqlValue> = Vec::new();
+        let mut date_cutoff: Option<NaiveDate> = None;
+
+        match &filter.view {
+            Some(TaskView::Inbox) => {
+                clauses.push("t.deleted_at IS NULL".into());
+                clauses.push("t.status = 'todo'".into());
+                clauses.push("t.list_id IS NULL".into());
+            }
+            Some(TaskView::Today { date }) => {
+                let target = parse_date_strict("today date", date)?;
+                date_cutoff = Some(target);
+                clauses.push("t.deleted_at IS NULL".into());
+                clauses.push("t.status = 'todo'".into());
+                let idx = binds.len() + 1;
+                binds.push(SqlValue::Text(date.clone()));
+                clauses.push(format!(
+                    "(
+                        (t.start_date IS NOT NULL AND t.start_date <= ?{idx})
+                        OR (t.end_date IS NOT NULL AND t.end_date <= ?{idx})
+                        OR (t.start_date IS NULL AND t.end_date IS NULL AND t.start_at IS NOT NULL)
+                    )"
+                ));
+            }
+            Some(TaskView::Next7Days { from_date }) => {
+                let start = parse_date_strict("from_date", from_date)?;
+                let end = start + Duration::days(6);
+                let end_str = end.format("%Y-%m-%d").to_string();
+                date_cutoff = Some(end);
+                clauses.push("t.deleted_at IS NULL".into());
+                clauses.push("t.status = 'todo'".into());
+                let idx = binds.len() + 1;
+                binds.push(SqlValue::Text(end_str));
+                clauses.push(format!(
+                    "(
+                        (t.start_date IS NOT NULL AND t.start_date <= ?{idx})
+                        OR (t.end_date IS NOT NULL AND t.end_date <= ?{idx})
+                        OR (t.start_date IS NULL AND t.end_date IS NULL AND t.start_at IS NOT NULL)
+                    )"
+                ));
+            }
+            Some(TaskView::Completed) => {
+                clauses.push("t.deleted_at IS NULL".into());
+                clauses.push("t.status = 'done'".into());
+            }
+            Some(TaskView::Trash) => {
+                clauses.push("t.deleted_at IS NOT NULL".into());
+            }
+            None => {
+                if !filter.include_deleted {
+                    clauses.push("t.deleted_at IS NULL".into());
+                }
+                if !filter.include_done {
+                    if filter.include_deleted {
+                        clauses.push("t.status != 'done'".into());
+                    } else {
+                        clauses.push("t.status = 'todo'".into());
+                    }
+                }
+            }
+        }
+
+        if let Some(list_id) = filter.list_id {
+            let idx = binds.len() + 1;
+            binds.push(SqlValue::Text(list_id));
+            clauses.push(format!("t.list_id = ?{idx}"));
+        }
+
+        if let Some(priority) = filter.priority {
+            let idx = binds.len() + 1;
+            binds.push(SqlValue::Integer(priority.as_i64()));
+            clauses.push(format!("t.priority = ?{idx}"));
+        }
+
+        if let Some(parent_opt) = filter.parent_task_id {
+            match parent_opt {
+                Some(parent_id) => {
+                    let idx = binds.len() + 1;
+                    binds.push(SqlValue::Text(parent_id));
+                    clauses.push(format!("t.parent_task_id = ?{idx}"));
+                }
+                None => clauses.push("t.parent_task_id IS NULL".into()),
+            }
+        }
+
+        if let Some(tag) = filter.tag {
+            let normalized = normalize_single_tag(&tag)?;
+            let idx = binds.len() + 1;
+            binds.push(SqlValue::Text(normalized));
+            clauses.push(format!(
+                "EXISTS (
+                    SELECT 1 FROM task_tags tt
+                    JOIN tags tg ON tg.id = tt.tag_id
+                    WHERE tt.task_id = t.id
+                      AND tt.deleted_at IS NULL
+                      AND tg.deleted_at IS NULL
+                      AND tg.name = ?{idx}
+                )"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT
+                t.id, t.parent_task_id, t.root_task_id, t.depth, t.list_id, t.title, t.notes_md,
+                t.priority, t.status, t.quadrant_override, t.is_all_day, t.start_date, t.end_date,
+                t.start_at, t.end_at, t.timezone, t.recurrence_rule_json, t.sort_order,
+                t.completed_at, t.created_at, t.updated_at, t.deleted_at
+             FROM tasks t
+             {where_sql}
+             ORDER BY
+                t.sort_order ASC,
+                COALESCE(t.start_date, '9999-12-31') ASC,
+                COALESCE(t.start_at, 9223372036854775807) ASC,
+                t.created_at ASC,
+                t.id ASC"
+        );
+
+        let conn = db.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(binds.iter()), map_task_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let task = row?;
+            if let Some(cutoff) = date_cutoff {
+                if task.start_date.is_none() && task.end_date.is_none() {
+                    if let Some(start_at) = task.start_at {
+                        let local = timestamp_to_local_date(
+                            start_at,
+                            task.timezone.as_deref(),
+                            filter.timezone.as_deref(),
+                        );
+                        if local > cutoff {
+                            continue;
+                        }
+                    }
+                }
+            }
+            tasks.push(task);
+        }
+
+        if tasks.is_empty() {
+            return Ok(tasks);
+        }
+
+        let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+        let mut tags_map = load_tags_batch(&conn, &ids)?;
+        let mut reminders_map = load_reminders_batch(&conn, &ids)?;
+        for task in &mut tasks {
+            if let Some(tags) = tags_map.remove(&task.id) {
+                task.tags = tags;
+            }
+            if let Some(reminders) = reminders_map.remove(&task.id) {
+                task.reminders = reminders;
+            }
+        }
+
+        Ok(tasks)
+    }
+
+    pub fn complete(db: &DidaDb, id: &str) -> Result<Task> {
+        let now = Utc::now().timestamp_millis();
+        let hlc = db.next_hlc();
+
+        db.with_immediate_tx(|tx| {
+            let mut task = fetch_task_row(tx, id)?;
+            if task.deleted_at.is_some() {
+                return Err(DidaError::Validation(format!(
+                    "cannot complete deleted task {id}"
+                )));
+            }
+            if task.status != TaskStatus::Done {
+                task.status = TaskStatus::Done;
+                task.completed_at = Some(now);
+                task.updated_at = now;
+                tx.execute(
+                    "UPDATE tasks SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )?;
+                let patch = json!({
+                    "status": TaskStatus::Done.as_str(),
+                    "completed_at": now,
+                    "updated_at": now,
+                })
+                .to_string();
+                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", id, &patch)?;
+            }
+
+            task.tags = load_tags_for_task(tx, id)?;
+            task.reminders = load_reminders_for_task(tx, id)?;
+            Ok(task)
+        })
+    }
+
+    pub fn soft_delete(db: &DidaDb, id: &str) -> Result<()> {
+        let now = Utc::now().timestamp_millis();
+        let hlc = db.next_hlc();
+
+        db.with_immediate_tx(|tx| {
+            let deleted_at: Option<Option<i64>> = tx
+                .query_row(
+                    "SELECT deleted_at FROM tasks WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            match deleted_at {
+                None => return Err(DidaError::NotFound(format!("task {id}"))),
+                Some(Some(_)) => return Ok(()),
+                Some(None) => {}
+            }
+
+            let mut stmt = tx.prepare(
+                "WITH RECURSIVE subtree(id) AS (
+                    SELECT id FROM tasks WHERE id = ?1 AND deleted_at IS NULL
+                    UNION ALL
+                    SELECT t.id FROM tasks t
+                    JOIN subtree s ON t.parent_task_id = s.id
+                    WHERE t.deleted_at IS NULL
+                )
+                SELECT id FROM subtree",
+            )?;
+            let ids = stmt
+                .query_map([id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            for task_id in &ids {
+                tx.execute(
+                    "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    params![now, task_id],
+                )?;
+                let patch = json!({
+                    "status": TaskStatus::Deleted.as_str(),
+                    "deleted_at": now,
+                    "updated_at": now,
+                })
+                .to_string();
+                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
+
+                soft_delete_active_reminders(tx, db.device_id(), hlc, task_id, now)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn restore(db: &DidaDb, id: &str) -> Result<()> {
+        let now = Utc::now().timestamp_millis();
+        let hlc = db.next_hlc();
+
+        db.with_immediate_tx(|tx| {
+            let row: Option<(Option<String>, Option<i64>)> = tx
+                .query_row(
+                    "SELECT parent_task_id, deleted_at FROM tasks WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            let (parent_task_id, parent_deleted_at) = match row {
+                None => return Err(DidaError::NotFound(format!("task {id}"))),
+                Some((_, None)) => return Ok(()),
+                Some((pid, Some(ts))) => (pid, ts),
+            };
+
+            if let Some(pid) = parent_task_id.as_deref() {
+                let parent_del: Option<Option<i64>> = tx
+                    .query_row(
+                        "SELECT deleted_at FROM tasks WHERE id = ?1",
+                        [pid],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if matches!(parent_del, Some(Some(_))) {
+                    return Err(DidaError::Validation(format!(
+                        "cannot restore subtask {id} while parent task {pid} is deleted"
+                    )));
+                }
+            }
+
+            let mut stmt = tx.prepare(
+                "WITH RECURSIVE subtree(id, completed_at) AS (
+                    SELECT id, completed_at FROM tasks WHERE id = ?1 AND deleted_at = ?2
+                    UNION ALL
+                    SELECT t.id, t.completed_at FROM tasks t
+                    JOIN subtree s ON t.parent_task_id = s.id
+                    WHERE t.deleted_at = ?2
+                )
+                SELECT id, completed_at FROM subtree",
+            )?;
+            let to_restore = stmt
+                .query_map(params![id, parent_deleted_at], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            for (task_id, completed_at) in &to_restore {
+                let restored_status = if completed_at.is_some() {
+                    TaskStatus::Done
+                } else {
+                    TaskStatus::Todo
+                };
+                tx.execute(
+                    "UPDATE tasks SET status = ?1, deleted_at = NULL, updated_at = ?2 WHERE id = ?3",
+                    params![restored_status.as_str(), now, task_id],
+                )?;
+                let patch = json!({
+                    "status": restored_status.as_str(),
+                    "deleted_at": Value::Null,
+                    "updated_at": now,
+                })
+                .to_string();
+                DidaDb::record_sync_op(tx, db.device_id(), hlc, "task", task_id, &patch)?;
+
+                restore_matching_reminders(tx, db.device_id(), hlc, task_id, parent_deleted_at, now)?;
+            }
+
+            Ok(())
+        })
+    }
+}
+
+struct ParentInfo {
+    id: String,
+    parent_task_id: Option<String>,
+    root_task_id: Option<String>,
+    depth: i64,
+}
+
+fn fetch_active_parent_info(tx: &Transaction<'_>, parent_id: &str) -> Result<ParentInfo> {
+    let row: Option<(String, Option<String>, Option<String>, i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT id, parent_task_id, root_task_id, depth, deleted_at FROM tasks WHERE id = ?1",
+            [parent_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+
+    match row {
+        None => Err(DidaError::NotFound(format!("parent task {parent_id}"))),
+        Some((_, _, _, _, Some(_))) => Err(DidaError::Validation(format!(
+            "parent task {parent_id} is deleted"
+        ))),
+        Some((id, parent_task_id, root_task_id, depth, None)) => Ok(ParentInfo {
+            id,
+            parent_task_id,
+            root_task_id,
+            depth,
+        }),
+    }
+}
+
+fn ensure_no_cycle_and_fetch_parent(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    new_parent_id: &str,
+) -> Result<ParentInfo> {
+    if new_parent_id == task_id {
+        return Err(DidaError::Validation(
+            "task cannot be its own parent".into(),
+        ));
+    }
+
+    let new_parent = fetch_active_parent_info(tx, new_parent_id)?;
+    let mut visited = HashSet::new();
+    visited.insert(task_id.to_string());
+    let mut cursor = new_parent.parent_task_id.clone();
+
+    while let Some(ancestor_id) = cursor {
+        if ancestor_id == task_id {
+            return Err(DidaError::Validation(format!(
+                "circular parent_task_id detected for task {task_id}"
+            )));
+        }
+        if !visited.insert(ancestor_id.clone()) {
+            return Err(DidaError::Validation(
+                "existing parent hierarchy contains a cycle".into(),
+            ));
+        }
+        let next: Option<Option<String>> = tx
+            .query_row(
+                "SELECT parent_task_id FROM tasks WHERE id = ?1",
+                [ancestor_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        cursor = next.flatten();
+    }
+
+    Ok(new_parent)
+}
+
+fn recompute_descendant_tree(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    moved_id: &str,
+    new_root_id: &str,
+    moved_depth: i64,
+    now: i64,
+) -> Result<()> {
+    let mut queue = VecDeque::new();
+    queue.push_back((moved_id.to_string(), moved_depth));
+
+    while let Some((parent_id, parent_depth)) = queue.pop_front() {
+        let child_depth = parent_depth + 1;
+        let mut stmt = tx.prepare(
+            "SELECT id, root_task_id, depth FROM tasks WHERE parent_task_id = ?1",
+        )?;
+        let children = stmt
+            .query_map([parent_id.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        for (child_id, old_root, old_depth) in children {
+            if old_root.as_deref() != Some(new_root_id) || old_depth != child_depth {
+                tx.execute(
+                    "UPDATE tasks SET root_task_id = ?1, depth = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![new_root_id, child_depth, now, child_id],
+                )?;
+                let patch = json!({
+                    "root_task_id": new_root_id,
+                    "depth": child_depth,
+                    "updated_at": now,
+                })
+                .to_string();
+                DidaDb::record_sync_op(tx, device_id, hlc, "task", &child_id, &patch)?;
+            }
+            queue.push_back((child_id, child_depth));
+        }
+    }
+
+    Ok(())
+}
+
+fn ensure_active_list(tx: &Transaction<'_>, list_id: &str) -> Result<()> {
+    let deleted_at: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT deleted_at FROM lists WHERE id = ?1",
+            [list_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match deleted_at {
+        Some(None) => Ok(()),
+        Some(Some(_)) => Err(DidaError::Validation(format!("list {list_id} is deleted"))),
+        None => Err(DidaError::NotFound(format!("list {list_id}"))),
+    }
+}
+
+fn fetch_task_row(conn: &Connection, id: &str) -> Result<Task> {
+    let row = conn
+        .query_row(
+            "SELECT
+                id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
+                priority, status, quadrant_override, is_all_day, start_date, end_date,
+                start_at, end_at, timezone, recurrence_rule_json, sort_order,
+                completed_at, created_at, updated_at, deleted_at
+             FROM tasks
+             WHERE id = ?1",
+            [id],
+            map_task_row,
+        )
+        .optional()?;
+    match row {
+        Some(res) => res,
+        None => Err(DidaError::NotFound(format!("task {id}"))),
+    }
+}
+
+fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Result<Task>> {
+    let priority_raw: i64 = row.get(7)?;
+    let status_raw: String = row.get(8)?;
+    let quadrant_raw: Option<i64> = row.get(9)?;
+    let task_res = (|| -> Result<Task> {
+        Ok(Task {
+            id: row.get(0)?,
+            parent_task_id: row.get(1)?,
+            root_task_id: row.get(2)?,
+            depth: row.get(3)?,
+            list_id: row.get(4)?,
+            title: row.get(5)?,
+            notes_md: row.get(6)?,
+            priority: Priority::from_i64(priority_raw)?,
+            status: TaskStatus::parse(&status_raw)?,
+            quadrant_override: quadrant_raw.map(Quadrant::from_i64).transpose()?,
+            is_all_day: row.get::<_, i64>(10)? != 0,
+            start_date: row.get(11)?,
+            end_date: row.get(12)?,
+            start_at: row.get(13)?,
+            end_at: row.get(14)?,
+            timezone: row.get(15)?,
+            recurrence_rule_json: row.get(16)?,
+            sort_order: row.get(17)?,
+            completed_at: row.get(18)?,
+            created_at: row.get(19)?,
+            updated_at: row.get(20)?,
+            deleted_at: row.get(21)?,
+            tags: Vec::new(),
+            reminders: Vec::new(),
+        })
+    })();
+    Ok(task_res)
+}
+
+fn sync_task_tags(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    task_id: &str,
+    normalized_tags: &[String],
+    now: i64,
+) -> Result<Vec<String>> {
+    let mut desired_ids = HashSet::new();
+    for name in normalized_tags {
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE name = ?1 AND deleted_at IS NULL",
+                [name.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let tag_id = match existing_id {
+            Some(id) => id,
+            None => {
+                let id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO tags (id, name, color, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, NULL, ?3, ?3, NULL)",
+                    params![id, name, now],
+                )?;
+                let patch = json!({
+                    "id": id,
+                    "name": name,
+                    "color": Value::Null,
+                    "created_at": now,
+                    "updated_at": now,
+                    "deleted_at": Value::Null,
+                })
+                .to_string();
+                DidaDb::record_sync_op(tx, device_id, hlc, "tag", &id, &patch)?;
+                id
+            }
+        };
+
+        let existing_link: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT deleted_at FROM task_tags WHERE task_id = ?1 AND tag_id = ?2",
+                params![task_id, tag_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if !matches!(existing_link, Some(None)) {
+            tx.execute(
+                "INSERT INTO task_tags (task_id, tag_id, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?3, NULL)
+                 ON CONFLICT(task_id, tag_id) DO UPDATE SET updated_at = excluded.updated_at, deleted_at = NULL",
+                params![task_id, tag_id, now],
+            )?;
+            let patch = json!({
+                "task_id": task_id,
+                "tag_id": tag_id,
+                "updated_at": now,
+                "deleted_at": Value::Null,
+            })
+            .to_string();
+            DidaDb::record_sync_op(
+                tx,
+                device_id,
+                hlc,
+                "task_tag",
+                &format!("{task_id}:{tag_id}"),
+                &patch,
+            )?;
+        }
+
+        desired_ids.insert(tag_id);
+    }
+
+    let mut stmt = tx.prepare(
+        "SELECT tag_id FROM task_tags WHERE task_id = ?1 AND deleted_at IS NULL",
+    )?;
+    let current_ids = stmt
+        .query_map([task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for tag_id in current_ids {
+        if !desired_ids.contains(&tag_id) {
+            tx.execute(
+                "UPDATE task_tags SET deleted_at = ?1, updated_at = ?1 WHERE task_id = ?2 AND tag_id = ?3",
+                params![now, task_id, tag_id],
+            )?;
+            let patch = json!({
+                "task_id": task_id,
+                "tag_id": tag_id,
+                "updated_at": now,
+                "deleted_at": now,
+            })
+            .to_string();
+            DidaDb::record_sync_op(
+                tx,
+                device_id,
+                hlc,
+                "task_tag",
+                &format!("{task_id}:{tag_id}"),
+                &patch,
+            )?;
+        }
+    }
+
+    Ok(normalized_tags.to_vec())
+}
+
+fn insert_reminders(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    task_id: &str,
+    inputs: &[TaskReminderInput],
+    is_all_day: bool,
+    now: i64,
+) -> Result<Vec<TaskReminder>> {
+    let mut created = Vec::with_capacity(inputs.len());
+    for item in inputs {
+        let id = Uuid::now_v7().to_string();
+        let resolved_fixed_time = match &item.fixed_time {
+            Some(ft) => Some(ft.clone()),
+            None if is_all_day => Some(DEFAULT_ALL_DAY_REMINDER_TIME.to_string()),
+            None => None,
+        };
+        tx.execute(
+            "INSERT INTO task_reminders (
+                id, task_id, offset_minutes, fixed_time, mode, created_at, updated_at, deleted_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, NULL)",
+            params![
+                id,
+                task_id,
+                item.offset_minutes,
+                resolved_fixed_time,
+                item.mode.as_str(),
+                now,
+            ],
+        )?;
+        let patch = json!({
+            "id": id,
+            "task_id": task_id,
+            "offset_minutes": item.offset_minutes,
+            "fixed_time": resolved_fixed_time,
+            "mode": item.mode.as_str(),
+            "created_at": now,
+            "updated_at": now,
+            "deleted_at": Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &id, &patch)?;
+
+        created.push(TaskReminder {
+            id,
+            task_id: task_id.to_string(),
+            offset_minutes: item.offset_minutes,
+            fixed_time: resolved_fixed_time,
+            mode: item.mode,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        });
+    }
+    Ok(created)
+}
+
+fn backfill_all_day_reminder_defaults(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    task_id: &str,
+    now: i64,
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT id FROM task_reminders
+         WHERE task_id = ?1 AND deleted_at IS NULL AND fixed_time IS NULL",
+    )?;
+    let ids = stmt
+        .query_map([task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for reminder_id in ids {
+        tx.execute(
+            "UPDATE task_reminders SET fixed_time = ?1, updated_at = ?2 WHERE id = ?3",
+            params![DEFAULT_ALL_DAY_REMINDER_TIME, now, reminder_id],
+        )?;
+        let patch = json!({
+            "fixed_time": DEFAULT_ALL_DAY_REMINDER_TIME,
+            "updated_at": now,
+        })
+        .to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &reminder_id, &patch)?;
+    }
+    Ok(())
+}
+
+fn soft_delete_active_reminders(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    task_id: &str,
+    now: i64,
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT id FROM task_reminders WHERE task_id = ?1 AND deleted_at IS NULL",
+    )?;
+    let ids = stmt
+        .query_map([task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for reminder_id in ids {
+        tx.execute(
+            "UPDATE task_reminders SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![now, reminder_id],
+        )?;
+        let patch = json!({ "deleted_at": now, "updated_at": now }).to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &reminder_id, &patch)?;
+    }
+    Ok(())
+}
+
+fn restore_matching_reminders(
+    tx: &Transaction<'_>,
+    device_id: &str,
+    hlc: i64,
+    task_id: &str,
+    deleted_at: i64,
+    now: i64,
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT id FROM task_reminders WHERE task_id = ?1 AND deleted_at = ?2",
+    )?;
+    let ids = stmt
+        .query_map(params![task_id, deleted_at], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for reminder_id in ids {
+        tx.execute(
+            "UPDATE task_reminders SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now, reminder_id],
+        )?;
+        let patch = json!({ "deleted_at": Value::Null, "updated_at": now }).to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &reminder_id, &patch)?;
+    }
+    Ok(())
+}
+
+fn load_tags_for_task(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT tg.name
+         FROM task_tags tt
+         JOIN tags tg ON tg.id = tt.tag_id
+         WHERE tt.task_id = ?1 AND tt.deleted_at IS NULL AND tg.deleted_at IS NULL
+         ORDER BY tg.name ASC",
+    )?;
+    let tags = stmt
+        .query_map([task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(tags)
+}
+
+fn load_tags_batch(conn: &Connection, task_ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+    let placeholders = vec!["?"; task_ids.len()].join(", ");
+    let sql = format!(
+        "SELECT tt.task_id, tg.name
+         FROM task_tags tt
+         JOIN tags tg ON tg.id = tt.tag_id
+         WHERE tt.task_id IN ({placeholders})
+           AND tt.deleted_at IS NULL
+           AND tg.deleted_at IS NULL
+         ORDER BY tg.name ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let rows = stmt.query_map(params_from_iter(task_ids.iter()), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (task_id, tag_name) = row?;
+        map.entry(task_id).or_default().push(tag_name);
+    }
+    Ok(map)
+}
+
+fn load_reminders_for_task(conn: &Connection, task_id: &str) -> Result<Vec<TaskReminder>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, task_id, offset_minutes, fixed_time, mode, created_at, updated_at, deleted_at
+         FROM task_reminders
+         WHERE task_id = ?1 AND deleted_at IS NULL
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map([task_id], map_reminder_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    rows.into_iter().collect()
+}
+
+fn load_reminders_batch(
+    conn: &Connection,
+    task_ids: &[String],
+) -> Result<HashMap<String, Vec<TaskReminder>>> {
+    let placeholders = vec!["?"; task_ids.len()].join(", ");
+    let sql = format!(
+        "SELECT id, task_id, offset_minutes, fixed_time, mode, created_at, updated_at, deleted_at
+         FROM task_reminders
+         WHERE task_id IN ({placeholders}) AND deleted_at IS NULL
+         ORDER BY created_at ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut map: HashMap<String, Vec<TaskReminder>> = HashMap::new();
+    let rows = stmt.query_map(params_from_iter(task_ids.iter()), map_reminder_row)?;
+    for row in rows {
+        let reminder = row??;
+        map.entry(reminder.task_id.clone())
+            .or_default()
+            .push(reminder);
+    }
+    Ok(map)
+}
+
+fn map_reminder_row(row: &Row<'_>) -> rusqlite::Result<Result<TaskReminder>> {
+    let mode_raw: String = row.get(4)?;
+    let res = (|| -> Result<TaskReminder> {
+        Ok(TaskReminder {
+            id: row.get(0)?,
+            task_id: row.get(1)?,
+            offset_minutes: row.get(2)?,
+            fixed_time: row.get(3)?,
+            mode: ReminderMode::parse(&mode_raw)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
+            deleted_at: row.get(7)?,
+        })
+    })();
+    Ok(res)
+}
+
+fn normalize_single_tag(raw: &str) -> Result<String> {
+    let cleaned = raw.trim().trim_start_matches('#').trim();
+    if cleaned.is_empty() {
+        return Err(DidaError::Validation("tag name cannot be empty".into()));
+    }
+    Ok(cleaned.to_string())
+}
+
+fn normalize_tags(tags: &[String]) -> Result<Vec<String>> {
+    let mut set = HashSet::new();
+    let mut out = Vec::new();
+    for raw in tags {
+        let cleaned = normalize_single_tag(raw)?;
+        if set.insert(cleaned.clone()) {
+            out.push(cleaned);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn parse_date_strict(field: &str, value: &str) -> Result<NaiveDate> {
+    if value.len() != 10 {
+        return Err(DidaError::Validation(format!(
+            "invalid {field} '{value}': expected YYYY-MM-DD"
+        )));
+    }
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
+        DidaError::Validation(format!("invalid {field} '{value}': expected YYYY-MM-DD"))
+    })
+}
+
+fn validate_date_opt(field: &str, value: Option<&str>) -> Result<()> {
+    if let Some(date) = value {
+        parse_date_strict(field, date)?;
+    }
+    Ok(())
+}
+
+fn validate_date_range(start: Option<&str>, end: Option<&str>) -> Result<()> {
+    if let (Some(s), Some(e)) = (start, end) {
+        if e < s {
+            return Err(DidaError::Validation(format!(
+                "end_date '{e}' cannot be before start_date '{s}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_time_range(start_at: Option<i64>, end_at: Option<i64>) -> Result<()> {
+    if let (Some(s), Some(e)) = (start_at, end_at) {
+        if e < s {
+            return Err(DidaError::Validation(format!(
+                "end_at ({e}) cannot be before start_at ({s})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_timezone_opt(tz: Option<&str>) -> Result<()> {
+    if let Some(name) = tz {
+        name.parse::<Tz>()
+            .map_err(|_| DidaError::Validation(format!("invalid timezone '{name}'")))?;
+    }
+    Ok(())
+}
+
+fn validate_json_opt(field: &str, raw: Option<&str>) -> Result<()> {
+    if let Some(text) = raw {
+        serde_json::from_str::<Value>(text)
+            .map_err(|e| DidaError::Validation(format!("invalid {field} JSON: {e}")))?;
+    }
+    Ok(())
+}
+
+fn validate_hhmm_opt(raw: Option<&str>) -> Result<()> {
+    let Some(time) = raw else {
+        return Ok(());
+    };
+    let bytes = time.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return Err(DidaError::Validation(format!(
+            "invalid reminder fixed_time '{time}': expected HH:MM"
+        )));
+    }
+    let hour: u32 = time[0..2].parse().map_err(|_| {
+        DidaError::Validation(format!(
+            "invalid reminder fixed_time '{time}': expected HH:MM"
+        ))
+    })?;
+    let minute: u32 = time[3..5].parse().map_err(|_| {
+        DidaError::Validation(format!(
+            "invalid reminder fixed_time '{time}': expected HH:MM"
+        ))
+    })?;
+    if hour > 23 || minute > 59 {
+        return Err(DidaError::Validation(format!(
+            "invalid reminder fixed_time '{time}': expected 00:00..=23:59"
+        )));
+    }
+    Ok(())
+}
+
+fn timestamp_to_local_date(
+    timestamp_ms: i64,
+    task_tz: Option<&str>,
+    filter_tz: Option<&str>,
+) -> NaiveDate {
+    let dt_utc = Utc
+        .timestamp_millis_opt(timestamp_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let tz = task_tz
+        .and_then(|s| s.parse::<Tz>().ok())
+        .or_else(|| filter_tz.and_then(|s| s.parse::<Tz>().ok()))
+        .unwrap_or(chrono_tz::UTC);
+    dt_utc.with_timezone(&tz).date_naive()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        CreateTaskInput, DidaDb, DidaError, Priority, Quadrant, ReminderMode, TaskFilter,
+        TaskReminderInput, TaskRepo, TaskStatus, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    };
+
+    #[test]
+    fn nested_subtask_has_independent_schedule_and_blocks_circular_reparent() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let parent = TaskRepo::create(&db, CreateTaskInput::title("Launch v1")).unwrap();
+        let child = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Write docs".into(),
+                parent_task_id: Some(parent.id.clone()),
+                start_date: Some("2026-12-26".into()),
+                priority: Priority::High,
+                reminders: vec![
+                    TaskReminderInput {
+                        offset_minutes: Some(-60),
+                        fixed_time: None,
+                        mode: ReminderMode::Soft,
+                    },
+                    TaskReminderInput {
+                        offset_minutes: Some(0),
+                        fixed_time: None,
+                        mode: ReminderMode::Strong,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(child.depth, 1);
+        assert_eq!(child.root_task_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(child.reminders.len(), 2);
+
+        // Review Focus #1: circular re-parenting A -> B -> A must fail
+        let err = TaskRepo::update(
+            &db,
+            &parent.id,
+            UpdateTaskInput {
+                parent_task_id: Some(Some(child.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, DidaError::Validation(_)));
+
+        // Review Focus #1: deleting parent cascades soft-delete to child so no orphan remains in Today
+        TaskRepo::soft_delete(&db, &parent.id).unwrap();
+        assert!(TaskRepo::list(&db, TaskFilter::today("2026-12-26"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn reparenting_recomputes_root_and_depth_and_blocks_multi_hop_cycles() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let a = TaskRepo::create(&db, CreateTaskInput::title("A")).unwrap();
+        let b = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "B".into(),
+                parent_task_id: Some(a.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let c = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "C".into(),
+                parent_task_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.depth, 2);
+        assert_eq!(c.root_task_id.as_deref(), Some(a.id.as_str()));
+
+        // Self-cycle A -> A
+        let err_self = TaskRepo::update(
+            &db,
+            &a.id,
+            UpdateTaskInput {
+                parent_task_id: Some(Some(a.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err_self, DidaError::Validation(_)));
+
+        // Multi-hop cycle A -> B -> C -> A
+        let err_cycle = TaskRepo::update(
+            &db,
+            &a.id,
+            UpdateTaskInput {
+                parent_task_id: Some(Some(c.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err_cycle, DidaError::Validation(_)));
+
+        // Move subtree B (with child C) to a new root X
+        let x = TaskRepo::create(&db, CreateTaskInput::title("X")).unwrap();
+        let b_moved = TaskRepo::update(
+            &db,
+            &b.id,
+            UpdateTaskInput {
+                parent_task_id: Some(Some(x.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(b_moved.depth, 1);
+        assert_eq!(b_moved.root_task_id.as_deref(), Some(x.id.as_str()));
+
+        let c_moved = TaskRepo::get(&db, &c.id).unwrap();
+        assert_eq!(c_moved.depth, 2);
+        assert_eq!(c_moved.root_task_id.as_deref(), Some(x.id.as_str()));
+
+        // Promote B to root
+        let b_root = TaskRepo::update(
+            &db,
+            &b.id,
+            UpdateTaskInput {
+                parent_task_id: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(b_root.depth, 0);
+        assert!(b_root.root_task_id.is_none());
+
+        let c_under_b = TaskRepo::get(&db, &c.id).unwrap();
+        assert_eq!(c_under_b.depth, 1);
+        assert_eq!(c_under_b.root_task_id.as_deref(), Some(b.id.as_str()));
+    }
+
+    #[test]
+    fn soft_delete_and_restore_cascade_only_matching_descendants_and_preserve_done_status() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let parent = TaskRepo::create(&db, CreateTaskInput::title("Parent")).unwrap();
+        let pre_deleted_child = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Pre-deleted child".into(),
+                parent_task_id: Some(parent.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let done_child = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Done child".into(),
+                parent_task_id: Some(parent.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let active_child = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Active child".into(),
+                parent_task_id: Some(parent.id.clone()),
+                start_date: Some("2026-12-26".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: Some(0),
+                    fixed_time: Some("10:00".into()),
+                    mode: ReminderMode::Strong,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        TaskRepo::complete(&db, &done_child.id).unwrap();
+        TaskRepo::soft_delete(&db, &pre_deleted_child.id).unwrap();
+        // Ensure a distinct timestamp for the parent cascade delete
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        TaskRepo::soft_delete(&db, &parent.id).unwrap();
+
+        let p_del = TaskRepo::get(&db, &parent.id).unwrap();
+        assert_eq!(p_del.status, TaskStatus::Deleted);
+        assert!(p_del.deleted_at.is_some());
+        assert_eq!(
+            TaskRepo::get(&db, &active_child.id).unwrap().status,
+            TaskStatus::Deleted
+        );
+        assert_eq!(
+            TaskRepo::get(&db, &done_child.id).unwrap().status,
+            TaskStatus::Deleted
+        );
+        assert_eq!(TaskRepo::list(&db, TaskFilter::trash()).unwrap().len(), 4);
+
+        // Restoring a child while parent is still deleted must fail validation
+        let err = TaskRepo::restore(&db, &active_child.id).unwrap_err();
+        assert!(matches!(err, DidaError::Validation(_)));
+
+        // Restoring parent brings back parent, active_child (as todo + reminder), done_child (as done),
+        // while keeping pre_deleted_child deleted.
+        TaskRepo::restore(&db, &parent.id).unwrap();
+
+        let p_rest = TaskRepo::get(&db, &parent.id).unwrap();
+        assert_eq!(p_rest.status, TaskStatus::Todo);
+        assert!(p_rest.deleted_at.is_none());
+
+        let c_active = TaskRepo::get(&db, &active_child.id).unwrap();
+        assert_eq!(c_active.status, TaskStatus::Todo);
+        assert!(c_active.deleted_at.is_none());
+        assert_eq!(c_active.reminders.len(), 1);
+        assert_eq!(c_active.reminders[0].fixed_time.as_deref(), Some("10:00"));
+
+        let c_done = TaskRepo::get(&db, &done_child.id).unwrap();
+        assert_eq!(c_done.status, TaskStatus::Done);
+        assert!(c_done.deleted_at.is_none());
+        assert!(c_done.completed_at.is_some());
+
+        let c_pre = TaskRepo::get(&db, &pre_deleted_child.id).unwrap();
+        assert_eq!(c_pre.status, TaskStatus::Deleted);
+        assert!(c_pre.deleted_at.is_some());
+    }
+
+    #[test]
+    fn all_day_task_reminders_default_to_0900_and_allow_override() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "All day review".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-26".into()),
+                reminders: vec![
+                    TaskReminderInput {
+                        offset_minutes: None,
+                        fixed_time: None,
+                        mode: ReminderMode::Soft,
+                    },
+                    TaskReminderInput {
+                        offset_minutes: Some(-30),
+                        fixed_time: None,
+                        mode: ReminderMode::Ongoing,
+                    },
+                    TaskReminderInput {
+                        offset_minutes: None,
+                        fixed_time: Some("08:15".into()),
+                        mode: ReminderMode::Strong,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(task.reminders.len(), 3);
+        assert_eq!(
+            task.reminders[0].fixed_time.as_deref(),
+            Some(DEFAULT_ALL_DAY_REMINDER_TIME)
+        );
+        assert_eq!(task.reminders[1].fixed_time.as_deref(), Some("09:00"));
+        assert_eq!(task.reminders[1].offset_minutes, Some(-30));
+        assert_eq!(task.reminders[2].fixed_time.as_deref(), Some("08:15"));
+        assert_eq!(task.reminders[0].effective_fixed_time(true), Some("09:00"));
+
+        // Toggling a timed task to all-day backfills existing NULL fixed_time reminders to 09:00
+        let timed = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Timed task".into(),
+                is_all_day: false,
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: Some(-15),
+                    fixed_time: None,
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(timed.reminders[0].fixed_time.is_none());
+        assert_eq!(timed.reminders[0].effective_fixed_time(false), None);
+        assert_eq!(timed.reminders[0].effective_fixed_time(true), Some("09:00"));
+
+        let converted = TaskRepo::update(
+            &db,
+            &timed.id,
+            UpdateTaskInput {
+                is_all_day: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            converted.reminders[0].fixed_time.as_deref(),
+            Some(DEFAULT_ALL_DAY_REMINDER_TIME)
+        );
+    }
+
+    #[test]
+    fn tags_smart_views_validation_and_sync_ops_work_end_to_end() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let t1 = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Urgent task".into(),
+                start_date: Some("2026-12-25".into()),
+                priority: Priority::High,
+                quadrant_override: Some(Quadrant::Q2ImportantNotUrgent),
+                tags: vec!["#紧急".into(), "work".into(), "work".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(t1.tags, vec!["work", "紧急"]);
+        assert_eq!(t1.quadrant_override, Some(Quadrant::Q2ImportantNotUrgent));
+
+        let overdue = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Overdue task".into(),
+                start_date: Some("2026-12-20".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let future = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Next week task".into(),
+                start_date: Some("2026-12-30".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let far = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Far future task".into(),
+                start_date: Some("2027-01-15".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let today_ids: Vec<_> = TaskRepo::list(&db, TaskFilter::today("2026-12-25"))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(today_ids.contains(&t1.id));
+        assert!(today_ids.contains(&overdue.id));
+        assert!(!today_ids.contains(&future.id));
+        assert!(!today_ids.contains(&far.id));
+
+        let seven_day_ids: Vec<_> = TaskRepo::list(&db, TaskFilter::next_7_days("2026-12-25"))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(seven_day_ids.contains(&t1.id));
+        assert!(seven_day_ids.contains(&overdue.id));
+        assert!(seven_day_ids.contains(&future.id));
+        assert!(!seven_day_ids.contains(&far.id));
+
+        // Update tags replaces previous set and supports tag filtering
+        let t1_upd = TaskRepo::update(
+            &db,
+            &t1.id,
+            UpdateTaskInput {
+                tags: Some(vec!["focus".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(t1_upd.tags, vec!["focus"]);
+        assert_eq!(
+            TaskRepo::list(
+                &db,
+                TaskFilter {
+                    tag: Some("#focus".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+
+        // Complete task moves it to Completed view
+        TaskRepo::complete(&db, &overdue.id).unwrap();
+        assert_eq!(TaskRepo::list(&db, TaskFilter::completed()).unwrap().len(), 1);
+        let deleted_and_todo = TaskRepo::list(
+            &db,
+            TaskFilter {
+                include_done: false,
+                include_deleted: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(deleted_and_todo.iter().all(|t| t.status != TaskStatus::Done));
+
+        // Every mutating transaction wrote sync_ops
+        let sync_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert!(sync_count >= 6);
+
+        // Validation errors
+        assert!(matches!(
+            TaskRepo::create(&db, CreateTaskInput::title("   ")).unwrap_err(),
+            DidaError::Validation(_)
+        ));
+        assert!(matches!(
+            TaskRepo::create(
+                &db,
+                CreateTaskInput {
+                    title: "Bad date".into(),
+                    start_date: Some("2026-13-40".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            DidaError::Validation(_)
+        ));
+        assert!(matches!(
+            TaskRepo::create(
+                &db,
+                CreateTaskInput {
+                    title: "Bad time range".into(),
+                    start_at: Some(2000),
+                    end_at: Some(1000),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            DidaError::Validation(_)
+        ));
+        assert!(matches!(
+            TaskRepo::create(
+                &db,
+                CreateTaskInput {
+                    title: "Bad reminder".into(),
+                    reminders: vec![TaskReminderInput {
+                        offset_minutes: None,
+                        fixed_time: Some("25:99".into()),
+                        mode: ReminderMode::Soft,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            DidaError::Validation(_)
+        ));
+    }
+}

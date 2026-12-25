@@ -127,6 +127,17 @@ impl DidaDb {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn with_immediate_tx<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T>,
+    {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn device_id(&self) -> &str {
         &self.device_id
     }
