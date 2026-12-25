@@ -33,7 +33,6 @@ impl TaskRepo {
         let normalized_tags = normalize_tags(&input.tags)?;
 
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
         let id = Uuid::now_v7().to_string();
 
         db.with_immediate_tx(|tx| {
@@ -49,6 +48,7 @@ impl TaskRepo {
             if let Some(list_id) = input.list_id.as_deref() {
                 ensure_active_list(tx, list_id)?;
             }
+            let hlc = db.next_hlc();
 
             tx.execute(
                 "INSERT INTO tasks (
@@ -153,7 +153,6 @@ impl TaskRepo {
 
     pub fn update(db: &DidaDb, id: &str, input: UpdateTaskInput) -> Result<Task> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let mut task = fetch_task_row(tx, id)?;
@@ -270,9 +269,18 @@ impl TaskRepo {
                 task.sort_order = sort_order;
             }
 
-            let tags_updated = input.tags.is_some();
+            let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
+            if let Some(new_reminders) = input.reminders.as_deref() {
+                for reminder in new_reminders {
+                    validate_hhmm_opt(reminder.fixed_time.as_deref())?;
+                }
+            }
+
+            let needs_write = !patch.is_empty() || normalized_tags.is_some() || input.reminders.is_some();
+            let hlc = needs_write.then(|| db.next_hlc());
 
             if !patch.is_empty() {
+                let hlc = hlc.expect("hlc allocated when patch is non-empty");
                 task.updated_at = now;
                 patch.insert("updated_at".into(), json!(now));
 
@@ -333,17 +341,15 @@ impl TaskRepo {
                 }
             }
 
-            if tags_updated {
-                let normalized = normalize_tags(input.tags.as_deref().unwrap_or_default())?;
+            if let Some(normalized) = normalized_tags {
+                let hlc = hlc.expect("hlc allocated when tags are updated");
                 task.tags = sync_task_tags(tx, db.device_id(), hlc, id, &normalized, now)?;
             } else {
                 task.tags = load_tags_for_task(tx, id)?;
             }
 
             if let Some(new_reminders) = input.reminders {
-                for reminder in &new_reminders {
-                    validate_hhmm_opt(reminder.fixed_time.as_deref())?;
-                }
+                let hlc = hlc.expect("hlc allocated when reminders are updated");
                 soft_delete_active_reminders(tx, db.device_id(), hlc, id, now)?;
                 task.reminders = insert_reminders(
                     tx,
@@ -356,6 +362,7 @@ impl TaskRepo {
                 )?;
             } else {
                 if task.is_all_day && !old_is_all_day {
+                    let hlc = hlc.expect("hlc allocated when is_all_day changes");
                     backfill_all_day_reminder_defaults(tx, db.device_id(), hlc, id, now)?;
                 }
                 task.reminders = load_reminders_for_task(tx, id)?;
@@ -543,7 +550,6 @@ impl TaskRepo {
 
     pub fn complete(db: &DidaDb, id: &str) -> Result<Task> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let mut task = fetch_task_row(tx, id)?;
@@ -553,6 +559,7 @@ impl TaskRepo {
                 )));
             }
             if task.status != TaskStatus::Done {
+                let hlc = db.next_hlc();
                 task.status = TaskStatus::Done;
                 task.completed_at = Some(now);
                 task.updated_at = now;
@@ -577,7 +584,6 @@ impl TaskRepo {
 
     pub fn soft_delete(db: &DidaDb, id: &str) -> Result<()> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let deleted_at: Option<Option<i64>> = tx
@@ -594,6 +600,7 @@ impl TaskRepo {
                 Some(None) => {}
             }
 
+            let hlc = db.next_hlc();
             let mut stmt = tx.prepare(
                 "WITH RECURSIVE subtree(id) AS (
                     SELECT id FROM tasks WHERE id = ?1 AND deleted_at IS NULL
@@ -611,12 +618,12 @@ impl TaskRepo {
 
             for task_id in &ids {
                 tx.execute(
-                    "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
-                    params![now, task_id],
+                    "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![hlc, now, task_id],
                 )?;
                 let patch = json!({
                     "status": TaskStatus::Deleted.as_str(),
-                    "deleted_at": now,
+                    "deleted_at": hlc,
                     "updated_at": now,
                 })
                 .to_string();
@@ -631,7 +638,6 @@ impl TaskRepo {
 
     pub fn restore(db: &DidaDb, id: &str) -> Result<()> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let row: Option<(Option<String>, Option<i64>)> = tx
@@ -662,6 +668,8 @@ impl TaskRepo {
                     )));
                 }
             }
+
+            let hlc = db.next_hlc();
 
             let mut stmt = tx.prepare(
                 "WITH RECURSIVE subtree(id, completed_at) AS (
@@ -1111,10 +1119,10 @@ fn soft_delete_active_reminders(
 
     for reminder_id in ids {
         tx.execute(
-            "UPDATE task_reminders SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
-            params![now, reminder_id],
+            "UPDATE task_reminders SET deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![hlc, now, reminder_id],
         )?;
-        let patch = json!({ "deleted_at": now, "updated_at": now }).to_string();
+        let patch = json!({ "deleted_at": hlc, "updated_at": now }).to_string();
         DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &reminder_id, &patch)?;
     }
     Ok(())
@@ -1540,13 +1548,40 @@ mod tests {
 
         TaskRepo::complete(&db, &done_child.id).unwrap();
         TaskRepo::soft_delete(&db, &pre_deleted_child.id).unwrap();
-        // Ensure a distinct timestamp for the parent cascade delete
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        let replaced_reminder_id = active_child.reminders[0].id.clone();
+        TaskRepo::update(
+            &db,
+            &active_child.id,
+            UpdateTaskInput {
+                reminders: Some(vec![TaskReminderInput {
+                    offset_minutes: Some(0),
+                    fixed_time: Some("11:30".into()),
+                    mode: ReminderMode::Strong,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // No sleep: monotonic HLC deleted_at stamps distinguish same-millisecond deletes
         TaskRepo::soft_delete(&db, &parent.id).unwrap();
 
         let p_del = TaskRepo::get(&db, &parent.id).unwrap();
+        let pre_del_ts = TaskRepo::get(&db, &pre_deleted_child.id)
+            .unwrap()
+            .deleted_at
+            .unwrap();
+        let parent_del_ts = p_del.deleted_at.unwrap();
+        assert!(parent_del_ts > pre_del_ts);
+        let replaced_del_ts: i64 = db
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM task_reminders WHERE id = ?1",
+                [replaced_reminder_id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(parent_del_ts > replaced_del_ts);
         assert_eq!(p_del.status, TaskStatus::Deleted);
-        assert!(p_del.deleted_at.is_some());
         assert_eq!(
             TaskRepo::get(&db, &active_child.id).unwrap().status,
             TaskStatus::Deleted
@@ -1561,8 +1596,8 @@ mod tests {
         let err = TaskRepo::restore(&db, &active_child.id).unwrap_err();
         assert!(matches!(err, DidaError::Validation(_)));
 
-        // Restoring parent brings back parent, active_child (as todo + reminder), done_child (as done),
-        // while keeping pre_deleted_child deleted.
+        // Restoring parent brings back parent, active_child (as todo + latest reminder only),
+        // done_child (as done), while keeping pre_deleted_child and replaced reminder deleted.
         TaskRepo::restore(&db, &parent.id).unwrap();
 
         let p_rest = TaskRepo::get(&db, &parent.id).unwrap();
@@ -1573,7 +1608,17 @@ mod tests {
         assert_eq!(c_active.status, TaskStatus::Todo);
         assert!(c_active.deleted_at.is_none());
         assert_eq!(c_active.reminders.len(), 1);
-        assert_eq!(c_active.reminders[0].fixed_time.as_deref(), Some("10:00"));
+        assert_eq!(c_active.reminders[0].fixed_time.as_deref(), Some("11:30"));
+        assert_ne!(c_active.reminders[0].id, replaced_reminder_id);
+        let old_reminder_deleted: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM task_reminders WHERE id = ?1",
+                [replaced_reminder_id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_reminder_deleted, Some(replaced_del_ts));
 
         let c_done = TaskRepo::get(&db, &done_child.id).unwrap();
         assert_eq!(c_done.status, TaskStatus::Done);
@@ -1582,7 +1627,119 @@ mod tests {
 
         let c_pre = TaskRepo::get(&db, &pre_deleted_child.id).unwrap();
         assert_eq!(c_pre.status, TaskStatus::Deleted);
-        assert!(c_pre.deleted_at.is_some());
+        assert_eq!(c_pre.deleted_at, Some(pre_del_ts));
+    }
+
+    #[test]
+    fn validation_failures_do_not_advance_hlc_and_back_to_back_deletes_have_distinct_deleted_at() {
+        use crate::{CreateListInput, ListRepo, UpdateListInput};
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let parent = TaskRepo::create(&db, CreateTaskInput::title("Parent")).unwrap();
+        let child = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Child".into(),
+                parent_task_id: Some(parent.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let list = ListRepo::create_list(
+            &db,
+            CreateListInput {
+                name: "Inbox Alt".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let hlc_before = db.current_hlc();
+
+        assert!(ListRepo::create_folder(&db, "  ", 0).is_err());
+        assert!(ListRepo::create_list(
+            &db,
+            CreateListInput {
+                name: "Bad folder".into(),
+                folder_id: Some("missing".into()),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(ListRepo::update_list(
+            &db,
+            &list.id,
+            UpdateListInput {
+                name: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(ListRepo::update_list(&db, &list.id, UpdateListInput::default()).is_ok());
+        assert!(ListRepo::delete_list(&db, "missing-list").is_err());
+        assert!(TaskRepo::create(&db, CreateTaskInput::title("")).is_err());
+        assert!(TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Missing parent".into(),
+                parent_task_id: Some("missing-parent".into()),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(TaskRepo::update(
+            &db,
+            &parent.id,
+            UpdateTaskInput {
+                parent_task_id: Some(Some(child.id.clone())),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(TaskRepo::update(
+            &db,
+            &parent.id,
+            UpdateTaskInput {
+                tags: Some(vec!["#".into()]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(TaskRepo::update(
+            &db,
+            &parent.id,
+            UpdateTaskInput {
+                reminders: Some(vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("99:00".into()),
+                    mode: ReminderMode::Soft,
+                }]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+        assert!(TaskRepo::update(&db, &parent.id, UpdateTaskInput::default()).is_ok());
+        assert!(TaskRepo::complete(&db, "missing-task").is_err());
+        assert!(TaskRepo::soft_delete(&db, "missing-task").is_err());
+        assert!(TaskRepo::restore(&db, "missing-task").is_err());
+        assert!(TaskRepo::restore(&db, &parent.id).is_ok());
+
+        assert_eq!(db.current_hlc(), hlc_before);
+
+        // Back-to-back soft-deletes without sleep get strictly increasing HLC deleted_at stamps
+        let t1 = TaskRepo::create(&db, CreateTaskInput::title("T1")).unwrap();
+        let t2 = TaskRepo::create(&db, CreateTaskInput::title("T2")).unwrap();
+        TaskRepo::soft_delete(&db, &t1.id).unwrap();
+        TaskRepo::soft_delete(&db, &t2.id).unwrap();
+        let d1 = TaskRepo::get(&db, &t1.id).unwrap().deleted_at.unwrap();
+        let d2 = TaskRepo::get(&db, &t2.id).unwrap().deleted_at.unwrap();
+        assert!(d2 > d1);
+
+        // Deleting already-deleted task is a no-op and does not advance HLC
+        let hlc_after_deletes = db.current_hlc();
+        TaskRepo::soft_delete(&db, &t2.id).unwrap();
+        assert_eq!(db.current_hlc(), hlc_after_deletes);
+        assert_eq!(TaskRepo::get(&db, &t2.id).unwrap().deleted_at, Some(d2));
     }
 
     #[test]

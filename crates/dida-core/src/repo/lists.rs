@@ -16,10 +16,10 @@ impl ListRepo {
             return Err(DidaError::Validation("folder name cannot be empty".into()));
         }
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
         let id = Uuid::now_v7().to_string();
 
         db.with_immediate_tx(|tx| {
+            let hlc = db.next_hlc();
             tx.execute(
                 "INSERT INTO list_folders (id, name, sort_order, is_collapsed, created_at, updated_at, deleted_at)
                  VALUES (?1, ?2, ?3, 0, ?4, ?4, NULL)",
@@ -56,13 +56,13 @@ impl ListRepo {
             return Err(DidaError::Validation("list name cannot be empty".into()));
         }
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
         let id = Uuid::now_v7().to_string();
 
         db.with_immediate_tx(|tx| {
             if let Some(folder_id) = input.folder_id.as_deref() {
                 ensure_active_folder(tx, folder_id)?;
             }
+            let hlc = db.next_hlc();
 
             tx.execute(
                 "INSERT INTO lists (id, folder_id, name, color, icon, sort_order, created_at, updated_at, deleted_at)
@@ -133,7 +133,6 @@ impl ListRepo {
 
     pub fn update_list(db: &DidaDb, id: &str, input: UpdateListInput) -> Result<List> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let mut list = fetch_active_list(tx, id)?;
@@ -171,6 +170,7 @@ impl ListRepo {
                 return Ok(list);
             }
 
+            let hlc = db.next_hlc();
             list.updated_at = now;
             patch.insert("updated_at".into(), json!(now));
 
@@ -204,7 +204,6 @@ impl ListRepo {
 
     pub fn delete_list(db: &DidaDb, id: &str) -> Result<()> {
         let now = Utc::now().timestamp_millis();
-        let hlc = db.next_hlc();
 
         db.with_immediate_tx(|tx| {
             let deleted_at: Option<Option<i64>> = tx
@@ -220,6 +219,7 @@ impl ListRepo {
                 Some(Some(_)) => return Ok(()),
                 Some(None) => {}
             }
+            let hlc = db.next_hlc();
 
             let mut stmt = tx.prepare(
                 "SELECT id FROM tasks WHERE list_id = ?1 AND deleted_at IS NULL",

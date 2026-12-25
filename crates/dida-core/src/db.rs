@@ -159,6 +159,11 @@ impl DidaDb {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_hlc(&self) -> i64 {
+        self.hlc_clock.load(Ordering::Relaxed)
+    }
+
     pub fn record_sync_op(
         tx: &Transaction<'_>,
         device_id: &str,
