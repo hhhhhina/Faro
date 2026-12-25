@@ -450,6 +450,8 @@ export interface FocusRuntimeSnapshot {
   started_at_ms: number | null;
   is_running: boolean;
   updated_at_ms: number;
+  break_kind?: string | null;
+  break_target_minutes?: number | null;
 }
 
 export type MonthlyMode =

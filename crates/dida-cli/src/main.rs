@@ -48,13 +48,22 @@ fn main() {
     let mut outcome = execute_command(cli.db.as_deref(), command);
     if outcome.envelope.ok {
         if let Some(out_path) = export_out_path {
-            let json_text = outcome
+            let json_text = match outcome
                 .envelope
                 .data
                 .as_ref()
-                .and_then(|v| v["json"].as_str())
-                .unwrap_or("")
-                .to_string();
+                .and_then(|v| v.get("json"))
+                .and_then(|v| v.as_str())
+            {
+                Some(text) if !text.is_empty() => text.to_string(),
+                _ => {
+                    write_error(
+                        "backup export response missing JSON payload",
+                        cli.json,
+                    );
+                    std::process::exit(1);
+                }
+            };
             if let Some(parent) = out_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     if let Err(err) = std::fs::create_dir_all(parent) {

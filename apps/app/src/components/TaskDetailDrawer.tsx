@@ -329,11 +329,16 @@ export function TaskDetailDrawer() {
   const [promotingTodos, setPromotingTodos] = useState(false);
   const subtaskInputRef = useRef<HTMLInputElement>(null);
   const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const promotingTaskIdRef = useRef<string | null>(null);
+  const activeTaskIdRef = useRef<string | null>(selectedTaskId);
+  activeTaskIdRef.current = selectedTaskId;
 
   useEffect(() => {
     if (!task) return;
     setTitleDraft(task.title);
-    setNotesDraft(task.notes_md);
+    if (promotingTaskIdRef.current !== task.id) {
+      setNotesDraft(task.notes_md);
+    }
     setStartTimeDraft(formatEpochToHHMM(task.start_at));
     setEndTimeDraft(formatEpochToHHMM(task.end_at));
     setSaveState(null);
@@ -397,7 +402,8 @@ export function TaskDetailDrawer() {
   }
 
   async function handleNotesBlur() {
-    if (notesDraft !== task!.notes_md) {
+    if (!task || promotingTaskIdRef.current === task.id) return;
+    if (notesDraft !== task.notes_md) {
       await patchTask({ notes_md: notesDraft });
     }
   }
@@ -558,18 +564,32 @@ export function TaskDetailDrawer() {
   }
 
   async function handlePromoteMarkdownTodos() {
-    if (!task || isDeleted || openMarkdownTodos.length === 0 || promotingTodos) return;
+    if (
+      !task ||
+      isDeleted ||
+      openMarkdownTodos.length === 0 ||
+      promotingTodos ||
+      promotingTaskIdRef.current
+    ) {
+      return;
+    }
+    const targetTaskId = task.id;
+    const targetListId = task.list_id;
+    const initialNotes = notesDraft;
+    const todosToPromote = [...openMarkdownTodos];
+
+    promotingTaskIdRef.current = targetTaskId;
     setPromotingTodos(true);
     setError(null);
     const promotedIndices = new Set<number>();
     let lastError: string | null = null;
     try {
-      for (const todo of openMarkdownTodos) {
+      for (const todo of todosToPromote) {
         try {
           await createTask({
             title: todo.text,
-            parent_task_id: task.id,
-            list_id: task.list_id,
+            parent_task_id: targetTaskId,
+            list_id: targetListId,
             is_all_day: true,
           });
           promotedIndices.add(todo.lineIndex);
@@ -579,17 +599,29 @@ export function TaskDetailDrawer() {
         }
       }
       if (promotedIndices.size > 0) {
-        const nextNotes = notesDraft
+        const nextNotes = initialNotes
           .split("\n")
           .filter((_, idx) => !promotedIndices.has(idx))
           .join("\n");
-        setNotesDraft(nextNotes);
-        await patchTask({ notes_md: nextNotes });
+        if (activeTaskIdRef.current === targetTaskId) {
+          setNotesDraft(nextNotes);
+        }
+        try {
+          await updateTask(targetTaskId, { notes_md: nextNotes });
+          if (activeTaskIdRef.current === targetTaskId) {
+            setSaveState("已保存");
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
       }
-      if (lastError) {
+      if (lastError && activeTaskIdRef.current === targetTaskId) {
         setError(lastError);
       }
     } finally {
+      if (promotingTaskIdRef.current === targetTaskId) {
+        promotingTaskIdRef.current = null;
+      }
       setPromotingTodos(false);
     }
   }
@@ -1042,6 +1074,7 @@ export function TaskDetailDrawer() {
               重复规则
             </span>
             <CustomRecurrencePicker
+              key={task.id}
               rule={recurrenceRule}
               anchorDate={task.start_date ?? todayDate}
               disabled={isDeleted}

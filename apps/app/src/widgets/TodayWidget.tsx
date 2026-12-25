@@ -24,6 +24,15 @@ function formatTimeShort(ms: number): string {
   return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
 }
 
+function getDueAnchor(task: Task): string | null {
+  return task.end_date ?? task.start_date;
+}
+
+function isTaskOverdue(task: Task, todayDate: string): boolean {
+  const dueAnchor = getDueAnchor(task);
+  return Boolean(dueAnchor && dueAnchor < todayDate);
+}
+
 export function TodayWidget() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [quickInput, setQuickInput] = useState("");
@@ -75,14 +84,14 @@ export function TodayWidget() {
 
   const sortedTasks = useMemo(() => {
     return [...tasks].sort((a, b) => {
-      const aOverdue = Boolean(a.start_date && a.start_date < todayDate);
-      const bOverdue = Boolean(b.start_date && b.start_date < todayDate);
+      const aOverdue = isTaskOverdue(a, todayDate);
+      const bOverdue = isTaskOverdue(b, todayDate);
       if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
       const pDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
       if (pDiff !== 0) return pDiff;
-      if (a.start_at !== null && b.start_at !== null && a.start_at !== b.start_at) {
-        return a.start_at - b.start_at;
-      }
+      const aStart = a.start_at ?? Number.POSITIVE_INFINITY;
+      const bStart = b.start_at ?? Number.POSITIVE_INFINITY;
+      if (aStart !== bStart) return aStart - bStart;
       return a.sort_order - b.sort_order || a.created_at - b.created_at;
     });
   }, [tasks, todayDate]);
@@ -159,7 +168,7 @@ export function TodayWidget() {
           type="text"
           value={quickInput}
           onChange={(e) => setQuickInput(e.target.value)}
-          placeholder="快速添加（如：明天下午3点开会 高 #工作）"
+          placeholder="快速添加（如：明天 15:00 开会 !高 #工作）"
           disabled={submitting}
           className="control-surface min-w-0 flex-1 px-2.5 py-1.5 text-xs"
         />
@@ -198,10 +207,12 @@ export function TodayWidget() {
         ) : (
           <ul className="space-y-1">
             {sortedTasks.map((task) => {
-              const isOverdue = Boolean(task.start_date && task.start_date < todayDate);
+              const dueAnchor = getDueAnchor(task);
+              const isOverdue = isTaskOverdue(task, todayDate);
               return (
                 <li
                   key={task.id}
+                  data-testid={`today-widget-row-${task.id}`}
                   className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <AnimatedCheckbox
@@ -221,9 +232,9 @@ export function TodayWidget() {
                     </div>
                     {(isOverdue || task.start_at !== null) && (
                       <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
-                        {isOverdue && (
+                        {isOverdue && dueAnchor && (
                           <span style={{ color: "#ef4444" }}>
-                            逾期 · {task.start_date}
+                            逾期 · {dueAnchor}
                           </span>
                         )}
                         {task.start_at !== null && (

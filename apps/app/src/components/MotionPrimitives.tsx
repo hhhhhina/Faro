@@ -1,4 +1,13 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion, type Transition } from "motion/react";
 
 export const SPRING_SNAPPY: Transition = {
@@ -105,10 +114,88 @@ export interface SpringPopoverProps {
   anchorRef: RefObject<HTMLElement | null>;
   align?: "start" | "end";
   side?: "bottom" | "top";
+  portal?: boolean;
   role?: string;
   ariaLabel?: string;
   className?: string;
   children: ReactNode;
+}
+
+interface PortalCoords {
+  top?: number;
+  bottom?: number;
+  left: number;
+  effectiveSide: "bottom" | "top";
+}
+
+function isZeroRect(rect: DOMRect): boolean {
+  return (
+    rect.width === 0 &&
+    rect.height === 0 &&
+    rect.top === 0 &&
+    rect.left === 0
+  );
+}
+
+function computePortalCoords(
+  anchorEl: HTMLElement | null,
+  popoverEl: HTMLElement | null,
+  align: "start" | "end",
+  preferredSide: "bottom" | "top",
+): PortalCoords {
+  if (!anchorEl || typeof window === "undefined") {
+    return { top: 8, left: 8, effectiveSide: preferredSide };
+  }
+  const anchorRect = anchorEl.getBoundingClientRect();
+  if (isZeroRect(anchorRect)) {
+    return { top: 8, left: 8, effectiveSide: preferredSide };
+  }
+
+  const popRect = popoverEl?.getBoundingClientRect();
+  const width = popRect && popRect.width > 0 ? popRect.width : 160;
+  const height = popRect && popRect.height > 0 ? popRect.height : 40;
+  const gap = 6;
+  const margin = 8;
+
+  const spaceBelow = window.innerHeight - anchorRect.bottom - margin;
+  const spaceAbove = anchorRect.top - margin;
+
+  let effectiveSide = preferredSide;
+  if (
+    preferredSide === "bottom" &&
+    spaceBelow < height + gap &&
+    spaceAbove > spaceBelow
+  ) {
+    effectiveSide = "top";
+  } else if (
+    preferredSide === "top" &&
+    spaceAbove < height + gap &&
+    spaceBelow > spaceAbove
+  ) {
+    effectiveSide = "bottom";
+  }
+
+  const rawLeft = align === "end" ? anchorRect.right - width : anchorRect.left;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const left = Math.min(Math.max(margin, rawLeft), maxLeft);
+
+  if (effectiveSide === "top") {
+    return {
+      bottom: Math.max(margin, window.innerHeight - anchorRect.top + gap),
+      left,
+      effectiveSide: "top",
+    };
+  }
+
+  const top = Math.min(
+    Math.max(margin, anchorRect.bottom + gap),
+    Math.max(margin, window.innerHeight - height - margin),
+  );
+  return {
+    top,
+    left,
+    effectiveSide: "bottom",
+  };
 }
 
 export function SpringPopover({
@@ -117,12 +204,74 @@ export function SpringPopover({
   anchorRef,
   align = "end",
   side = "bottom",
+  portal = true,
   role,
   ariaLabel,
   className = "",
   children,
 }: SpringPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
+  const usePortal = portal && typeof document !== "undefined";
+  const [coords, setCoords] = useState<PortalCoords>(() => ({
+    top: 8,
+    left: 8,
+    effectiveSide: side,
+  }));
+
+  useLayoutEffect(() => {
+    if (!open || !usePortal) return;
+
+    const update = () => {
+      const next = computePortalCoords(
+        anchorRef.current,
+        popoverRef.current,
+        align,
+        side,
+      );
+      setCoords((prev) =>
+        prev.top === next.top &&
+        prev.bottom === next.bottom &&
+        prev.left === next.left &&
+        prev.effectiveSide === next.effectiveSide
+          ? prev
+          : next,
+      );
+    };
+
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) {
+        return;
+      }
+      const anchorEl = anchorRef.current;
+      if (!anchorEl) {
+        onClose();
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      if (!isZeroRect(rect) && (rect.bottom < 0 || rect.top > window.innerHeight)) {
+        onClose();
+        return;
+      }
+      update();
+    };
+
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", handleScroll, true);
+
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined" && popoverRef.current) {
+      ro = new ResizeObserver(update);
+      ro.observe(popoverRef.current);
+    }
+
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", handleScroll, true);
+      ro?.disconnect();
+    };
+  }, [open, usePortal, anchorRef, align, side, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -151,22 +300,42 @@ export function SpringPopover({
     };
   }, [open, onClose, anchorRef]);
 
-  const positionClass =
-    `${side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"} ` +
-    `${align === "start" ? "left-0" : "right-0"}`;
+  const effectiveSide = usePortal ? coords.effectiveSide : side;
+  const positionClass = usePortal
+    ? "fixed z-[1000]"
+    : `absolute z-50 ${
+        effectiveSide === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
+      } ${align === "start" ? "left-0" : "right-0"}`;
 
-  return (
+  const popoverStyle: CSSProperties = {
+    ...(usePortal
+      ? {
+          top: coords.top,
+          bottom: coords.bottom,
+          left: coords.left,
+        }
+      : {}),
+    borderRadius: "var(--radius-control)",
+    backgroundColor: "var(--bg-elevated)",
+    border: "1px solid var(--border-strong)",
+    boxShadow: "var(--shadow-elevated)",
+    backdropFilter: "blur(var(--blur-radius)) saturate(145%)",
+    WebkitBackdropFilter: "blur(var(--blur-radius)) saturate(145%)",
+  };
+
+  const content = (
     <AnimatePresence>
       {open && (
         <motion.div
           ref={popoverRef}
           role={role}
           aria-label={ariaLabel}
+          data-side={effectiveSide}
           onClick={(e) => e.stopPropagation()}
           initial={{
             opacity: 0,
             scale: 0.92,
-            y: side === "top" ? 6 : -6,
+            y: effectiveSide === "top" ? 6 : -6,
           }}
           animate={{
             opacity: 1,
@@ -176,24 +345,19 @@ export function SpringPopover({
           exit={{
             opacity: 0,
             scale: 0.94,
-            y: side === "top" ? 4 : -4,
+            y: effectiveSide === "top" ? 4 : -4,
           }}
           transition={SPRING_SNAPPY}
-          className={`absolute z-50 ${positionClass} ${className}`}
-          style={{
-            borderRadius: "var(--radius-control)",
-            backgroundColor: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-elevated)",
-            backdropFilter: "blur(var(--blur-radius)) saturate(145%)",
-            WebkitBackdropFilter: "blur(var(--blur-radius)) saturate(145%)",
-          }}
+          className={`${positionClass} ${className}`}
+          style={popoverStyle}
         >
           {children}
         </motion.div>
       )}
     </AnimatePresence>
   );
+
+  return usePortal ? createPortal(content, document.body) : content;
 }
 
 export interface SmoothCollapseProps {

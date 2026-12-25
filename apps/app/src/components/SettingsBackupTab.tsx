@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
   CalendarDays,
@@ -46,7 +46,7 @@ function downloadJsonFile(filename: string, raw: string): void {
   a.click();
   a.remove();
   if (typeof URL.revokeObjectURL === "function") {
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
@@ -156,6 +156,12 @@ export function SettingsBackupTab() {
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (icsTargetListId && !lists.some((list) => list.id === icsTargetListId)) {
+      setIcsTargetListId("");
+    }
+  }, [lists, icsTargetListId]);
 
   async function refreshAppData(includeAppearance = false) {
     useAppStore.getState().bumpDataVersion();

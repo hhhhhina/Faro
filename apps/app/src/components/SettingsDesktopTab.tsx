@@ -72,9 +72,26 @@ export function SettingsDesktopTab() {
   const [widgetMap, setWidgetMap] = useState<Record<string, WidgetRuntimeInfo>>({});
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  function addBusy(key: string) {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }
+
+  function removeBusy(key: string) {
+    setBusyKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -103,9 +120,10 @@ export function SettingsDesktopTab() {
   }, []);
 
   async function handleToggleWidget(meta: WidgetMeta) {
+    const busyId = `open:${meta.kind}`;
     const current = widgetMap[meta.kind] ?? createDefaultWidgetState(meta.kind);
     const nextOpen = !current.open;
-    setBusyKey(`open:${meta.kind}`);
+    addBusy(busyId);
     setError(null);
     setStatusMessage(null);
     try {
@@ -115,14 +133,15 @@ export function SettingsDesktopTab() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusyKey(null);
+      removeBusy(busyId);
     }
   }
 
   async function handleToggleLock(meta: WidgetMeta) {
+    const busyId = `lock:${meta.kind}`;
     const current = widgetMap[meta.kind] ?? createDefaultWidgetState(meta.kind);
     const nextLocked = !current.locked;
-    setBusyKey(`lock:${meta.kind}`);
+    addBusy(busyId);
     setError(null);
     setStatusMessage(null);
     try {
@@ -132,12 +151,13 @@ export function SettingsDesktopTab() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusyKey(null);
+      removeBusy(busyId);
     }
   }
 
   async function handleQuickCapture() {
-    setBusyKey("quick-capture");
+    const busyId = "quick-capture";
+    addBusy(busyId);
     setError(null);
     setStatusMessage(null);
     try {
@@ -146,13 +166,14 @@ export function SettingsDesktopTab() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusyKey(null);
+      removeBusy(busyId);
     }
   }
 
   async function handleToggleAutostart() {
+    const busyId = "autostart";
     const next = !autostartEnabled;
-    setBusyKey("autostart");
+    addBusy(busyId);
     setError(null);
     setStatusMessage(null);
     try {
@@ -162,12 +183,13 @@ export function SettingsDesktopTab() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusyKey(null);
+      removeBusy(busyId);
     }
   }
 
   async function handleTestReminder(mode: ReminderMode) {
-    setBusyKey(`remind:${mode}`);
+    const busyId = `remind:${mode}`;
+    addBusy(busyId);
     setError(null);
     setStatusMessage(null);
     try {
@@ -176,7 +198,7 @@ export function SettingsDesktopTab() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusyKey(null);
+      removeBusy(busyId);
     }
   }
 
@@ -247,8 +269,8 @@ export function SettingsDesktopTab() {
           {WIDGET_ITEMS.map((item) => {
             const Icon = item.icon;
             const info = widgetMap[item.kind] ?? createDefaultWidgetState(item.kind);
-            const openBusy = busyKey === `open:${item.kind}`;
-            const lockBusy = busyKey === `lock:${item.kind}`;
+            const openBusy = busyKeys.has(`open:${item.kind}`);
+            const lockBusy = busyKeys.has(`lock:${item.kind}`);
             return (
               <div
                 key={item.kind}
@@ -282,7 +304,7 @@ export function SettingsDesktopTab() {
                     role="switch"
                     aria-checked={info.open}
                     aria-label={`开关${item.label}`}
-                    disabled={openBusy}
+                    disabled={loading || openBusy}
                     onClick={() => void handleToggleWidget(item)}
                     className="dida-transition flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 disabled:opacity-50"
                     style={{
@@ -314,7 +336,7 @@ export function SettingsDesktopTab() {
                     role="switch"
                     aria-checked={info.locked}
                     aria-label={`锁定${item.label}位置`}
-                    disabled={lockBusy}
+                    disabled={loading || lockBusy}
                     onClick={() => void handleToggleLock(item)}
                     className="dida-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium disabled:opacity-50"
                     style={{
@@ -370,7 +392,7 @@ export function SettingsDesktopTab() {
             </div>
             <button
               type="button"
-              disabled={busyKey === "quick-capture"}
+              disabled={busyKeys.has("quick-capture")}
               onClick={() => void handleQuickCapture()}
               className="dida-transition shrink-0 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{
@@ -387,7 +409,7 @@ export function SettingsDesktopTab() {
             role="switch"
             aria-checked={autostartEnabled}
             aria-label="开机自动启动"
-            disabled={busyKey === "autostart"}
+            disabled={loading || busyKeys.has("autostart")}
             onClick={() => void handleToggleAutostart()}
             className="dida-transition flex items-center justify-between gap-2 border p-3 text-left disabled:opacity-50"
             style={{
@@ -452,7 +474,7 @@ export function SettingsDesktopTab() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busyKey === "remind:soft"}
+              disabled={busyKeys.has("remind:soft")}
               onClick={() => void handleTestReminder("soft")}
               className="dida-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               style={{
@@ -466,7 +488,7 @@ export function SettingsDesktopTab() {
             </button>
             <button
               type="button"
-              disabled={busyKey === "remind:strong"}
+              disabled={busyKeys.has("remind:strong")}
               onClick={() => void handleTestReminder("strong")}
               className="dida-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{

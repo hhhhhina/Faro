@@ -161,6 +161,10 @@ pub struct FocusRuntimeSnapshot {
     pub started_at_ms: Option<i64>,
     pub is_running: bool,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub break_kind: Option<String>,
+    #[serde(default)]
+    pub break_target_minutes: Option<u32>,
 }
 
 impl Default for FocusRuntimeSnapshot {
@@ -175,6 +179,8 @@ impl Default for FocusRuntimeSnapshot {
             started_at_ms: None,
             is_running: false,
             updated_at_ms: 0,
+            break_kind: None,
+            break_target_minutes: None,
         }
     }
 }
@@ -208,22 +214,37 @@ pub fn lists_all(state: State<'_, AppState>) -> Result<ListTree, String> {
 }
 
 #[tauri::command]
-pub fn list_create(state: State<'_, AppState>, input: CreateListInput) -> Result<List, String> {
-    ListRepo::create_list(&state.db, input).map_err(err_to_string)
+pub fn list_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateListInput,
+) -> Result<List, String> {
+    let list = ListRepo::create_list(&state.db, input).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(list)
 }
 
 #[tauri::command]
 pub fn list_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     input: UpdateListPatch,
 ) -> Result<List, String> {
-    ListRepo::update_list(&state.db, &id, input.into()).map_err(err_to_string)
+    let list = ListRepo::update_list(&state.db, &id, input.into()).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(list)
 }
 
 #[tauri::command]
-pub fn list_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    ListRepo::delete_list(&state.db, &id).map_err(err_to_string)
+pub fn list_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    ListRepo::delete_list(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -246,36 +267,68 @@ pub fn task_get(state: State<'_, AppState>, id: String) -> Result<Option<Task>, 
 }
 
 #[tauri::command]
-pub fn task_create(state: State<'_, AppState>, input: CreateTaskInput) -> Result<Task, String> {
-    TaskRepo::create(&state.db, input).map_err(err_to_string)
+pub fn task_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateTaskInput,
+) -> Result<Task, String> {
+    let task = TaskRepo::create(&state.db, input).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(task)
 }
 
 #[tauri::command]
 pub fn task_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     input: UpdateTaskPatch,
 ) -> Result<Task, String> {
-    TaskRepo::update(&state.db, &id, input.into()).map_err(err_to_string)
+    let task = TaskRepo::update(&state.db, &id, input.into()).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(task)
 }
 
 #[tauri::command]
-pub fn task_complete(state: State<'_, AppState>, id: String) -> Result<Task, String> {
-    TaskRepo::complete(&state.db, &id).map_err(err_to_string)
+pub fn task_complete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Task, String> {
+    let task = TaskRepo::complete(&state.db, &id).map_err(err_to_string)?;
+    clear_active_alert_for_task(&state, &id, None);
+    reminders::prune_ongoing_for_task(&app, &state, &id, None);
+    emit_data_changed(&app);
+    Ok(task)
 }
 
 #[tauri::command]
-pub fn task_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    TaskRepo::soft_delete(&state.db, &id).map_err(err_to_string)
+pub fn task_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    TaskRepo::soft_delete(&state.db, &id).map_err(err_to_string)?;
+    clear_active_alert_for_task(&state, &id, None);
+    reminders::prune_ongoing_for_task(&app, &state, &id, None);
+    emit_data_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn task_restore(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    TaskRepo::restore(&state.db, &id).map_err(err_to_string)
+pub fn task_restore(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    TaskRepo::restore(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn occurrence_complete(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     occurrence_key: Option<String>,
@@ -300,21 +353,35 @@ pub fn occurrence_complete(
             .map_err(err_to_string)?
         }
     };
-    RecurrenceEngine::complete_occurrence(&state.db, &task_id, &resolved_key, completed_at)
-        .map_err(err_to_string)
+    let result = RecurrenceEngine::complete_occurrence(
+        &state.db,
+        &task_id,
+        &resolved_key,
+        completed_at,
+    )
+    .map_err(err_to_string)?;
+    clear_active_alert_for_task(&state, &task_id, Some(&resolved_key));
+    reminders::prune_ongoing_for_task(&app, &state, &task_id, Some(&resolved_key));
+    emit_data_changed(&app);
+    Ok(result)
 }
 
 #[tauri::command]
 pub fn occurrence_skip(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     occurrence_key: String,
 ) -> Result<(), String> {
-    RecurrenceEngine::skip_occurrence(&state.db, &task_id, &occurrence_key).map_err(err_to_string)
+    RecurrenceEngine::skip_occurrence(&state.db, &task_id, &occurrence_key)
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn occurrence_override(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     occurrence_key: String,
@@ -330,7 +397,9 @@ pub fn occurrence_override(
         new_end_at,
         new_start_date,
     )
-    .map_err(err_to_string)
+    .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -382,32 +451,50 @@ pub fn habits_status(
 }
 
 #[tauri::command]
-pub fn habit_create(state: State<'_, AppState>, input: CreateHabitInput) -> Result<Habit, String> {
-    HabitRepo::create(&state.db, input).map_err(err_to_string)
+pub fn habit_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateHabitInput,
+) -> Result<Habit, String> {
+    let habit = HabitRepo::create(&state.db, input).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(habit)
 }
 
 #[tauri::command]
 pub fn habit_update(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     input: UpdateHabitPatch,
 ) -> Result<Habit, String> {
-    HabitRepo::update(&state.db, &id, input.into()).map_err(err_to_string)
+    let habit = HabitRepo::update(&state.db, &id, input.into()).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(habit)
 }
 
 #[tauri::command]
-pub fn habit_archive(state: State<'_, AppState>, id: String) -> Result<Habit, String> {
-    HabitRepo::archive(&state.db, &id).map_err(err_to_string)
+pub fn habit_archive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Habit, String> {
+    let habit = HabitRepo::archive(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(habit)
 }
 
 #[tauri::command]
 pub fn habit_checkin(
+    app: AppHandle,
     state: State<'_, AppState>,
     habit_id: String,
     date: String,
     delta: i32,
 ) -> Result<HabitStatusItem, String> {
-    HabitRepo::checkin(&state.db, &habit_id, &date, delta).map_err(err_to_string)
+    let status = HabitRepo::checkin(&state.db, &habit_id, &date, delta).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -433,6 +520,7 @@ pub fn focus_switch_mode(
 
 #[tauri::command]
 pub fn focus_finish(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     ended_at_ms: Option<i64>,
@@ -441,8 +529,12 @@ pub fn focus_finish(
 ) -> Result<Option<FocusSession>, String> {
     let ended_at = ended_at_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
     let min_sec = min_persist_sec.unwrap_or(DEFAULT_MIN_PERSIST_SEC);
-    FocusRepo::finish(&state.db, &session_id, ended_at, min_sec, note.as_deref())
-        .map_err(err_to_string)
+    let session = FocusRepo::finish(&state.db, &session_id, ended_at, min_sec, note.as_deref())
+        .map_err(err_to_string)?;
+    if session.is_some() {
+        emit_data_changed(&app);
+    }
+    Ok(session)
 }
 
 #[tauri::command]
@@ -464,10 +556,14 @@ pub fn undo_history(
 
 #[tauri::command]
 pub fn undo_batch(
+    app: AppHandle,
     state: State<'_, AppState>,
     batch_id: Option<String>,
 ) -> Result<UndoSummary, String> {
-    PlanningEngine::undo_batch(&state.db, batch_id.as_deref()).map_err(err_to_string)
+    let summary =
+        PlanningEngine::undo_batch(&state.db, batch_id.as_deref()).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -476,8 +572,14 @@ pub fn theme_get(state: State<'_, AppState>) -> Result<ThemeConfig, String> {
 }
 
 #[tauri::command]
-pub fn theme_save(state: State<'_, AppState>, config: ThemeConfig) -> Result<ThemeConfig, String> {
-    ThemeRepo::save_theme(&state.db, &config).map_err(err_to_string)
+pub fn theme_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: ThemeConfig,
+) -> Result<ThemeConfig, String> {
+    let saved = ThemeRepo::save_theme(&state.db, &config).map_err(err_to_string)?;
+    let _ = app.emit("dida://widget-style-changed", ());
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -488,9 +590,15 @@ pub fn theme_export_json(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn theme_import_json(state: State<'_, AppState>, raw: String) -> Result<ThemeConfig, String> {
+pub fn theme_import_json(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<ThemeConfig, String> {
     let cfg = ThemeConfig::import_json(&raw).map_err(err_to_string)?;
-    ThemeRepo::save_theme(&state.db, &cfg).map_err(err_to_string)
+    let saved = ThemeRepo::save_theme(&state.db, &cfg).map_err(err_to_string)?;
+    let _ = app.emit("dida://widget-style-changed", ());
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -500,10 +608,13 @@ pub fn local_appearance_get(state: State<'_, AppState>) -> Result<LocalAppearanc
 
 #[tauri::command]
 pub fn local_appearance_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     config: LocalAppearanceConfig,
 ) -> Result<LocalAppearanceConfig, String> {
-    ThemeRepo::save_local_appearance(&state.db, &config).map_err(err_to_string)
+    let saved = ThemeRepo::save_local_appearance(&state.db, &config).map_err(err_to_string)?;
+    let _ = app.emit("dida://widget-style-changed", ());
+    Ok(saved)
 }
 
 fn resolve_tz_arg(tz: Option<String>) -> String {
@@ -521,6 +632,21 @@ fn emit_data_changed(app: &AppHandle) {
 fn clear_active_alert_if_match(state: &AppState, fire_key: &str) {
     if let Ok(mut guard) = state.active_alert.lock() {
         if guard.as_ref().is_some_and(|alert| alert.fire_key == fire_key) {
+            *guard = None;
+        }
+    }
+}
+
+fn clear_active_alert_for_task(state: &AppState, task_id: &str, occurrence_key: Option<&str>) {
+    if let Ok(mut guard) = state.active_alert.lock() {
+        let matches = guard.as_ref().is_some_and(|alert| {
+            alert.task_id == task_id
+                && match occurrence_key {
+                    Some(occ) => alert.occurrence_key == occ,
+                    None => true,
+                }
+        });
+        if matches {
             *guard = None;
         }
     }
@@ -773,6 +899,9 @@ pub fn focus_runtime_sync(
             .focus_runtime
             .lock()
             .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+        if snapshot.updated_at_ms < guard.updated_at_ms {
+            return Ok(());
+        }
         *guard = snapshot.clone();
     }
     let _ = app.emit("dida://focus-sync", &snapshot);
@@ -818,5 +947,35 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"next7_days":{"from_date":"2026-12-25"}}"#);
+    }
+
+    #[test]
+    fn focus_runtime_snapshot_defaults_and_roundtrips_break_fields() {
+        let legacy: FocusRuntimeSnapshot = serde_json::from_str(
+            r#"{
+                "active_session_id": null,
+                "task_id": null,
+                "title": "",
+                "mode": "countdown",
+                "phase": "break",
+                "target_minutes": 25,
+                "started_at_ms": 1000,
+                "is_running": true,
+                "updated_at_ms": 1001
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.break_kind, None);
+        assert_eq!(legacy.break_target_minutes, None);
+
+        let full = FocusRuntimeSnapshot {
+            break_kind: Some("long".to_string()),
+            break_target_minutes: Some(15),
+            ..legacy
+        };
+        let encoded = serde_json::to_string(&full).unwrap();
+        let decoded: FocusRuntimeSnapshot = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.break_kind.as_deref(), Some("long"));
+        assert_eq!(decoded.break_target_minutes, Some(15));
     }
 }

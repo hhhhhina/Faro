@@ -326,6 +326,16 @@ pub fn open_or_toggle_widget(
             let _ = win.set_focus();
         }
         WidgetLayer::Alert => {
+            let app_for_alert = app.clone();
+            win.on_window_event(move |event| {
+                if matches!(event, WindowEvent::Destroyed) {
+                    if let Some(state) = app_for_alert.try_state::<crate::commands::AppState>() {
+                        if let Ok(mut guard) = state.active_alert.lock() {
+                            *guard = None;
+                        }
+                    }
+                }
+            });
             let _ = win.set_focus();
         }
         WidgetLayer::AlwaysOnTop => {}

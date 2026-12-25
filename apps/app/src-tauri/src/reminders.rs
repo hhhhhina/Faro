@@ -60,6 +60,17 @@ impl OngoingReminders {
         self.entries.len() != before
     }
 
+    /// Removes ongoing reminder entries matching `task_id` (optionally scoped to `occurrence_key`).
+    pub fn remove_by_task(&mut self, task_id: &str, occurrence_key: Option<&str>) -> bool {
+        let prefix = match occurrence_key {
+            Some(occ_key) => format!("{task_id}::{occ_key}::"),
+            None => format!("{task_id}::"),
+        };
+        let before = self.entries.len();
+        self.entries.retain(|(k, _)| !k.starts_with(&prefix));
+        self.entries.len() != before
+    }
+
     /// Replaces any prior synthetic `test::` ongoing entry without disturbing real active reminders.
     pub fn replace_test_entry(&mut self, fire_key: String, title: String) {
         self.entries.retain(|(k, _)| !k.starts_with("test::"));
@@ -75,6 +86,27 @@ pub fn remove_ongoing_and_refresh_tooltip(app: &AppHandle, state: &AppState, fir
     let updated_titles = match state.ongoing_reminders.lock() {
         Ok(mut guard) => {
             if guard.remove(fire_key) {
+                Some(guard.titles())
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    if let Some(titles) = updated_titles {
+        tray::update_ongoing_tooltip(app, &titles);
+    }
+}
+
+pub fn prune_ongoing_for_task(
+    app: &AppHandle,
+    state: &AppState,
+    task_id: &str,
+    occurrence_key: Option<&str>,
+) {
+    let updated_titles = match state.ongoing_reminders.lock() {
+        Ok(mut guard) => {
+            if guard.remove_by_task(task_id, occurrence_key) {
                 Some(guard.titles())
             } else {
                 None
@@ -272,5 +304,23 @@ mod tests {
         assert!(tracker.remove("k2"));
         assert!(tracker.titles().is_empty());
         assert_eq!(tray::format_ongoing_tooltip(&tracker.titles()), "DidaLike");
+    }
+
+    #[test]
+    fn ongoing_reminders_remove_by_task_scopes_to_task_and_occurrence() {
+        let mut tracker = OngoingReminders::new();
+        tracker.upsert("t1::2026-12-25::r1".into(), "晨会 25".into());
+        tracker.upsert("t1::2026-12-26::r1".into(), "晨会 26".into());
+        tracker.upsert("t10::2026-12-25::r1".into(), "无关任务".into());
+
+        // Scoped to occurrence removes only that occurrence.
+        assert!(tracker.remove_by_task("t1", Some("2026-12-25")));
+        assert!(!tracker.remove_by_task("t1", Some("2026-12-25")));
+        assert_eq!(tracker.titles(), vec!["晨会 26", "无关任务"]);
+
+        // Scoped to task removes remaining entries for t1 without touching t10.
+        assert!(tracker.remove_by_task("t1", None));
+        assert!(!tracker.remove_by_task("t1", None));
+        assert_eq!(tracker.titles(), vec!["无关任务"]);
     }
 }

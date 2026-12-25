@@ -92,6 +92,7 @@ import type {
   QuickCaptureDraft,
   Task,
 } from "../../lib/api";
+import { getLocalDateString } from "../../stores/appStore";
 import { useFocusStore } from "../../stores/focusStore";
 import {
   DEFAULT_LOCAL_APPEARANCE,
@@ -489,6 +490,7 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     mockWindow.close.mockClear();
     mockApi.reminderDismiss.mockClear();
     mockApi.reminderActiveAlert.mockResolvedValueOnce(null);
+    mockApi.taskGet.mockResolvedValueOnce(makeTask("task-2", "站会提醒"));
     const view2 = render(<StrongAlertWindow />);
     await act(async () => {
       for (const cb of listeners.strongAlert) {
@@ -599,5 +601,100 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     await waitFor(() => {
       expect(mockApi.habitCheckin).toHaveBeenCalledWith("h-1", expect.any(String), 1);
     });
+  });
+
+  it("TodayWidget marks only past multi-day tasks overdue and sorts mixed timed/untimed tasks deterministically", async () => {
+    const today = getLocalDateString();
+    const shiftDate = (days: number) => {
+      const [y, m, d] = today.split("-").map(Number);
+      const dt = new Date(y, m - 1, d + days);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    };
+
+    const ongoingMulti = makeTask("ongoing-multi", "进行中跨天任务", {
+      priority: "medium",
+      start_date: shiftDate(-2),
+      end_date: shiftDate(2),
+      start_at: null,
+      sort_order: 1,
+    });
+    const pastMulti = makeTask("past-multi", "过期跨天任务", {
+      priority: "low",
+      start_date: shiftDate(-5),
+      end_date: shiftDate(-1),
+      start_at: null,
+      sort_order: 2,
+    });
+    const lateTimed = makeTask("timed-late", "晚间评审", {
+      priority: "medium",
+      start_date: today,
+      end_date: today,
+      start_at: new Date(2026, 11, 25, 16, 0, 0).getTime(),
+      sort_order: 0,
+    });
+    const earlyTimed = makeTask("timed-early", "晨间对齐", {
+      priority: "medium",
+      start_date: today,
+      end_date: today,
+      start_at: new Date(2026, 11, 25, 9, 0, 0).getTime(),
+      sort_order: 3,
+    });
+
+    mockApi.tasksList.mockResolvedValueOnce([ongoingMulti, lateTimed, pastMulti, earlyTimed]);
+    render(<TodayWidget />);
+
+    await screen.findByText("进行中跨天任务");
+    const rows = screen.getAllByTestId(/^today-widget-row-/);
+    expect(rows.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "today-widget-row-past-multi",
+      "today-widget-row-timed-early",
+      "today-widget-row-timed-late",
+      "today-widget-row-ongoing-multi",
+    ]);
+
+    expect(rows[0].textContent).toContain(`逾期 · ${shiftDate(-1)}`);
+    expect(rows[3].textContent).not.toContain("逾期");
+  });
+
+  it("PomodoroCapsule syncs remotely started 15-min long break kind and target duration", async () => {
+    const startedAtMs = Date.now() - 60_000;
+    mockApi.focusRuntimeGet.mockResolvedValueOnce({
+      active_session_id: null,
+      task_id: null,
+      title: "",
+      mode: "countdown",
+      phase: "break",
+      target_minutes: 25,
+      started_at_ms: startedAtMs,
+      is_running: true,
+      updated_at_ms: startedAtMs + 200,
+      break_kind: "long",
+      break_target_minutes: 15,
+    } satisfies FocusRuntimeSnapshot);
+
+    render(<PomodoroCapsule />);
+
+    expect(await screen.findByText("休息中")).toBeTruthy();
+    expect(useFocusStore.getState().activeBreakKind).toBe("long");
+    expect(useFocusStore.getState().breakTargetMinutes).toBe(15);
+    const clockText = screen.getByTestId("capsule-clock").textContent ?? "";
+    expect(clockText).toMatch(/^1[34]:[0-5]\d$/);
+  });
+
+  it("StrongAlertWindow surfaces taskGet errors instead of calling taskComplete", async () => {
+    mockApi.reminderActiveAlert.mockResolvedValueOnce(
+      makeAlert({ fire_key: "fire-err", task_id: "task-err", title: "重复任务提醒" }),
+    );
+    mockApi.taskGet.mockRejectedValueOnce(new Error("数据库读取失败"));
+
+    render(<StrongAlertWindow />);
+    expect(await screen.findByText("重复任务提醒")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "完成任务" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("数据库读取失败");
+    expect(mockApi.taskComplete).not.toHaveBeenCalled();
+    expect(mockApi.occurrenceComplete).not.toHaveBeenCalled();
+    expect(mockWindow.close).not.toHaveBeenCalled();
   });
 });

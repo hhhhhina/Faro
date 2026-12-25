@@ -138,7 +138,7 @@ export function QuickCaptureBar() {
           disabled={submitting}
           onChange={(e) => setRaw(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="输入待办（例如：明天下午3点-4点开会 高 #工作）"
+          placeholder="输入待办（例如：明天 15:00-16:00 开会 !高 #工作）"
           className="min-w-0 flex-1 bg-transparent text-sm font-medium outline-none"
           style={{ color: "var(--text-primary)" }}
         />

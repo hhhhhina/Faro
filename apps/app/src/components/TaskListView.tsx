@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bell,
@@ -122,6 +122,8 @@ export function TaskListView() {
   const [activeSubtaskParentId, setActiveSubtaskParentId] = useState<string | null>(null);
   const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState("");
   const [inlineSubtaskError, setInlineSubtaskError] = useState<string | null>(null);
+  const [inlineSubtaskSubmitting, setInlineSubtaskSubmitting] = useState(false);
+  const inlineSubtaskSubmittingRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const isTrash = activeView.key === "trash";
@@ -206,7 +208,9 @@ export function TaskListView() {
   async function handleInlineSubtaskSubmit(e: FormEvent, parentTask: Task) {
     e.preventDefault();
     const trimmed = inlineSubtaskTitle.trim();
-    if (!trimmed) return;
+    if (!trimmed || inlineSubtaskSubmittingRef.current) return;
+    inlineSubtaskSubmittingRef.current = true;
+    setInlineSubtaskSubmitting(true);
     setInlineSubtaskError(null);
     try {
       await createTask({
@@ -220,6 +224,9 @@ export function TaskListView() {
       setActiveSubtaskParentId(null);
     } catch (err) {
       setInlineSubtaskError(err instanceof Error ? err.message : String(err));
+    } finally {
+      inlineSubtaskSubmittingRef.current = false;
+      setInlineSubtaskSubmitting(false);
     }
   }
 
@@ -491,7 +498,7 @@ export function TaskListView() {
               />
               <button
                 type="submit"
-                disabled={!inlineSubtaskTitle.trim()}
+                disabled={inlineSubtaskSubmitting || !inlineSubtaskTitle.trim()}
                 className="dida-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white disabled:opacity-40"
                 style={{ backgroundColor: "var(--accent)" }}
               >

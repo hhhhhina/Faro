@@ -310,4 +310,33 @@ mod tests {
         assert_eq!(bare_hash.title, "学习 C #");
         assert_eq!(bare_hash.tags, vec!["语言"]);
     }
+
+    #[test]
+    fn quick_capture_widget_placeholder_examples_parse_cleanly() {
+        // Friday 2026-12-25 10:00 Asia/Shanghai
+        let now_ms = sh_ms(2026, 12, 25, 10, 0);
+
+        let today_widget =
+            parse_quick_capture("明天 15:00 开会 !高 #工作", now_ms, "Asia/Shanghai").unwrap();
+        assert_eq!(today_widget.title, "开会");
+        assert_eq!(today_widget.start_date.as_deref(), Some("2026-12-26"));
+        assert_eq!(today_widget.end_date, None);
+        assert_eq!(today_widget.start_at, Some(sh_ms(2026, 12, 26, 15, 0)));
+        assert_eq!(today_widget.end_at, None);
+        assert!(!today_widget.is_all_day);
+        assert_eq!(today_widget.priority, Priority::High);
+        assert_eq!(today_widget.tags, vec!["工作"]);
+
+        let quick_bar =
+            parse_quick_capture("明天 15:00-16:00 开会 !高 #工作", now_ms, "Asia/Shanghai")
+                .unwrap();
+        assert_eq!(quick_bar.title, "开会");
+        assert_eq!(quick_bar.start_date.as_deref(), Some("2026-12-26"));
+        assert_eq!(quick_bar.end_date, None);
+        assert_eq!(quick_bar.start_at, Some(sh_ms(2026, 12, 26, 15, 0)));
+        assert_eq!(quick_bar.end_at, Some(sh_ms(2026, 12, 26, 16, 0)));
+        assert!(!quick_bar.is_all_day);
+        assert_eq!(quick_bar.priority, Priority::High);
+        assert_eq!(quick_bar.tags, vec!["工作"]);
+    }
 }

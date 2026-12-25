@@ -116,14 +116,16 @@ export function StrongAlertWindow() {
     };
   }, []);
 
+  const alertFireKey = alert?.fire_key ?? null;
+
   useEffect(() => {
-    if (!alert) return;
+    if (!alertFireKey) return;
     playBellOnce();
     chimeTimerRef.current = window.setInterval(() => {
       playBellOnce();
     }, CHIME_INTERVAL_MS);
     return () => stopChime();
-  }, [alert?.fire_key, alert, playBellOnce, stopChime]);
+  }, [alertFireKey, playBellOnce, stopChime]);
 
   async function closeWindow() {
     if (!hasTauriRuntime()) return;
@@ -140,8 +142,11 @@ export function StrongAlertWindow() {
     setBusy(true);
     try {
       if (!alert.fire_key.startsWith("test::")) {
-        const existing = await api.taskGet(alert.task_id).catch(() => null);
-        if (existing?.recurrence_rule_json) {
+        const existing = await api.taskGet(alert.task_id);
+        if (!existing) {
+          throw new Error("未找到对应任务，无法完成");
+        }
+        if (existing.recurrence_rule_json) {
           await api.occurrenceComplete(
             alert.task_id,
             alert.occurrence_key,

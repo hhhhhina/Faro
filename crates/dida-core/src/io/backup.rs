@@ -759,6 +759,53 @@ fn load_ids(tx: &Transaction<'_>, table: &str) -> Result<HashSet<String>> {
     Ok(set)
 }
 
+fn load_task_parents(tx: &Transaction<'_>) -> Result<HashMap<String, (Option<String>, i64)>> {
+    let mut stmt = tx.prepare("SELECT id, parent_task_id, updated_at FROM tasks")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (id, parent_id, updated_at) = row?;
+        map.insert(id, (parent_id, updated_at));
+    }
+    Ok(map)
+}
+
+fn detect_parent_cycles(parents: &HashMap<&str, Option<&str>>) -> Result<()> {
+    let mut state: HashMap<&str, u8> = HashMap::with_capacity(parents.len());
+    for &start_id in parents.keys() {
+        if state.get(start_id).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut current = Some(start_id);
+        while let Some(id) = current {
+            match state.get(id).copied().unwrap_or(0) {
+                2 => break,
+                1 => {
+                    return Err(DidaError::Validation(format!(
+                        "cycle detected in merged task parent hierarchy at '{id}'"
+                    )));
+                }
+                _ => {
+                    state.insert(id, 1);
+                    chain.push(id);
+                    current = parents.get(id).copied().flatten();
+                }
+            }
+        }
+        for id in chain {
+            state.insert(id, 2);
+        }
+    }
+    Ok(())
+}
+
 fn validate_backup_refs_in_tx(
     tx: &Transaction<'_>,
     payload: &BackupPayload,
@@ -770,12 +817,12 @@ fn validate_backup_refs_in_tx(
     let mut tag_ids: HashSet<&str> = payload.tags.iter().map(|r| r.id.as_str()).collect();
     let mut habit_ids: HashSet<&str> = payload.habits.iter().map(|r| r.id.as_str()).collect();
 
-    let (ext_folders, ext_lists, ext_tasks, ext_tags, ext_habits) =
+    let (ext_folders, ext_lists, ext_task_parents, ext_tags, ext_habits) =
         if mode == BackupRestoreMode::Merge {
             (
                 load_ids(tx, "list_folders")?,
                 load_ids(tx, "lists")?,
-                load_ids(tx, "tasks")?,
+                load_task_parents(tx)?,
                 load_ids(tx, "tags")?,
                 load_ids(tx, "habits")?,
             )
@@ -783,14 +830,14 @@ fn validate_backup_refs_in_tx(
             (
                 HashSet::new(),
                 HashSet::new(),
-                HashSet::new(),
+                HashMap::new(),
                 HashSet::new(),
                 HashSet::new(),
             )
         };
     folder_ids.extend(ext_folders.iter().map(String::as_str));
     list_ids.extend(ext_lists.iter().map(String::as_str));
-    task_ids.extend(ext_tasks.iter().map(String::as_str));
+    task_ids.extend(ext_task_parents.keys().map(String::as_str));
     tag_ids.extend(ext_tags.iter().map(String::as_str));
     habit_ids.extend(ext_habits.iter().map(String::as_str));
 
@@ -877,6 +924,19 @@ fn validate_backup_refs_in_tx(
                 )));
             }
         }
+    }
+    if mode == BackupRestoreMode::Merge {
+        let mut effective_parents: HashMap<&str, Option<&str>> = ext_task_parents
+            .iter()
+            .map(|(id, (pid, _))| (id.as_str(), pid.as_deref()))
+            .collect();
+        for task in &payload.tasks {
+            let existing_updated_at = ext_task_parents.get(&task.id).map(|(_, ts)| *ts);
+            if should_apply_merge(existing_updated_at, task.updated_at) {
+                effective_parents.insert(task.id.as_str(), task.parent_task_id.as_deref());
+            }
+        }
+        detect_parent_cycles(&effective_parents)?;
     }
     Ok(())
 }
@@ -1962,6 +2022,54 @@ mod tests {
             Err(DidaError::Validation(_))
         ));
         assert_eq!(db.current_hlc(), hlc_before);
+    }
+
+    #[test]
+    fn merge_mode_rejects_cross_db_parent_cycle_without_writes_or_hlc_bump() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let task_a = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "A".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task_b = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "B".into(),
+                parent_task_id: Some(task_a.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let hlc_before = db.current_hlc();
+
+        // Incoming backup updates A so its parent becomes B (newer updated_at wins),
+        // creating cycle A -> B -> A across existing DB row B and incoming row A.
+        let cross_cycle = json!({
+            "schema_version": 1,
+            "exported_at_ms": 0,
+            "tasks": [
+                {
+                    "id": task_a.id, "parent_task_id": task_b.id, "root_task_id": task_b.id, "depth": 1,
+                    "list_id": null, "title": "A updated", "notes_md": "", "priority": 0,
+                    "status": "todo", "quadrant_override": null, "is_all_day": false,
+                    "start_date": null, "end_date": null, "start_at": null, "end_at": null,
+                    "timezone": null, "recurrence_rule_json": null, "sort_order": 0,
+                    "completed_at": null, "created_at": task_a.created_at, "updated_at": task_a.updated_at + 10_000, "deleted_at": null
+                }
+            ]
+        });
+
+        let err = import_full_backup_json(&db, &cross_cycle.to_string(), BackupRestoreMode::Merge)
+            .unwrap_err();
+        assert!(matches!(err, DidaError::Validation(_)));
+        assert_eq!(db.current_hlc(), hlc_before);
+        let reloaded_a = TaskRepo::get(&db, &task_a.id).unwrap();
+        assert_eq!(reloaded_a.parent_task_id, None);
+        assert_eq!(reloaded_a.title, "A");
     }
 
     #[test]

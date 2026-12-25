@@ -100,6 +100,8 @@ function toRuntimeSnapshot(state: FocusStoreState, updatedAtMs: number): FocusRu
         : null,
     is_running: isFocus || isBreak,
     updated_at_ms: updatedAtMs,
+    break_kind: isBreak ? (state.activeBreakKind ?? "short") : null,
+    break_target_minutes: isBreak ? state.breakTargetMinutes : null,
   };
 }
 
@@ -400,6 +402,21 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
     if (isBreak) {
       const startedAt = snapshot.started_at_ms ?? now;
       const breakElapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+      const remoteBreakKind: BreakKind =
+        snapshot.break_kind === "long"
+          ? "long"
+          : snapshot.break_kind === "short"
+            ? "short"
+            : (get().activeBreakKind ?? "short");
+      const rawBreakTarget = snapshot.break_target_minutes;
+      const safeBreakTarget =
+        typeof rawBreakTarget === "number" &&
+        Number.isFinite(rawBreakTarget) &&
+        rawBreakTarget > 0
+          ? Math.min(60, Math.max(1, Math.round(rawBreakTarget)))
+          : remoteBreakKind === "long"
+            ? get().longBreakMinutes
+            : get().shortBreakMinutes;
       set({
         phase: "break",
         mode: snapshot.mode,
@@ -407,7 +424,8 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
         activeSession: null,
         startedAtMs: null,
         elapsedSec: 0,
-        activeBreakKind: get().activeBreakKind ?? "short",
+        activeBreakKind: remoteBreakKind,
+        breakTargetMinutes: safeBreakTarget,
         breakRunning: true,
         breakStartedAtMs: startedAt,
         breakElapsedSec: breakElapsed,

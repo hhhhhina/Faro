@@ -1219,4 +1219,145 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     });
     expect(trigger.textContent).toContain("不重复");
   });
+
+  it("switches tasks cleanly by resetting CustomRecurrencePicker and guards Markdown todo promotion against blur/refresh races", async () => {
+    const taskA = makeTask({
+      id: "race-a",
+      title: "任务 A",
+      start_date: "2026-12-25",
+      notes_md: "- [ ] 子项1\n- [ ] 子项2\n保留说明",
+      updated_at: 1000,
+    });
+    const taskB = makeTask({
+      id: "race-b",
+      title: "任务 B",
+      start_date: "2026-12-26",
+      notes_md: "另一任务备注",
+      updated_at: 1000,
+    });
+
+    let resolveCreate!: (task: Task) => void;
+    mockApi.taskCreate.mockImplementation(
+      () =>
+        new Promise<Task>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    mockApi.taskUpdate.mockImplementation(async (id, patch) => ({
+      ...(id === "race-a" ? taskA : taskB),
+      ...patch,
+      updated_at: 3000,
+    }));
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.parent_task_id) return [];
+      return [taskA, taskB];
+    });
+
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [taskA, taskB],
+      selectedTaskId: "race-a",
+      selectedTaskFallback: taskA,
+      selectedTaskSubtasks: [],
+    });
+
+    render(<TaskDetailDrawer />);
+
+    // Open CustomRecurrencePicker on task A, then switch to task B -> popover closes cleanly
+    fireEvent.click(screen.getByRole("button", { name: /重复规则|设置重复规则/ }));
+    expect(await screen.findByRole("dialog", { name: "自定义重复" })).toBeTruthy();
+
+    act(() => {
+      useAppStore.setState({
+        selectedTaskId: "race-b",
+        selectedTaskFallback: taskB,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "自定义重复" })).toBeNull();
+    });
+
+    // Switch back to task A and promote Markdown todos while updated_at changes & blur fires mid-loop
+    act(() => {
+      useAppStore.setState({
+        selectedTaskId: "race-a",
+        selectedTaskFallback: taskA,
+      });
+    });
+    const notesBox = (await screen.findByPlaceholderText(/支持标题、列表/)) as HTMLTextAreaElement;
+    expect(notesBox.value).toBe(taskA.notes_md);
+
+    fireEvent.click(screen.getByRole("button", { name: /将 Markdown 待办转为子任务/ }));
+    // Simulate concurrent refresh bumping updated_at & textarea blur during promotion
+    act(() => {
+      useAppStore.setState({
+        tasks: [{ ...taskA, updated_at: 2000, notes_md: "- [ ] 子项1\n- [ ] 子项2\n保留说明" }, taskB],
+        selectedTaskFallback: { ...taskA, updated_at: 2000 },
+      });
+    });
+    fireEvent.blur(notesBox);
+    expect(mockApi.taskUpdate).not.toHaveBeenCalled();
+
+    // Resolve first createTask and second createTask
+    resolveCreate(makeTask({ id: "sub-1", parent_task_id: "race-a", title: "子项1" }));
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledTimes(2);
+    });
+    resolveCreate(makeTask({ id: "sub-2", parent_task_id: "race-a", title: "子项2" }));
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("race-a", {
+        notes_md: "保留说明",
+      });
+    });
+    expect(notesBox.value).toBe("保留说明");
+  });
+
+  it("renders PriorityPicker popover in document.body portal and flips upward near bottom viewport edge", async () => {
+    const task = makeTask({
+      id: "portal-prio",
+      title: "底部任务",
+      priority: "low",
+    });
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [task],
+    });
+
+    const originalRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute("aria-haspopup") === "true") {
+        return {
+          x: 860,
+          y: 730,
+          left: 860,
+          right: 940,
+          top: 730,
+          bottom: 758,
+          width: 80,
+          height: 28,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    };
+
+    try {
+      render(
+        <div className="overflow-hidden" data-testid="clipped-wrap">
+          <TaskListView />
+        </div>,
+      );
+
+      const trigger = screen.getByRole("button", { name: /^优先级：低/ });
+      fireEvent.click(trigger);
+
+      const popover = await screen.findByRole("group", { name: "选择优先级" });
+      expect(screen.getByTestId("clipped-wrap").contains(popover)).toBe(false);
+      expect(popover.parentElement).toBe(document.body);
+      expect(popover.getAttribute("data-side")).toBe("top");
+    } finally {
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
 });
