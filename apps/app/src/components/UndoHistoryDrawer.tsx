@@ -130,7 +130,7 @@ export function UndoHistoryDrawer() {
                       <div className="min-w-0 flex-1">
                         <div className="mb-1.5 flex items-center gap-1.5">
                           <span
-                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold uppercase"
                             style={{
                               backgroundColor: isCli
                                 ? "var(--accent-soft)"
@@ -144,14 +144,14 @@ export function UndoHistoryDrawer() {
                             {isCli ? "CLI" : "GUI"}
                           </span>
                           <span
-                            className="text-[11px]"
+                            className="text-[0.6875rem]"
                             style={{ color: "var(--text-tertiary)" }}
                           >
                             {formatTimestamp(entry.created_at)}
                           </span>
                           {isUndone && (
                             <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              className="rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
                               style={{
                                 backgroundColor: "var(--bg-hover)",
                                 color: "var(--text-tertiary)",
@@ -168,7 +168,7 @@ export function UndoHistoryDrawer() {
                           {entry.summary}
                         </p>
                         <p
-                          className="mt-1 truncate font-mono text-[10px]"
+                          className="mt-1 truncate font-mono text-[0.625rem]"
                           style={{ color: "var(--text-tertiary)" }}
                         >
                           {entry.batch_id}

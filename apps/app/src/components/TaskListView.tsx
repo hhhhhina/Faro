@@ -234,7 +234,7 @@ export function TaskListView() {
             aria-label={`完成任务 ${task.title}`}
             onClick={() => {
               if (!isTrash) {
-                void completeTask(task.id);
+                void completeTask(task.id).catch(() => {});
               }
             }}
             className="dida-transition mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40"
@@ -259,7 +259,7 @@ export function TaskListView() {
           >
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`text-[14px] leading-snug font-medium ${
+                className={`text-[0.875rem] leading-snug font-medium ${
                   task.status === "done" ? "line-through opacity-55" : ""
                 }`}
                 style={{ color: "var(--text-primary)" }}
@@ -268,7 +268,7 @@ export function TaskListView() {
               </span>
               {task.priority !== "none" && (
                 <span
-                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
                   style={{
                     color: PRIORITY_COLOR[task.priority],
                     backgroundColor: "var(--bg-hover)",
@@ -286,7 +286,7 @@ export function TaskListView() {
               subtaskStats ||
               task.tags.length > 0) && (
               <div
-                className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]"
+                className="mt-1.5 flex flex-wrap items-center gap-2 text-[0.6875rem]"
                 style={{ color: "var(--text-secondary)" }}
               >
                 {dueBadge && (
@@ -351,7 +351,7 @@ export function TaskListView() {
               <button
                 type="button"
                 aria-label={`恢复任务 ${task.title}`}
-                onClick={() => void restoreTask(task.id)}
+                onClick={() => void restoreTask(task.id).catch(() => {})}
                 className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
                 style={{
                   backgroundColor: "var(--accent-soft)",
@@ -365,7 +365,7 @@ export function TaskListView() {
               <button
                 type="button"
                 aria-label={`删除任务 ${task.title}`}
-                onClick={() => void deleteTask(task.id)}
+                onClick={() => void deleteTask(task.id).catch(() => {})}
                 className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
                 style={{ color: "var(--text-tertiary)" }}
               >

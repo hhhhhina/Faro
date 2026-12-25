@@ -150,7 +150,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
       >
         <div data-tauri-drag-region className="flex items-center gap-2">
           <span
-            className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[11px] font-bold text-white"
+            className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
             D
@@ -206,7 +206,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                   key={item.view.key}
                   type="button"
                   onClick={() => void setActiveView(item.view)}
-                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-[13px] font-medium"
+                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-[0.8125rem] font-medium"
                   style={{
                     borderRadius: "var(--radius-control)",
                     backgroundColor: active ? "var(--accent-soft)" : "transparent",
@@ -224,7 +224,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
         <div className="mt-5">
           <div className="mb-1.5 flex items-center justify-between px-2.5">
             <span
-              className="text-[11px] font-semibold tracking-wider uppercase"
+              className="text-[0.6875rem] font-semibold tracking-wider uppercase"
               style={{ color: "var(--text-tertiary)" }}
             >
               清单
@@ -257,7 +257,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                 className="control-surface w-full px-2.5 py-1.5 text-xs"
               />
               {listError && (
-                <p className="mt-1 px-1 text-[11px] text-rose-500">{listError}</p>
+                <p className="mt-1 px-1 text-[0.6875rem] text-rose-500">{listError}</p>
               )}
             </form>
           )}
@@ -271,7 +271,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                   key={list.id}
                   type="button"
                   onClick={() => void setActiveView(targetView)}
-                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px]"
+                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem]"
                   style={{
                     borderRadius: "var(--radius-control)",
                     backgroundColor: active ? "var(--accent-soft)" : "transparent",
@@ -309,7 +309,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                 key={item.view.key}
                 type="button"
                 onClick={() => void setActiveView(item.view)}
-                className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px]"
+                className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem]"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: active ? "var(--accent-soft)" : "transparent",
@@ -343,7 +343,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
           <span>撤销历史</span>
           {pendingUndoCount > 0 && (
             <span
-              className="rounded-full px-1.5 py-0.5 text-[10px] leading-none text-white"
+              className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none text-white"
               style={{ backgroundColor: "var(--accent)" }}
             >
               {pendingUndoCount}

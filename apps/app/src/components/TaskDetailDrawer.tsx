@@ -153,7 +153,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       tokens.push(
         <code
           key={key++}
-          className="rounded px-1 py-0.5 font-mono text-[12px]"
+          className="rounded px-1 py-0.5 font-mono text-[0.75rem]"
           style={{ backgroundColor: "var(--bg-hover)" }}
         >
           {raw.slice(1, -1)}
@@ -294,11 +294,14 @@ function MarkdownPreview({ content }: { content: string }) {
 
 export function TaskDetailDrawer() {
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
+  const selectedTaskFallback = useAppStore((s) => s.selectedTaskFallback);
+  const selectedTaskSubtasks = useAppStore((s) => s.selectedTaskSubtasks);
   const tasks = useAppStore((s) => s.tasks);
   const eisenhowerItems = useAppStore((s) => s.eisenhowerItems);
   const lists = useAppStore((s) => s.lists);
   const todayDate = useAppStore((s) => s.todayDate);
   const selectTask = useAppStore((s) => s.selectTask);
+  const refreshSelectedSubtasks = useAppStore((s) => s.refreshSelectedSubtasks);
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const completeTask = useAppStore((s) => s.completeTask);
@@ -310,8 +313,10 @@ export function TaskDetailDrawer() {
     const fromTasks = tasks.find((t) => t.id === selectedTaskId);
     if (fromTasks) return fromTasks;
     const fromMatrix = eisenhowerItems.find((i) => i.task.id === selectedTaskId);
-    return fromMatrix?.task ?? null;
-  }, [selectedTaskId, tasks, eisenhowerItems]);
+    if (fromMatrix) return fromMatrix.task;
+    if (selectedTaskFallback?.id === selectedTaskId) return selectedTaskFallback;
+    return selectedTaskSubtasks.find((t) => t.id === selectedTaskId) ?? null;
+  }, [selectedTaskId, tasks, eisenhowerItems, selectedTaskFallback, selectedTaskSubtasks]);
 
   const [titleDraft, setTitleDraft] = useState("");
   const [notesDraft, setNotesDraft] = useState("");
@@ -344,12 +349,18 @@ export function TaskDetailDrawer() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [task, selectTask]);
 
+  const isDeleted = Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
+
+  useEffect(() => {
+    if (!task) return;
+    void refreshSelectedSubtasks(task.id, isDeleted);
+  }, [task?.id, isDeleted, refreshSelectedSubtasks]);
+
   if (!task) return null;
 
-  const isDeleted = task.deleted_at !== null || task.status === "deleted";
   const recurrenceRule = parseRecurrenceRule(task.recurrence_rule_json);
   const recurrenceType: RecurrenceType = recurrenceRule?.type ?? "none";
-  const directSubtasks = tasks.filter((t) => t.parent_task_id === task.id);
+  const directSubtasks = selectedTaskSubtasks;
 
   async function patchTask(patch: UpdateTaskInput) {
     if (!task || isDeleted) return;
@@ -488,7 +499,13 @@ export function TaskDetailDrawer() {
             type="button"
             disabled={isDeleted}
             aria-label={`完成任务 ${task.title}`}
-            onClick={() => void completeTask(task.id)}
+            onClick={() => {
+              if (!isDeleted) {
+                void completeTask(task.id).catch((err) =>
+                  setError(err instanceof Error ? err.message : String(err)),
+                );
+              }
+            }}
             className="dida-transition flex h-5 w-5 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40"
             style={{
               borderColor: task.status === "done" ? "var(--accent)" : "var(--text-tertiary)",
@@ -503,7 +520,7 @@ export function TaskDetailDrawer() {
           </span>
           {saveState && (
             <span
-              className="rounded-full px-1.5 py-0.5 text-[10px]"
+              className="rounded-full px-1.5 py-0.5 text-[0.625rem]"
               style={{
                 backgroundColor: "var(--accent-soft)",
                 color: "var(--accent)",
@@ -518,7 +535,11 @@ export function TaskDetailDrawer() {
           {isDeleted ? (
             <button
               type="button"
-              onClick={() => void restoreTask(task.id)}
+              onClick={() =>
+                void restoreTask(task.id).catch((err) =>
+                  setError(err instanceof Error ? err.message : String(err)),
+                )
+              }
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
             >
@@ -529,7 +550,11 @@ export function TaskDetailDrawer() {
             <button
               type="button"
               aria-label="移入回收站"
-              onClick={() => void deleteTask(task.id)}
+              onClick={() =>
+                void deleteTask(task.id).catch((err) =>
+                  setError(err instanceof Error ? err.message : String(err)),
+                )
+              }
               className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
               style={{ color: "var(--text-secondary)" }}
             >
@@ -696,7 +721,7 @@ export function TaskDetailDrawer() {
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+              <label className="mb-1 block text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
                 开始日期
               </label>
               <input
@@ -710,7 +735,7 @@ export function TaskDetailDrawer() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+              <label className="mb-1 block text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
                 结束日期
               </label>
               <input
@@ -729,7 +754,7 @@ export function TaskDetailDrawer() {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label
-                  className="mb-1 flex items-center gap-1 text-[11px]"
+                  className="mb-1 flex items-center gap-1 text-[0.6875rem]"
                   style={{ color: "var(--text-tertiary)" }}
                 >
                   <Clock size={10} />
@@ -745,7 +770,7 @@ export function TaskDetailDrawer() {
               </div>
               <div>
                 <label
-                  className="mb-1 flex items-center gap-1 text-[11px]"
+                  className="mb-1 flex items-center gap-1 text-[0.6875rem]"
                   style={{ color: "var(--text-tertiary)" }}
                 >
                   <Clock size={10} />
@@ -774,7 +799,7 @@ export function TaskDetailDrawer() {
                   end_at: null,
                 })
               }
-              className="text-[11px] underline opacity-75 hover:opacity-100"
+              className="text-[0.6875rem] underline opacity-75 hover:opacity-100"
               style={{ color: "var(--text-secondary)" }}
             >
               清除日期与时间
@@ -799,7 +824,7 @@ export function TaskDetailDrawer() {
               type="button"
               disabled={isDeleted}
               onClick={() => void handleAddReminder()}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
             >
               <Plus size={11} />
@@ -808,8 +833,16 @@ export function TaskDetailDrawer() {
           </div>
 
           <div className="space-y-2">
+            {task.is_all_day && task.reminders.length > 0 && (
+              <p
+                className="text-[0.6875rem]"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                全天任务按固定时刻提醒
+              </p>
+            )}
             {task.reminders.map((rem, idx) => {
-              const useFixed = rem.fixed_time !== null;
+              const useFixed = task.is_all_day || rem.fixed_time !== null;
               return (
                 <div
                   key={rem.id}
@@ -827,7 +860,7 @@ export function TaskDetailDrawer() {
                         mode: e.target.value as ReminderMode,
                       })
                     }
-                    className="control-surface px-1.5 py-1 text-[11px]"
+                    className="control-surface px-1.5 py-1 text-[0.6875rem]"
                   >
                     {REMINDER_MODES.map((m) => (
                       <option key={m.value} value={m.value}>
@@ -837,7 +870,8 @@ export function TaskDetailDrawer() {
                   </select>
 
                   <select
-                    disabled={isDeleted}
+                    disabled={isDeleted || task.is_all_day}
+                    aria-label="提醒触发方式"
                     value={useFixed ? "fixed" : "offset"}
                     onChange={(e) =>
                       void handleUpdateReminder(
@@ -847,9 +881,9 @@ export function TaskDetailDrawer() {
                           : { fixed_time: null, offset_minutes: -15 },
                       )
                     }
-                    className="control-surface px-1.5 py-1 text-[11px]"
+                    className="control-surface px-1.5 py-1 text-[0.6875rem] disabled:opacity-70"
                   >
-                    <option value="offset">提前偏移</option>
+                    {!task.is_all_day && <option value="offset">提前偏移</option>}
                     <option value="fixed">固定时刻</option>
                   </select>
 
@@ -863,7 +897,7 @@ export function TaskDetailDrawer() {
                           fixed_time: e.target.value || "09:00",
                         })
                       }
-                      className="control-surface px-1.5 py-1 text-[11px]"
+                      className="control-surface px-1.5 py-1 text-[0.6875rem]"
                     />
                   ) : (
                     <select
@@ -874,7 +908,7 @@ export function TaskDetailDrawer() {
                           offset_minutes: parseInt(e.target.value, 10),
                         })
                       }
-                      className="control-surface px-1.5 py-1 text-[11px]"
+                      className="control-surface px-1.5 py-1 text-[0.6875rem]"
                     >
                       {OFFSET_PRESETS.map((p) => (
                         <option key={p.value} value={p.value}>
@@ -1355,9 +1389,16 @@ export function TaskDetailDrawer() {
               >
                 <button
                   type="button"
+                  disabled={isDeleted}
                   aria-label={`完成子任务 ${sub.title}`}
-                  onClick={() => void completeTask(sub.id)}
-                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
+                  onClick={() => {
+                    if (!isDeleted) {
+                      void completeTask(sub.id).catch((err) =>
+                        setError(err instanceof Error ? err.message : String(err)),
+                      );
+                    }
+                  }}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border disabled:opacity-40"
                   style={{
                     borderColor: sub.status === "done" ? "var(--accent)" : "var(--text-tertiary)",
                     backgroundColor: sub.status === "done" ? "var(--accent)" : "transparent",
@@ -1414,7 +1455,7 @@ export function TaskDetailDrawer() {
               <button
                 type="button"
                 onClick={() => setNotesMode("edit")}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                 style={{
                   backgroundColor: notesMode === "edit" ? "var(--bg-elevated)" : "transparent",
                   color: notesMode === "edit" ? "var(--text-primary)" : "var(--text-tertiary)",
@@ -1426,7 +1467,7 @@ export function TaskDetailDrawer() {
               <button
                 type="button"
                 onClick={() => setNotesMode("preview")}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                 style={{
                   backgroundColor: notesMode === "preview" ? "var(--bg-elevated)" : "transparent",
                   color: notesMode === "preview" ? "var(--text-primary)" : "var(--text-tertiary)",

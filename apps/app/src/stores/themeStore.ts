@@ -180,6 +180,12 @@ export function applyCssTokensToRoot(
   const preset = resolvePreset(theme);
   const resolvedMode = resolveColorMode(theme.color_mode);
   const isDark = resolvedMode === "dark";
+  const palettePreset =
+    preset.color_mode === resolvedMode
+      ? preset
+      : isDark
+        ? THEME_PRESETS.find((item) => item.id === "obsidian-dark") ?? THEME_PRESETS[1]
+        : THEME_PRESETS.find((item) => item.id === "mist-light") ?? THEME_PRESETS[0];
   const radius = RADIUS_TOKENS[theme.corner_radius] ?? RADIUS_TOKENS.standard;
   const density = DENSITY_TOKENS[theme.density] ?? DENSITY_TOKENS.comfortable;
   const fontScale = clamp(theme.font_scale, 0.85, 1.35);
@@ -188,17 +194,18 @@ export function applyCssTokensToRoot(
   const dimOpacity = clamp(localAppearance.background_dim_opacity, 0, 1);
   const accentRgb = hexToRgbTuple(theme.accent_color);
 
-  root.setAttribute("data-theme", preset.id);
+  root.setAttribute("data-theme", palettePreset.id);
+  root.setAttribute("data-preset-id", preset.id);
   root.setAttribute("data-color-mode", resolvedMode);
   root.setAttribute("data-density", theme.density);
   root.setAttribute("data-corner-radius", theme.corner_radius);
 
   root.style.setProperty(
     "--bg-surface",
-    surfaceWithOpacity(preset.surface_bg, Math.max(0.35, windowOpacity)),
+    surfaceWithOpacity(palettePreset.surface_bg, Math.max(0.35, windowOpacity)),
   );
-  root.style.setProperty("--bg-surface-solid", preset.surface_bg);
-  root.style.setProperty("--bg-glass", preset.card_bg);
+  root.style.setProperty("--bg-surface-solid", palettePreset.surface_bg);
+  root.style.setProperty("--bg-glass", palettePreset.card_bg);
   root.style.setProperty(
     "--bg-glass-strong",
     isDark ? "rgba(18, 24, 36, 0.90)" : "rgba(255, 255, 255, 0.90)",
@@ -208,6 +215,10 @@ export function applyCssTokensToRoot(
     isDark ? "rgba(30, 38, 54, 0.88)" : "rgba(255, 255, 255, 0.94)",
   );
   root.style.setProperty(
+    "--bg-hover",
+    isDark ? "rgba(248, 250, 252, 0.06)" : "rgba(15, 23, 42, 0.045)",
+  );
+  root.style.setProperty(
     "--border-subtle",
     isDark ? "rgba(248, 250, 252, 0.09)" : "rgba(15, 23, 42, 0.08)",
   );
@@ -215,11 +226,11 @@ export function applyCssTokensToRoot(
     "--border-strong",
     isDark ? "rgba(248, 250, 252, 0.16)" : "rgba(15, 23, 42, 0.14)",
   );
-  root.style.setProperty("--text-primary", preset.text_primary);
-  root.style.setProperty("--text-secondary", preset.text_secondary);
+  root.style.setProperty("--text-primary", palettePreset.text_primary);
+  root.style.setProperty("--text-secondary", palettePreset.text_secondary);
   root.style.setProperty(
     "--text-tertiary",
-    isDark ? "#64748b" : preset.text_secondary,
+    isDark ? "#64748b" : palettePreset.text_secondary,
   );
   root.style.setProperty("--blur-radius", `${Math.max(12, Math.round(blurPx * 0.8 + 10))}px`);
   root.style.setProperty("--accent", theme.accent_color);

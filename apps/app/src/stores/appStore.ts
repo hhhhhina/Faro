@@ -79,6 +79,17 @@ export function isTaskListView(view: ActiveView): boolean {
   );
 }
 
+let refreshSeq = 0;
+let subtaskSeq = 0;
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function isTaskDeleted(task: Task | undefined | null): boolean {
+  return Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
+}
+
 export interface AppStoreState {
   activeView: ActiveView;
   tasks: Task[];
@@ -87,6 +98,8 @@ export interface AppStoreState {
   eisenhowerItems: EisenhowerTaskItem[];
   undoHistory: BatchUndoEntry[];
   selectedTaskId: string | null;
+  selectedTaskFallback: Task | null;
+  selectedTaskSubtasks: Task[];
   undoDrawerOpen: boolean;
   settingsDrawerOpen: boolean;
   todayDate: string;
@@ -99,6 +112,7 @@ export interface AppStoreState {
   setUndoDrawerOpen: (open: boolean) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
   refreshAll: () => Promise<void>;
+  refreshSelectedSubtasks: (taskId: string, includeDeleted?: boolean) => Promise<void>;
   refreshUndoHistory: () => Promise<void>;
   createList: (name: string, color?: string | null) => Promise<List>;
   deleteList: (id: string) => Promise<void>;
@@ -120,6 +134,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   eisenhowerItems: [],
   undoHistory: [],
   selectedTaskId: null,
+  selectedTaskFallback: null,
+  selectedTaskSubtasks: [],
   undoDrawerOpen: false,
   settingsDrawerOpen: false,
   todayDate: getLocalDateString(),
@@ -132,7 +148,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().refreshAll();
   },
 
-  selectTask: (id) => set({ selectedTaskId: id }),
+  selectTask: (id) => {
+    if (!id) {
+      subtaskSeq += 1;
+      set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
+      return;
+    }
+    const state = get();
+    const knownTask =
+      state.tasks.find((t) => t.id === id) ??
+      state.eisenhowerItems.find((i) => i.task.id === id)?.task ??
+      state.selectedTaskSubtasks.find((t) => t.id === id) ??
+      null;
+    set({
+      selectedTaskId: id,
+      selectedTaskFallback: knownTask,
+      selectedTaskSubtasks: [],
+    });
+    void get().refreshSelectedSubtasks(id, isTaskDeleted(knownTask));
+  },
+
   setUndoDrawerOpen: (open) => {
     set({ undoDrawerOpen: open });
     if (open) {
@@ -143,32 +178,79 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   clearError: () => set({ error: null }),
 
   refreshAll: async () => {
-    const { activeView, timezone } = get();
+    const seq = ++refreshSeq;
+    const { activeView, timezone, selectedTaskId, tasks: prevTasks, eisenhowerItems: prevMatrix, selectedTaskFallback } = get();
     const todayDate = getLocalDateString();
     set({ loading: true, error: null, todayDate });
     try {
       const listFilter = getTaskFilterForView(activeView, todayDate, timezone);
-      const [listTree, tasks, undoHistory, eisenhowerItems] = await Promise.all([
+      const selectedKnown =
+        selectedTaskId
+          ? prevTasks.find((t) => t.id === selectedTaskId) ??
+            prevMatrix.find((i) => i.task.id === selectedTaskId)?.task ??
+            selectedTaskFallback
+          : null;
+      const [listTree, tasks, undoHistory, eisenhowerItems, selectedTaskSubtasks] = await Promise.all([
         api.listsAll(),
         api.tasksList(listFilter),
         api.undoHistory(30),
         activeView.key === "eisenhower"
           ? api.eisenhowerList(null, timezone)
           : Promise.resolve(get().eisenhowerItems),
+        selectedTaskId
+          ? api.tasksList({
+              parent_task_id: selectedTaskId,
+              include_done: true,
+              include_deleted: isTaskDeleted(selectedKnown),
+              timezone,
+            })
+          : Promise.resolve([]),
       ]);
+      if (seq !== refreshSeq) return;
+      const stillSelectedId = get().selectedTaskId;
+      const refreshedFallback =
+        stillSelectedId && stillSelectedId === selectedTaskId
+          ? tasks.find((t) => t.id === stillSelectedId) ??
+            eisenhowerItems.find((i) => i.task.id === stillSelectedId)?.task ??
+            get().selectedTaskFallback
+          : get().selectedTaskFallback;
       set({
         folders: listTree.folders,
         lists: listTree.lists,
         tasks,
         undoHistory,
         eisenhowerItems,
+        selectedTaskFallback: refreshedFallback,
+        selectedTaskSubtasks:
+          stillSelectedId && stillSelectedId === selectedTaskId
+            ? selectedTaskSubtasks
+            : get().selectedTaskSubtasks,
         loading: false,
       });
     } catch (err) {
+      if (seq !== refreshSeq) return;
       set({
         loading: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
       });
+    }
+  },
+
+  refreshSelectedSubtasks: async (taskId, includeDeleted = false) => {
+    const seq = ++subtaskSeq;
+    const { timezone } = get();
+    try {
+      const subtasks = await api.tasksList({
+        parent_task_id: taskId,
+        include_done: true,
+        include_deleted: includeDeleted,
+        timezone,
+      });
+      if (seq !== subtaskSeq || get().selectedTaskId !== taskId) return;
+      set({ selectedTaskSubtasks: subtasks });
+    } catch (err) {
+      if (seq !== subtaskSeq || get().selectedTaskId !== taskId) return;
+      set({ error: errorMessage(err) });
     }
   },
 
@@ -177,75 +259,130 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const undoHistory = await api.undoHistory(30);
       set({ undoHistory });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      set({ error: errorMessage(err) });
     }
   },
 
   createList: async (name, color = "#3b82f6") => {
-    const list = await api.listCreate({
-      name,
-      color,
-      sort_order: get().lists.length,
-    });
-    await get().refreshAll();
-    return list;
+    try {
+      const list = await api.listCreate({
+        name,
+        color,
+        sort_order: get().lists.length,
+      });
+      await get().refreshAll();
+      return list;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 
   deleteList: async (id) => {
-    await api.listDelete(id);
-    const { activeView } = get();
-    if (activeView.key === "list" && activeView.listId === id) {
-      set({ activeView: { key: "inbox" } });
+    try {
+      await api.listDelete(id);
+      const { activeView } = get();
+      if (activeView.key === "list" && activeView.listId === id) {
+        set({ activeView: { key: "inbox" } });
+      }
+      await get().refreshAll();
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
     }
-    await get().refreshAll();
   },
 
   createTask: async (input) => {
-    const task = await api.taskCreate({
-      ...input,
-      timezone: input.timezone ?? get().timezone,
-    });
-    await get().refreshAll();
-    return task;
+    try {
+      const task = await api.taskCreate({
+        ...input,
+        timezone: input.timezone ?? get().timezone,
+      });
+      if (input.parent_task_id && input.parent_task_id === get().selectedTaskId) {
+        set((state) => ({
+          selectedTaskSubtasks: state.selectedTaskSubtasks.some((t) => t.id === task.id)
+            ? state.selectedTaskSubtasks
+            : [...state.selectedTaskSubtasks, task],
+        }));
+      }
+      await get().refreshAll();
+      return task;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 
   updateTask: async (id, input) => {
-    const updated = await api.taskUpdate(id, input);
-    set((state) => ({
-      tasks: state.tasks.map((t) => (t.id === id ? updated : t)),
-      eisenhowerItems: state.eisenhowerItems.map((item) =>
-        item.task.id === id
-          ? {
-              task: updated,
-              quadrant:
-                input.quadrant_override !== undefined && input.quadrant_override !== null
-                  ? input.quadrant_override
-                  : item.quadrant,
-            }
-          : item,
-      ),
-    }));
-    await get().refreshAll();
-    return updated;
+    try {
+      const updated = await api.taskUpdate(id, input);
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.id === id ? updated : t)),
+        selectedTaskFallback:
+          state.selectedTaskFallback?.id === id ? updated : state.selectedTaskFallback,
+        selectedTaskSubtasks: state.selectedTaskSubtasks.map((t) =>
+          t.id === id ? updated : t,
+        ),
+        eisenhowerItems: state.eisenhowerItems.map((item) =>
+          item.task.id === id
+            ? {
+                task: updated,
+                quadrant:
+                  input.quadrant_override !== undefined && input.quadrant_override !== null
+                    ? input.quadrant_override
+                    : item.quadrant,
+              }
+            : item,
+        ),
+      }));
+      await get().refreshAll();
+      return updated;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 
   completeTask: async (id) => {
-    const completed = await api.taskComplete(id);
-    await get().refreshAll();
-    return completed;
+    try {
+      const completed = await api.taskComplete(id);
+      set((state) => ({
+        selectedTaskFallback:
+          state.selectedTaskFallback?.id === id ? completed : state.selectedTaskFallback,
+        selectedTaskSubtasks: state.selectedTaskSubtasks.map((t) =>
+          t.id === id ? completed : t,
+        ),
+      }));
+      await get().refreshAll();
+      return completed;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 
   deleteTask: async (id) => {
-    await api.taskDelete(id);
-    if (get().selectedTaskId === id) {
-      set({ selectedTaskId: null });
+    try {
+      await api.taskDelete(id);
+      if (get().selectedTaskId === id) {
+        subtaskSeq += 1;
+        set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
+      }
+      await get().refreshAll();
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
     }
-    await get().refreshAll();
   },
 
   restoreTask: async (id) => {
-    await api.taskRestore(id);
-    await get().refreshAll();
+    try {
+      await api.taskRestore(id);
+      await get().refreshAll();
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 
   moveTaskQuadrant: async (id, quadrant) => {
@@ -253,8 +390,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   undoBatch: async (batchId = null) => {
-    const summary = await api.undoBatch(batchId);
-    await get().refreshAll();
-    return summary;
+    try {
+      const summary = await api.undoBatch(batchId);
+      await get().refreshAll();
+      return summary;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
   },
 }));

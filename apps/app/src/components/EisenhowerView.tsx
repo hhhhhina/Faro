@@ -104,7 +104,7 @@ export function EisenhowerView() {
     const taskId = fromTransfer || draggingIdRef.current;
     draggingIdRef.current = null;
     if (!taskId) return;
-    void moveTaskQuadrant(taskId, target);
+    void moveTaskQuadrant(taskId, target).catch(() => {});
   }
 
   return (
@@ -167,14 +167,14 @@ export function EisenhowerView() {
                     {q.title}
                   </h2>
                   <span
-                    className="text-[11px]"
+                    className="text-[0.6875rem]"
                     style={{ color: "var(--text-tertiary)" }}
                   >
                     {q.subtitle}
                   </span>
                 </div>
                 <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{ backgroundColor: q.tint, color: q.text }}
                 >
                   {items.length}
@@ -201,7 +201,7 @@ export function EisenhowerView() {
                     <button
                       type="button"
                       aria-label={`完成任务 ${task.title}`}
-                      onClick={() => void completeTask(task.id)}
+                      onClick={() => void completeTask(task.id).catch(() => {})}
                       className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.75px]"
                       style={{
                         borderColor: PRIORITY_DOT[task.priority],
@@ -217,14 +217,14 @@ export function EisenhowerView() {
                       className="min-w-0 flex-1 text-left"
                     >
                       <p
-                        className="truncate text-[13px] font-medium"
+                        className="truncate text-[0.8125rem] font-medium"
                         style={{ color: "var(--text-primary)" }}
                       >
                         {task.title}
                       </p>
                       {(task.start_date || task.quadrant_override) && (
                         <div
-                          className="mt-1 flex items-center gap-2 text-[11px]"
+                          className="mt-1 flex items-center gap-2 text-[0.6875rem]"
                           style={{ color: "var(--text-tertiary)" }}
                         >
                           {task.start_date && (
@@ -235,7 +235,7 @@ export function EisenhowerView() {
                           )}
                           {task.quadrant_override && (
                             <span
-                              className="rounded px-1 py-0.5 text-[10px]"
+                              className="rounded px-1 py-0.5 text-[0.625rem]"
                               style={{ backgroundColor: q.tint, color: q.text }}
                             >
                               手动归类
@@ -250,7 +250,7 @@ export function EisenhowerView() {
                         type="button"
                         title="恢复自动归类"
                         aria-label={`恢复自动归类 ${task.title}`}
-                        onClick={() => void moveTaskQuadrant(task.id, null)}
+                        onClick={() => void moveTaskQuadrant(task.id, null).catch(() => {})}
                         className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ color: "var(--text-tertiary)" }}
                       >

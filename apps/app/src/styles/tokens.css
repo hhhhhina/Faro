@@ -67,7 +67,8 @@
   --border-strong: rgba(15, 23, 42, 0.14);
 }
 
-[data-theme="obsidian-dark"] {
+[data-theme="obsidian-dark"],
+[data-color-mode="dark"] {
   --bg-surface-solid: #0b0f17;
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
@@ -110,11 +111,15 @@
   --border-strong: rgba(20, 41, 34, 0.14);
 }
 
+html {
+  font-size: calc(16px * var(--font-scale, 1));
+}
+
 .app-shell-root {
   position: relative;
   overflow: hidden;
   font-family: var(--font-sans);
-  font-size: calc(14px * var(--font-scale));
+  font-size: 0.875rem;
   color: var(--text-primary);
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);

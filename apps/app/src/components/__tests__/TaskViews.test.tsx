@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mockApi = vi.hoisted(() => ({
   listsAll: vi.fn(),
@@ -55,8 +55,10 @@ import { useThemeStore } from "../../stores/themeStore";
 import { useAppStore } from "../../stores/appStore";
 import { Sidebar } from "../Sidebar";
 import { TaskListView } from "../TaskListView";
+import { TaskDetailDrawer } from "../TaskDetailDrawer";
 import { EisenhowerView } from "../EisenhowerView";
 import { UndoHistoryDrawer } from "../UndoHistoryDrawer";
+import { applyCssTokensToRoot, DEFAULT_LOCAL_APPEARANCE } from "../../stores/themeStore";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -138,6 +140,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       eisenhowerItems: [],
       undoHistory: [],
       selectedTaskId: null,
+      selectedTaskFallback: null,
+      selectedTaskSubtasks: [],
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
       todayDate: "2026-12-25",
@@ -338,6 +342,216 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     await waitFor(() => {
       expect(mockApi.undoBatch).toHaveBeenCalledWith("batch-cli-001");
+    });
+  });
+
+  it("keeps surface and text contrast coherent when mist-light + system resolves to dark OS (and vice versa)", () => {
+    const originalMatchMedia = window.matchMedia;
+    const mockMatchMedia = (matchesDark: boolean) =>
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("prefers-color-scheme: dark") ? matchesDark : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+    try {
+      window.matchMedia = mockMatchMedia(true);
+      applyCssTokensToRoot(
+        {
+          preset_id: "mist-light",
+          color_mode: "system",
+          accent_color: "#22c55e",
+          corner_radius: "standard",
+          font_scale: 1.2,
+          density: "comfortable",
+          visible_modules: {
+            today: true,
+            next_7_days: true,
+            calendar: true,
+            eisenhower: true,
+            habits: true,
+            pomodoro: true,
+          },
+        },
+        DEFAULT_LOCAL_APPEARANCE,
+      );
+
+      const root = document.documentElement;
+      expect(root.getAttribute("data-color-mode")).toBe("dark");
+      expect(root.getAttribute("data-theme")).toBe("obsidian-dark");
+      expect(root.getAttribute("data-preset-id")).toBe("mist-light");
+      expect(root.style.getPropertyValue("--bg-surface-solid")).toBe("#0b0f17");
+      expect(root.style.getPropertyValue("--text-primary")).toBe("#f8fafc");
+      expect(root.style.getPropertyValue("--accent")).toBe("#22c55e");
+      expect(root.style.getPropertyValue("--font-scale")).toBe("1.2");
+
+      // Inverse clash: obsidian-dark paired with explicit light color_mode
+      applyCssTokensToRoot(
+        {
+          preset_id: "obsidian-dark",
+          color_mode: "light",
+          accent_color: "#6366f1",
+          corner_radius: "standard",
+          font_scale: 1.0,
+          density: "comfortable",
+          visible_modules: {
+            today: true,
+            next_7_days: true,
+            calendar: true,
+            eisenhower: true,
+            habits: true,
+            pomodoro: true,
+          },
+        },
+        DEFAULT_LOCAL_APPEARANCE,
+      );
+      expect(root.getAttribute("data-color-mode")).toBe("light");
+      expect(root.getAttribute("data-theme")).toBe("mist-light");
+      expect(root.style.getPropertyValue("--bg-surface-solid")).toBe("#f6f8fb");
+      expect(root.style.getPropertyValue("--text-primary")).toBe("#0f172a");
+      expect(root.style.getPropertyValue("--accent")).toBe("#6366f1");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("loads TaskDetailDrawer subtasks independently of active view, restricts all-day reminders to fixed time, and handles deleted task state", async () => {
+    const parent = makeTask({
+      id: "parent-today",
+      title: "年度复盘",
+      is_all_day: true,
+      start_date: "2026-12-25",
+      reminders: [
+        {
+          id: "rem-1",
+          task_id: "parent-today",
+          offset_minutes: 0,
+          fixed_time: "09:00",
+          mode: "soft",
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+        },
+      ],
+    });
+    const subtaskOutsideToday = makeTask({
+      id: "sub-future",
+      parent_task_id: "parent-today",
+      root_task_id: "parent-today",
+      depth: 1,
+      title: "整理数据附录",
+      start_date: "2027-01-03",
+    });
+
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.parent_task_id === "parent-today") {
+        return [subtaskOutsideToday];
+      }
+      return [parent];
+    });
+
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [parent],
+      selectedTaskId: "parent-today",
+      selectedTaskFallback: parent,
+      selectedTaskSubtasks: [],
+    });
+
+    render(<TaskDetailDrawer />);
+
+    // Important #1: All-day reminder locks selector to fixed time with hint
+    expect(screen.getByText("全天任务按固定时刻提醒")).toBeTruthy();
+    const triggerSelect = screen.getByLabelText("提醒触发方式") as HTMLSelectElement;
+    expect(triggerSelect.disabled).toBe(true);
+    expect(triggerSelect.textContent).toContain("固定时刻");
+    expect(triggerSelect.textContent).not.toContain("提前偏移");
+
+    // Important #2: Subtask not in Today view is loaded via parent_task_id query
+    await waitFor(() => {
+      expect(mockApi.tasksList).toHaveBeenCalledWith(
+        expect.objectContaining({
+          parent_task_id: "parent-today",
+          include_done: true,
+          include_deleted: false,
+        }),
+      );
+      expect(screen.getByText("整理数据附录")).toBeTruthy();
+    });
+
+    // Newly created subtask appears immediately even in Today view
+    const newSub = makeTask({
+      id: "sub-new",
+      parent_task_id: "parent-today",
+      title: "发邮件同步",
+    });
+    mockApi.taskCreate.mockResolvedValue(newSub);
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.parent_task_id === "parent-today") {
+        return [subtaskOutsideToday, newSub];
+      }
+      return [parent];
+    });
+
+    const subInput = screen.getByPlaceholderText("+ 添加子任务...");
+    fireEvent.change(subInput, { target: { value: "发邮件同步" } });
+    fireEvent.submit(subInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(screen.getByText("发邮件同步")).toBeTruthy();
+    });
+
+    // Important #3: Deleted parent disables subtask completion buttons
+    act(() => {
+      useAppStore.setState({
+        tasks: [{ ...parent, status: "deleted", deleted_at: 1735100000000 }],
+        selectedTaskFallback: { ...parent, status: "deleted", deleted_at: 1735100000000 },
+      });
+    });
+    await waitFor(() => {
+      const subBtn = screen.getByRole("button", { name: "完成子任务 整理数据附录" }) as HTMLButtonElement;
+      expect(subBtn.disabled).toBe(true);
+    });
+  });
+
+  it("ignores stale refreshAll responses after rapid view switching and records mutation errors safely", async () => {
+    let resolveSlowInbox!: (tasks: Task[]) => void;
+    const slowInboxPromise = new Promise<Task[]>((resolve) => {
+      resolveSlowInbox = resolve;
+    });
+    const staleTask = makeTask({ id: "stale-inbox", title: "过期收件箱任务" });
+    const freshTask = makeTask({ id: "fresh-today", title: "最新今日任务" });
+
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.view === "inbox") {
+        return slowInboxPromise;
+      }
+      return [freshTask];
+    });
+
+    const first = useAppStore.getState().setActiveView({ key: "inbox" });
+    const second = useAppStore.getState().setActiveView({ key: "today" });
+    await second;
+
+    // Now resolve the stale earlier request AFTER the newer request completed
+    resolveSlowInbox([staleTask]);
+    await first;
+
+    expect(useAppStore.getState().tasks.map((t) => t.id)).toEqual(["fresh-today"]);
+
+    // Verify failing mutation records error without unhandled promise rejection
+    mockApi.taskComplete.mockRejectedValue(new Error("数据库忙碌"));
+    render(<TaskListView />);
+    const checkBtn = screen.getByRole("button", { name: /完成任务 最新今日任务/ });
+    fireEvent.click(checkBtn);
+
+    await waitFor(() => {
+      expect(useAppStore.getState().error).toBe("数据库忙碌");
     });
   });
 });
