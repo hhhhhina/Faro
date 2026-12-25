@@ -5,6 +5,7 @@ pub mod models;
 pub mod planning;
 pub mod recurrence;
 pub mod repo;
+pub mod theme;
 
 pub use db::DidaDb;
 pub use eisenhower::compute_quadrant;
@@ -25,4 +26,9 @@ pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
     DEFAULT_MIN_PERSIST_SEC,
+};
+pub use theme::{
+    ColorMode, CornerRadius, Density, LocalAppearanceConfig, ThemeConfig, ThemePreset, ThemeRepo,
+    VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY, MAX_FONT_SCALE, MIN_FONT_SCALE,
+    THEME_CONFIG_META_KEY,
 };
