@@ -18,7 +18,6 @@ import {
   X,
 } from "lucide-react";
 import type {
-  Priority,
   Quadrant,
   RecurrenceRule,
   ReminderMode,
@@ -27,19 +26,13 @@ import type {
   UpdateTaskInput,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import { PriorityPicker } from "./PriorityPicker";
 import {
   addDays,
   diffDays,
   formatDateStr,
   shiftMsByDaysAndMinutes,
 } from "./calendar/layout";
-
-const PRIORITY_OPTIONS: { value: Priority; label: string; color: string }[] = [
-  { value: "none", label: "无", color: "var(--p-none)" },
-  { value: "low", label: "低", color: "var(--p-low)" },
-  { value: "medium", label: "中", color: "var(--p-medium)" },
-  { value: "high", label: "高", color: "var(--p-high)" },
-];
 
 const QUADRANT_OPTIONS: { value: Quadrant | ""; label: string }[] = [
   { value: "", label: "自动推导" },
@@ -691,29 +684,11 @@ export function TaskDetailDrawer() {
               <Flag size={13} />
               优先级
             </span>
-            <div className="flex items-center gap-1">
-              {PRIORITY_OPTIONS.map((opt) => {
-                const active = task.priority === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    disabled={isDeleted}
-                    onClick={() => void patchTask({ priority: opt.value })}
-                    className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium"
-                    style={{
-                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-hover)",
-                      color: active ? "var(--accent)" : opt.color,
-                      border: active
-                        ? "1px solid var(--accent)"
-                        : "1px solid transparent",
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <PriorityPicker
+              value={task.priority}
+              disabled={isDeleted}
+              onChange={(p) => void patchTask({ priority: p })}
+            />
           </div>
 
           {/* Quadrant */}

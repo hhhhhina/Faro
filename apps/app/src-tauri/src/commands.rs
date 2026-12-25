@@ -9,8 +9,8 @@ use dida_core::{
     CreateTaskInput, DidaDb, DidaError, FocusMode, FocusRepo, FocusSession, FocusStats, Habit,
     HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar, List, ListRepo,
     ListTree, LocalAppearanceConfig, OccurrenceCompletionResult, PlanningEngine, Priority,
-    Quadrant, RecurrenceEngine, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
-    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput,
+    Quadrant, RecurrenceEngine, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo,
+    ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput,
     DEFAULT_MIN_PERSIST_SEC,
 };
 
@@ -184,6 +184,11 @@ pub fn list_update(
 #[tauri::command]
 pub fn list_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
     ListRepo::delete_list(&state.db, &id).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn tags_list(state: State<'_, AppState>) -> Result<Vec<TagWithCount>, String> {
+    TaskRepo::list_tags(&state.db).map_err(err_to_string)
 }
 
 #[tauri::command]

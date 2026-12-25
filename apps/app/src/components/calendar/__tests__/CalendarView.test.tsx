@@ -6,6 +6,7 @@ const mockApi = vi.hoisted(() => ({
   listCreate: vi.fn(),
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
+  tagsList: vi.fn(),
   tasksList: vi.fn(),
   taskGet: vi.fn(),
   taskCreate: vi.fn(),
@@ -296,6 +297,7 @@ describe("CalendarView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
     mockApi.tasksList.mockResolvedValue([plannedTask, recurringTask, multiDayTask]);
     mockApi.taskGet.mockResolvedValue(null);
     mockApi.calendarRange.mockResolvedValue(baseRangeData);

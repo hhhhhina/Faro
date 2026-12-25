@@ -1,8 +1,11 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { motion } from "motion/react";
 import {
   Calendar,
   CalendarClock,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
   Grid2x2,
   History,
   Inbox,
@@ -12,6 +15,7 @@ import {
   SlidersHorizontal,
   Square,
   Sun,
+  Tag,
   Timer,
   Trash2,
   X,
@@ -19,6 +23,7 @@ import {
 import { windowControls } from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
+import { SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
 
 interface NavItem {
   view: ActiveView;
@@ -36,12 +41,37 @@ function isSameView(a: ActiveView, b: ActiveView): boolean {
   if (a.key === "list" && b.key === "list") {
     return a.listId === b.listId;
   }
+  if (a.key === "tag" && b.key === "tag") {
+    return a.tag === b.tag;
+  }
   return true;
+}
+
+const TASK_SUB_BADGE: Partial<Record<ActiveView["key"], string>> = {
+  inbox: "收集箱",
+  today: "今天",
+  next7: "近7天",
+};
+
+function renderActivePill() {
+  return (
+    <motion.span
+      layoutId="sidebar-active-pill"
+      transition={SPRING_SNAPPY}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 -z-10"
+      style={{
+        borderRadius: "var(--radius-control)",
+        backgroundColor: "var(--accent-soft)",
+      }}
+    />
+  );
 }
 
 export function Sidebar({ onOpenSettings }: SidebarProps) {
   const activeView = useAppStore((s) => s.activeView);
   const lists = useAppStore((s) => s.lists);
+  const tags = useAppStore((s) => s.tags);
   const undoHistory = useAppStore((s) => s.undoHistory);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const createList = useAppStore((s) => s.createList);
@@ -49,29 +79,34 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const visibleModules = useThemeStore((s) => s.theme.visible_modules);
 
+  const [tasksExpanded, setTasksExpanded] = useState(true);
+  const [tagsExpanded, setTagsExpanded] = useState(true);
   const [addingList, setAddingList] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [listError, setListError] = useState<string | null>(null);
 
-  const primaryItems: NavItem[] = [
+  const taskScopeItems: NavItem[] = [
     {
       view: { key: "inbox" },
       label: "收集箱",
-      icon: <Inbox size={16} />,
+      icon: <Inbox size={15} />,
       visible: true,
     },
     {
       view: { key: "today" },
       label: "今天",
-      icon: <Sun size={16} />,
+      icon: <Sun size={15} />,
       visible: visibleModules.today,
     },
     {
       view: { key: "next7" },
       label: "最近7天",
-      icon: <CalendarClock size={16} />,
+      icon: <CalendarClock size={15} />,
       visible: visibleModules.next_7_days,
     },
+  ];
+
+  const primaryItems: NavItem[] = [
     {
       view: { key: "calendar" },
       label: "日历",
@@ -97,6 +132,8 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
       visible: visibleModules.pomodoro,
     },
   ];
+
+  const activeTaskSubBadge = TASK_SUB_BADGE[activeView.key] ?? null;
 
   const utilityItems: NavItem[] = [
     {
@@ -197,6 +234,73 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
       {/* Navigation */}
       <div className="custom-scrollbar flex-1 overflow-y-auto px-2.5 pb-3 pt-1">
         <nav aria-label="主导航" className="space-y-0.5">
+          {/* Grouped collapsible Tasks slot (Inbox / Today / Next 7 Days) */}
+          <div data-testid="sidebar-tasks-group" className="mb-1">
+            <button
+              type="button"
+              aria-expanded={tasksExpanded}
+              onClick={() => setTasksExpanded((prev) => !prev)}
+              className="dida-transition flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[0.8125rem] font-semibold hover:bg-black/5 dark:hover:bg-white/5"
+              style={{
+                borderRadius: "var(--radius-control)",
+                color: activeTaskSubBadge
+                  ? "var(--accent)"
+                  : "var(--text-primary)",
+              }}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <CheckSquare size={16} className="shrink-0 opacity-90" />
+                <span className="truncate">任务</span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                {!tasksExpanded && activeTaskSubBadge && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none font-medium"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    {activeTaskSubBadge}
+                  </span>
+                )}
+                <motion.span
+                  animate={{ rotate: tasksExpanded ? 0 : -90 }}
+                  transition={SPRING_SNAPPY}
+                  className="inline-flex opacity-70"
+                >
+                  <ChevronDown size={13} />
+                </motion.span>
+              </span>
+            </button>
+
+            <SmoothCollapse open={tasksExpanded}>
+              <div className="mt-0.5 space-y-0.5 pl-3">
+                {taskScopeItems
+                  .filter((item) => item.visible)
+                  .map((item) => {
+                    const active = isSameView(activeView, item.view);
+                    return (
+                      <button
+                        key={item.view.key}
+                        type="button"
+                        onClick={() => void setActiveView(item.view)}
+                        className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] font-medium hover:bg-black/5 dark:hover:bg-white/5"
+                        style={{
+                          borderRadius: "var(--radius-control)",
+                          color: active ? "var(--accent)" : "var(--text-primary)",
+                        }}
+                      >
+                        {active && renderActivePill()}
+                        <span className="shrink-0 opacity-90">{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </SmoothCollapse>
+          </div>
+
           {primaryItems
             .filter((item) => item.visible)
             .map((item) => {
@@ -206,13 +310,13 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                   key={item.view.key}
                   type="button"
                   onClick={() => void setActiveView(item.view)}
-                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-[0.8125rem] font-medium"
+                  className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-[0.8125rem] font-medium hover:bg-black/5 dark:hover:bg-white/5"
                   style={{
                     borderRadius: "var(--radius-control)",
-                    backgroundColor: active ? "var(--accent-soft)" : "transparent",
                     color: active ? "var(--accent)" : "var(--text-primary)",
                   }}
                 >
+                  {active && renderActivePill()}
                   <span className="shrink-0 opacity-90">{item.icon}</span>
                   <span className="truncate">{item.label}</span>
                 </button>
@@ -271,13 +375,13 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                   key={list.id}
                   type="button"
                   onClick={() => void setActiveView(targetView)}
-                  className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem]"
+                  className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
                   style={{
                     borderRadius: "var(--radius-control)",
-                    backgroundColor: active ? "var(--accent-soft)" : "transparent",
                     color: active ? "var(--accent)" : "var(--text-primary)",
                   }}
                 >
+                  {active && renderActivePill()}
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{ backgroundColor: list.color ?? "var(--accent)" }}
@@ -297,6 +401,94 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
           </div>
         </div>
 
+        {/* Tags Filter Section */}
+        <div data-testid="sidebar-tags-section" className="mt-5">
+          <button
+            type="button"
+            aria-expanded={tagsExpanded}
+            onClick={() => setTagsExpanded((prev) => !prev)}
+            className="dida-transition mb-1 flex w-full items-center justify-between px-2.5 py-1 text-left hover:opacity-90"
+          >
+            <span
+              className="flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-wider uppercase"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              <Tag size={11} />
+              标签
+            </span>
+            <span className="flex items-center gap-1">
+              {!tagsExpanded && tags.length > 0 && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none"
+                  style={{
+                    backgroundColor: "var(--bg-hover)",
+                    color: "var(--text-tertiary)",
+                  }}
+                >
+                  {tags.length}
+                </span>
+              )}
+              <motion.span
+                animate={{ rotate: tagsExpanded ? 0 : -90 }}
+                transition={SPRING_SNAPPY}
+                className="inline-flex opacity-65"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                <ChevronDown size={12} />
+              </motion.span>
+            </span>
+          </button>
+
+          <SmoothCollapse open={tagsExpanded}>
+            <div className="space-y-0.5">
+              {tags.map((tagItem) => {
+                const targetView: ActiveView = { key: "tag", tag: tagItem.name };
+                const active = isSameView(activeView, targetView);
+                return (
+                  <button
+                    key={tagItem.name}
+                    type="button"
+                    onClick={() => void setActiveView(targetView)}
+                    className="dida-transition relative z-0 flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
+                    style={{
+                      borderRadius: "var(--radius-control)",
+                      color: active ? "var(--accent)" : "var(--text-primary)",
+                    }}
+                  >
+                    {active && renderActivePill()}
+                    <span className="flex min-w-0 items-center gap-2">
+                      {tagItem.color && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: tagItem.color }}
+                        />
+                      )}
+                      <span className="truncate">#{tagItem.name}</span>
+                    </span>
+                    <span
+                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums"
+                      style={{
+                        backgroundColor: active ? "var(--bg-elevated)" : "var(--bg-hover)",
+                        color: active ? "var(--accent)" : "var(--text-tertiary)",
+                      }}
+                    >
+                      {tagItem.task_count}
+                    </span>
+                  </button>
+                );
+              })}
+              {tags.length === 0 && (
+                <p
+                  className="px-2.5 py-1 text-xs opacity-65"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  暂无标签
+                </p>
+              )}
+            </div>
+          </SmoothCollapse>
+        </div>
+
         {/* Completed / Trash */}
         <div
           className="mt-5 space-y-0.5 pt-3"
@@ -309,13 +501,13 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                 key={item.view.key}
                 type="button"
                 onClick={() => void setActiveView(item.view)}
-                className="dida-transition flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem]"
+                className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
                 style={{
                   borderRadius: "var(--radius-control)",
-                  backgroundColor: active ? "var(--accent-soft)" : "transparent",
                   color: active ? "var(--accent)" : "var(--text-secondary)",
                 }}
               >
+                {active && renderActivePill()}
                 <span className="shrink-0 opacity-85">{item.icon}</span>
                 <span className="truncate">{item.label}</span>
               </button>

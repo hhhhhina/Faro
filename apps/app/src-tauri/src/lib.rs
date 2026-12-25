@@ -72,6 +72,7 @@ pub fn run() {
             commands::list_create,
             commands::list_update,
             commands::list_delete,
+            commands::tags_list,
             commands::tasks_list,
             commands::task_get,
             commands::task_create,

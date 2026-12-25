@@ -6,6 +6,7 @@ const mockApi = vi.hoisted(() => ({
   listCreate: vi.fn(),
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
+  tagsList: vi.fn(),
   tasksList: vi.fn(),
   taskGet: vi.fn(),
   taskCreate: vi.fn(),
@@ -53,7 +54,7 @@ vi.mock("../../lib/api", async () => {
 
 import type { BatchUndoEntry, EisenhowerTaskItem, Task } from "../../lib/api";
 import { useThemeStore } from "../../stores/themeStore";
-import { useAppStore } from "../../stores/appStore";
+import { getLocalDateString, useAppStore } from "../../stores/appStore";
 import { Sidebar } from "../Sidebar";
 import { TaskListView } from "../TaskListView";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
@@ -98,6 +99,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     document.documentElement.removeAttribute("style");
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
     mockApi.tasksList.mockResolvedValue([]);
     mockApi.taskGet.mockResolvedValue(null);
     mockApi.eisenhowerList.mockResolvedValue([]);
@@ -139,6 +141,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       tasks: [],
       folders: [],
       lists: [],
+      tags: [],
       eisenhowerItems: [],
       undoHistory: [],
       selectedTaskId: null,
@@ -707,6 +710,192 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
         start_at: null,
         end_at: null,
       });
+    });
+  });
+
+  it("clicking priority badge opens switcher popover and updates task priority on click", async () => {
+    const task = makeTask({
+      id: "prio-1",
+      title: "整理优先级",
+      priority: "none",
+    });
+
+    mockApi.taskUpdate.mockResolvedValue({ ...task, priority: "high" });
+    mockApi.tasksList.mockResolvedValue([{ ...task, priority: "high" }]);
+
+    useAppStore.setState({
+      activeView: { key: "inbox" },
+      tasks: [task],
+      selectedTaskId: null,
+    });
+
+    render(<TaskListView />);
+
+    const row = screen.getByTestId("task-row-prio-1");
+    const trigger = within(row).getByRole("button", { name: /^优先级：/ });
+    fireEvent.click(trigger);
+
+    const popover = screen.getByRole("group", { name: "选择优先级" });
+    expect(within(popover).getByRole("button", { name: "无" })).toBeTruthy();
+    expect(within(popover).getByRole("button", { name: "低" })).toBeTruthy();
+    expect(within(popover).getByRole("button", { name: "中" })).toBeTruthy();
+    expect(within(popover).getByRole("button", { name: "高" })).toBeTruthy();
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+
+    // Escape dismisses without updating
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("group", { name: "选择优先级" })).toBeNull();
+    });
+    expect(mockApi.taskUpdate).not.toHaveBeenCalled();
+
+    // Re-open and pick "高"
+    fireEvent.click(trigger);
+    const reopened = screen.getByRole("group", { name: "选择优先级" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "高" }));
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("prio-1", { priority: "high" });
+      expect(screen.queryByRole("group", { name: "选择优先级" })).toBeNull();
+    });
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+  });
+
+  it("sidebar groups inbox today and next7 in one expandable slot and task header switches between them", async () => {
+    mockApi.tasksList.mockResolvedValue([]);
+
+    useAppStore.setState({
+      activeView: { key: "today" },
+      todayDate: "2026-12-25",
+    });
+
+    render(
+      <div className="flex">
+        <Sidebar />
+        <TaskListView />
+      </div>,
+    );
+
+    const tasksGroup = screen.getByTestId("sidebar-tasks-group");
+    expect(within(tasksGroup).getByRole("button", { name: "收集箱" })).toBeTruthy();
+    expect(within(tasksGroup).getByRole("button", { name: "今天" })).toBeTruthy();
+    expect(within(tasksGroup).getByRole("button", { name: "最近7天" })).toBeTruthy();
+
+    // Collapse & expand the grouped "任务" slot
+    const groupToggle = within(tasksGroup).getByRole("button", { name: /任务/ });
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(groupToggle);
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(groupToggle);
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Task header segmented switcher tabs
+    const scopeTabs = screen.getByRole("tablist", { name: "任务范围切换" });
+    fireEvent.click(within(scopeTabs).getByRole("tab", { name: "最近7天" }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({ key: "next7" });
+      expect(mockApi.tasksList).toHaveBeenCalledWith(
+        expect.objectContaining({
+          view: { next7_days: { from_date: getLocalDateString() } },
+        }),
+      );
+    });
+
+    fireEvent.click(within(scopeTabs).getByRole("tab", { name: "收集箱" }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({ key: "inbox" });
+      expect(mockApi.tasksList).toHaveBeenCalledWith(
+        expect.objectContaining({ view: "inbox" }),
+      );
+    });
+  });
+
+  it("sidebar tags section and clicking a tag chip filters tasks by tag and quick-add inherits active tag", async () => {
+    const workTask = makeTask({
+      id: "work-1",
+      title: "季度总结",
+      tags: ["工作"],
+    });
+    const createdTask = makeTask({
+      id: "work-2",
+      title: "准备周会",
+      tags: ["工作"],
+    });
+
+    mockApi.tagsList.mockResolvedValue([
+      { name: "工作", color: null, task_count: 2 },
+      { name: "读书", color: "#10b981", task_count: 1 },
+    ]);
+    mockApi.tasksList.mockImplementation(async (filter) => {
+      if (filter.tag === "工作") return [workTask];
+      if (filter.tag === "读书") return [];
+      return [workTask];
+    });
+    mockApi.taskCreate.mockResolvedValue(createdTask);
+
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [workTask],
+      tags: [
+        { name: "工作", color: null, task_count: 2 },
+        { name: "读书", color: "#10b981", task_count: 1 },
+      ],
+      selectedTaskId: null,
+    });
+
+    render(
+      <div className="flex">
+        <Sidebar />
+        <TaskListView />
+      </div>,
+    );
+
+    const tagsSection = screen.getByTestId("sidebar-tags-section");
+    expect(within(tagsSection).getByText("#工作")).toBeTruthy();
+    expect(within(tagsSection).getByText("2")).toBeTruthy();
+    expect(within(tagsSection).getByText("#读书")).toBeTruthy();
+    expect(within(tagsSection).getByText("1")).toBeTruthy();
+
+    // Clicking tag chip on a task row filters without selecting task
+    const row = screen.getByTestId("task-row-work-1");
+    fireEvent.click(within(row).getByRole("button", { name: "#工作" }));
+
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({ key: "tag", tag: "工作" });
+      expect(mockApi.tasksList).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: "工作" }),
+      );
+    });
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+    expect(screen.getByRole("heading", { name: "#工作" })).toBeTruthy();
+
+    // Quick-add inside tag view inherits active tag
+    const input = screen.getByPlaceholderText(/添加任务到/);
+    fireEvent.change(input, { target: { value: "准备周会" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "准备周会",
+          tags: ["工作"],
+        }),
+      );
+    });
+
+    // Clear filter button returns to Today
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({ key: "today" });
+    });
+
+    // Sidebar tag item navigates to that tag view
+    fireEvent.click(within(tagsSection).getByRole("button", { name: /#读书/ }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({ key: "tag", tag: "读书" });
+      expect(mockApi.tasksList).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: "读书" }),
+      );
     });
   });
 });

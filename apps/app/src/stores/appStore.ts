@@ -8,6 +8,7 @@ import {
   type List,
   type ListFolder,
   type Quadrant,
+  type TagWithCount,
   type Task,
   type TaskFilter,
   type UndoSummary,
@@ -24,11 +25,13 @@ export type AppViewKey =
   | "pomodoro"
   | "completed"
   | "trash"
-  | "list";
+  | "list"
+  | "tag";
 
 export type ActiveView =
-  | { key: Exclude<AppViewKey, "list"> }
-  | { key: "list"; listId: string };
+  | { key: Exclude<AppViewKey, "list" | "tag"> }
+  | { key: "list"; listId: string }
+  | { key: "tag"; tag: string };
 
 export function getLocalDateString(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -59,6 +62,8 @@ export function getTaskFilterForView(
       return createTaskFilter.next7Days(todayDate, timezone);
     case "list":
       return createTaskFilter.list(view.listId, timezone);
+    case "tag":
+      return createTaskFilter.tag(view.tag, timezone);
     case "completed":
       return createTaskFilter.completed(timezone);
     case "trash":
@@ -74,6 +79,7 @@ export function isTaskListView(view: ActiveView): boolean {
     view.key === "today" ||
     view.key === "next7" ||
     view.key === "list" ||
+    view.key === "tag" ||
     view.key === "completed" ||
     view.key === "trash"
   );
@@ -95,6 +101,7 @@ export interface AppStoreState {
   tasks: Task[];
   folders: ListFolder[];
   lists: List[];
+  tags: TagWithCount[];
   eisenhowerItems: EisenhowerTaskItem[];
   undoHistory: BatchUndoEntry[];
   selectedTaskId: string | null;
@@ -134,6 +141,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   tasks: [],
   folders: [],
   lists: [],
+  tags: [],
   eisenhowerItems: [],
   undoHistory: [],
   selectedTaskId: null,
@@ -209,8 +217,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             prevMatrix.find((i) => i.task.id === selectedTaskId)?.task ??
             selectedTaskFallback
           : null;
-      const [listTree, tasks, undoHistory, eisenhowerItems, selectedTaskSubtasks] = await Promise.all([
+      const [listTree, tags, tasks, undoHistory, eisenhowerItems, selectedTaskSubtasks] = await Promise.all([
         api.listsAll(),
+        api.tagsList(),
         api.tasksList(listFilter),
         api.undoHistory(30),
         activeView.key === "eisenhower"
@@ -262,6 +271,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({
         folders: listTree.folders,
         lists: listTree.lists,
+        tags,
         tasks,
         undoHistory,
         eisenhowerItems,

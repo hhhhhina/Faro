@@ -63,6 +63,12 @@ export interface Tag {
   deleted_at: number | null;
 }
 
+export interface TagWithCount {
+  name: string;
+  color: string | null;
+  task_count: number;
+}
+
 export interface TaskReminder {
   id: string;
   task_id: string;
@@ -433,6 +439,8 @@ export const createTaskFilter = {
     }),
   list: (listId: string, timezone?: string): TaskFilter =>
     normalizeTaskFilter({ list_id: listId, timezone: timezone ?? null }),
+  tag: (tag: string, timezone?: string): TaskFilter =>
+    normalizeTaskFilter({ tag, timezone: timezone ?? null }),
   completed: (timezone?: string): TaskFilter =>
     normalizeTaskFilter({
       view: "completed",
@@ -496,6 +504,7 @@ export const api = {
   listUpdate: (id: string, input: UpdateListInput): Promise<List> =>
     invoke<List>("list_update", { id, input: stripUndefined(input) }),
   listDelete: (id: string): Promise<void> => invoke<void>("list_delete", { id }),
+  tagsList: (): Promise<TagWithCount[]> => invoke<TagWithCount[]>("tags_list"),
 
   tasksList: (filter: TaskFilter): Promise<Task[]> =>
     invoke<Task[]>("tasks_list", { filter: normalizeTaskFilter(filter) }),
