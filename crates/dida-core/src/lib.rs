@@ -2,6 +2,7 @@ pub mod db;
 pub mod eisenhower;
 pub mod error;
 pub mod models;
+pub mod recurrence;
 pub mod repo;
 
 pub use db::DidaDb;
@@ -11,5 +12,9 @@ pub use models::{
     CreateListInput, CreateTaskInput, List, ListFolder, ListTree, Priority, Quadrant,
     ReminderMode, Tag, Task, TaskFilter, TaskReminder, TaskReminderInput, TaskStatus, TaskView,
     UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+};
+pub use recurrence::{
+    HolidayCalendar, LunarDate, MonthlyMode, OccurrenceCompletionResult, OccurrenceStatus,
+    ProjectedOccurrence, RecurrenceEngine, RecurrenceRule,
 };
 pub use repo::{ListRepo, TaskRepo};
