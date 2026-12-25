@@ -9,8 +9,9 @@ use uuid::Uuid;
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
 use crate::models::{
-    CreateTaskInput, Priority, Quadrant, ReminderMode, Task, TaskFilter, TaskReminder,
-    TaskReminderInput, TaskStatus, TaskView, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    CreateTaskInput, Priority, Quadrant, ReminderMode, TagWithCount, Task, TaskFilter,
+    TaskReminder, TaskReminderInput, TaskStatus, TaskView, UpdateTaskInput,
+    DEFAULT_ALL_DAY_REMINDER_TIME,
 };
 
 pub struct TaskRepo;
@@ -809,6 +810,34 @@ impl TaskRepo {
 
             Ok(())
         })
+    }
+
+    pub fn list_tags(db: &DidaDb) -> Result<Vec<TagWithCount>> {
+        let conn = db.conn();
+        Self::list_tags_with_conn(&conn)
+    }
+
+    pub(crate) fn list_tags_with_conn(conn: &Connection) -> Result<Vec<TagWithCount>> {
+        let mut stmt = conn.prepare(
+            "SELECT tg.name, tg.color, COUNT(DISTINCT t.id) AS task_count
+             FROM tags tg
+             JOIN task_tags tt ON tt.tag_id = tg.id AND tt.deleted_at IS NULL
+             JOIN tasks t ON t.id = tt.task_id AND t.deleted_at IS NULL AND t.status = 'todo'
+             WHERE tg.deleted_at IS NULL
+             GROUP BY tg.id, tg.name, tg.color
+             HAVING COUNT(DISTINCT t.id) > 0
+             ORDER BY task_count DESC, LOWER(tg.name) ASC, tg.name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(TagWithCount {
+                    name: row.get(0)?,
+                    color: row.get(1)?,
+                    task_count: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 }
 
@@ -2199,5 +2228,58 @@ mod tests {
             .unwrap();
         let patch_val: serde_json::Value = serde_json::from_str(&sync_patch).unwrap();
         assert!(patch_val.get("list_id").is_some_and(|v| v.is_null()));
+    }
+
+    #[test]
+    fn list_tags_counts_active_todo_tasks_and_excludes_deleted_and_done() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let _t1 = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "A".into(),
+                tags: vec!["工作".into(), "beta".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _t2 = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "B".into(),
+                tags: vec!["工作".into(), "Alpha".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let done_task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Done".into(),
+                tags: vec!["工作".into(), "archived".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::complete(&db, &done_task.id).unwrap();
+
+        let deleted_task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Deleted".into(),
+                tags: vec!["beta".into(), "ghost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::soft_delete(&db, &deleted_task.id).unwrap();
+
+        let tags = TaskRepo::list_tags(&db).unwrap();
+        assert_eq!(tags.len(), 3);
+        assert_eq!(tags[0].name, "工作");
+        assert_eq!(tags[0].task_count, 2);
+        assert_eq!(tags[1].name, "Alpha");
+        assert_eq!(tags[1].task_count, 1);
+        assert_eq!(tags[2].name, "beta");
+        assert_eq!(tags[2].task_count, 1);
     }
 }

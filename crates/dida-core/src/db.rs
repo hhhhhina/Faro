@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
+const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_m2_indexes_and_reminders.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -83,8 +84,13 @@ impl DidaDb {
                 .unwrap_or(0);
 
             let now = Utc::now().timestamp_millis();
-            if current_version < SCHEMA_VERSION {
+            if current_version < 1 {
                 tx.execute_batch(INIT_SQL)?;
+            }
+            if current_version < 2 {
+                tx.execute_batch(MIGRATION_0002_SQL)?;
+            }
+            if current_version < SCHEMA_VERSION {
                 tx.execute(
                     "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
                      VALUES ('schema_version', ?1, ?2, ?2, NULL)
@@ -241,9 +247,28 @@ mod tests {
             "batch_undo_logs",
             "sync_ops",
             "app_meta",
+            "reminder_fires",
         ] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
         }
+        let idx_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_tags_tag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 1);
+        let schema_version: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(schema_version, "2");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -428,6 +453,53 @@ mod tests {
         assert_eq!(uuid::Uuid::parse_str(first).unwrap().get_version_num(), 7);
         assert!(ids.iter().all(|id| id == first), "divergent device_ids: {ids:?}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_v1_database_to_v2_idempotently() {
+        let dir = std::env::temp_dir().join(format!("dida-v1-upgrade-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("dida.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(BOOTSTRAP_META_SQL).unwrap();
+            conn.execute_batch(INIT_SQL).unwrap();
+            let now = 1_700_000_000_000_i64;
+            conn.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('schema_version', '1', ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+        }
+
+        let db = DidaDb::open(&db_path).unwrap();
+        assert!(db.table_exists("reminder_fires").unwrap());
+        let idx_exists: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_tags_tag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 1);
+        let ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, "2");
+        drop(db);
+
+        let db2 = DidaDb::open(&db_path).unwrap();
+        assert!(db2.table_exists("reminder_fires").unwrap());
+        drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

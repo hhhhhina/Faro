@@ -1,24 +1,33 @@
 pub mod db;
 pub mod eisenhower;
 pub mod error;
+pub mod io;
 pub mod ipc_protocol;
 pub mod models;
+pub mod nlp;
 pub mod planning;
 pub mod recurrence;
+pub mod reminders;
 pub mod repo;
 pub mod theme;
 
 pub use db::DidaDb;
 pub use eisenhower::compute_quadrant;
 pub use error::{ConflictInfo, DidaError, Result};
+pub use io::{
+    export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
+    preview_ics, preview_ticktick_csv, BackupRestoreMode, BackupRestoreSummary, ImportPreview,
+    ImportResult,
+};
 pub use ipc_protocol::{
     execute_ipc_command, CliEnvelope, IpcCommand, IpcExecOutcome, IpcExecRequest,
 };
 pub use models::{
     CreateListInput, CreateTaskInput, List, ListFolder, ListTree, Priority, Quadrant,
-    ReminderMode, Tag, Task, TaskFilter, TaskReminder, TaskReminderInput, TaskStatus, TaskView,
-    UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    ReminderMode, Tag, TagWithCount, Task, TaskFilter, TaskReminder, TaskReminderInput,
+    TaskStatus, TaskView, UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
 };
+pub use nlp::{parse_quick_capture, QuickCaptureDraft};
 pub use planning::{
     BatchOp, BatchResult, BatchUndoEntry, CalendarRangeData, PlanningEngine, TimeSlot, UndoSummary,
 };
@@ -26,6 +35,7 @@ pub use recurrence::{
     HolidayCalendar, LunarDate, MonthlyMode, OccurrenceCompletionResult, OccurrenceStatus,
     ProjectedOccurrence, RecurrenceEngine, RecurrenceRule,
 };
+pub use reminders::{DueReminder, ReminderScheduler};
 pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,

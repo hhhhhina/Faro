@@ -1,8 +1,11 @@
 import { useEffect } from "react";
+import { MotionConfig, motion } from "motion/react";
 import { X } from "lucide-react";
 import { onDataChanged } from "./lib/api";
 import { useAppStore } from "./stores/appStore";
+import { initFocusSync } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
+import { SPRING_SNAPPY } from "./components/MotionPrimitives";
 import { Sidebar } from "./components/Sidebar";
 import { TaskListView } from "./components/TaskListView";
 import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
@@ -23,6 +26,7 @@ export function App() {
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
     void useAppStore.getState().refreshAll();
+    const unlistenFocus = initFocusSync();
 
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -43,6 +47,7 @@ export function App() {
     return () => {
       active = false;
       unlisten?.();
+      unlistenFocus();
     };
   }, []);
 
@@ -82,48 +87,67 @@ export function App() {
     }
   }
 
+  const viewTransitionKey =
+    activeView.key === "inbox" ||
+    activeView.key === "today" ||
+    activeView.key === "next7"
+      ? "task-scope"
+      : activeView.key === "list"
+        ? `list:${activeView.listId}`
+        : activeView.key === "tag"
+          ? `tag:${activeView.tag}`
+          : activeView.key;
+
   return (
-    <div className="app-shell-root flex h-screen w-screen">
-      {/* Device-local wallpaper & dim layers */}
-      <div className="app-wallpaper-layer" aria-hidden="true" />
-      <div className="app-dim-layer" aria-hidden="true" />
+    <MotionConfig reducedMotion="user">
+      <div className="app-shell-root flex h-screen w-screen">
+        {/* Device-local wallpaper & dim layers */}
+        <div className="app-wallpaper-layer" aria-hidden="true" />
+        <div className="app-dim-layer" aria-hidden="true" />
 
-      {/* Main translucent shell */}
-      <div className="relative z-10 flex h-full w-full min-w-0">
-        <Sidebar />
+        {/* Main translucent shell */}
+        <div className="relative z-10 flex h-full w-full min-w-0">
+          <Sidebar />
 
-        <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-          {error && (
-            <div
-              role="alert"
-              className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
-              style={{
-                borderColor: "rgba(239, 68, 68, 0.35)",
-                backgroundColor: "rgba(239, 68, 68, 0.12)",
-                color: "#ef4444",
-              }}
-            >
-              <span className="truncate">{error}</span>
-              <button
-                type="button"
-                aria-label="关闭全局错误提示"
-                onClick={clearError}
-                className="rounded p-0.5 hover:bg-black/10"
+          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+            {error && (
+              <div
+                role="alert"
+                className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+                style={{
+                  borderColor: "rgba(239, 68, 68, 0.35)",
+                  backgroundColor: "rgba(239, 68, 68, 0.12)",
+                  color: "#ef4444",
+                }}
               >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {renderActiveView()}
-          </div>
-        </main>
+                <span className="truncate">{error}</span>
+                <button
+                  type="button"
+                  aria-label="关闭全局错误提示"
+                  onClick={clearError}
+                  className="rounded p-0.5 hover:bg-black/10"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+            <motion.div
+              key={viewTransitionKey}
+              initial={{ opacity: 0.92, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={SPRING_SNAPPY}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              {renderActiveView()}
+            </motion.div>
+          </main>
 
-        <TaskDetailDrawer />
+          <TaskDetailDrawer />
+        </div>
+
+        <UndoHistoryDrawer />
+        <SettingsAppearanceModal />
       </div>
-
-      <UndoHistoryDrawer />
-      <SettingsAppearanceModal />
-    </div>
+    </MotionConfig>
   );
 }

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   CheckCircle2,
   Clock,
   Coffee,
+  PictureInPicture2,
   Play,
   Sparkles,
   Square,
@@ -21,6 +23,8 @@ import {
   DEFAULT_MIN_PERSIST_SEC,
   useFocusStore,
 } from "../stores/focusStore";
+import { CylinderPieChart, type CylinderPieSlice } from "./CylinderPieChart";
+import { SPRING_SNAPPY } from "./MotionPrimitives";
 
 export interface PomodoroViewProps {
   refreshSignal?: number;
@@ -267,6 +271,16 @@ export function PomodoroView({
       : 0;
   const countupShare = totalStatsSec > 0 ? 100 - countdownShare : 0;
 
+  const taskSlices: CylinderPieSlice[] = useMemo(() => {
+    if (!stats || stats.by_task.length === 0) return [];
+    return stats.by_task.map((item, idx) => ({
+      id: item.task_id ?? `standalone-${idx}`,
+      label: item.title,
+      value: item.total_duration_sec,
+      subtitle: `${item.session_count}次`,
+    }));
+  }, [stats]);
+
   return (
     <section
       data-testid="pomodoro-view"
@@ -287,27 +301,55 @@ export function PomodoroView({
           </p>
         </div>
 
-        {/* Mode switcher */}
-        <div
-          role="tablist"
-          aria-label="专注计时模式"
-          className="glass-surface flex items-center gap-0.5 p-0.5"
-          style={{ borderRadius: "var(--radius-control)" }}
-        >
+        {/* Header controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void api.widgetToggle("capsule", true).catch((err) => {
+                setLoadError(err instanceof Error ? err.message : String(err));
+              });
+            }}
+            className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderRadius: "var(--radius-control)",
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <PictureInPicture2 size={13} />
+            悬浮胶囊
+          </button>
+
+          {/* Mode switcher */}
+          <div
+            role="tablist"
+            aria-label="专注计时模式"
+            className="glass-surface flex items-center gap-0.5 p-0.5"
+            style={{ borderRadius: "var(--radius-control)" }}
+          >
           <button
             type="button"
             role="tab"
             disabled={busy || isBreakPhase}
             aria-selected={!isBreakPhase && mode === "countdown"}
             onClick={() => void switchMode("countdown")}
-            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
-              backgroundColor:
-                !isBreakPhase && mode === "countdown" ? "var(--accent)" : "transparent",
               color:
                 !isBreakPhase && mode === "countdown" ? "#fff" : "var(--text-secondary)",
             }}
           >
+            {!isBreakPhase && mode === "countdown" && (
+              <motion.span
+                layoutId="pomodoro-mode-pill"
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 -z-10 rounded-lg"
+                style={{ backgroundColor: "var(--accent)" }}
+              />
+            )}
             <Timer size={13} />
             倒计时
           </button>
@@ -317,95 +359,115 @@ export function PomodoroView({
             disabled={busy || isBreakPhase}
             aria-selected={!isBreakPhase && mode === "countup"}
             onClick={() => void switchMode("countup")}
-            className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
-              backgroundColor:
-                !isBreakPhase && mode === "countup" ? "var(--accent)" : "transparent",
               color:
                 !isBreakPhase && mode === "countup" ? "#fff" : "var(--text-secondary)",
             }}
           >
+            {!isBreakPhase && mode === "countup" && (
+              <motion.span
+                layoutId="pomodoro-mode-pill"
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 -z-10 rounded-lg"
+                style={{ backgroundColor: "var(--accent)" }}
+              />
+            )}
             <Sparkles size={13} />
             正计时心流
           </button>
+          </div>
         </div>
       </header>
 
       {/* Banners */}
-      {feedback && (
-        <div
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-          style={{
-            borderColor: "var(--accent)",
-            backgroundColor: "var(--accent-soft)",
-            color: "var(--accent)",
-          }}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <CheckCircle2 size={14} />
-            {feedback}
-          </span>
-          <div className="flex items-center gap-2">
-            {justFinishedFocus && !activeSession && !isBreakPhase && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => startBreak("short")}
-                  className="dida-transition rounded-lg px-2 py-1 text-xs font-medium text-white"
-                  style={{ backgroundColor: "#10b981" }}
-                >
-                  开始短休 {shortBreakMinutes}m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startBreak("long")}
-                  className="dida-transition rounded-lg border px-2 py-1 text-xs font-medium"
-                  style={{
-                    borderColor: "#10b981",
-                    color: "#10b981",
-                    backgroundColor: "var(--bg-elevated)",
-                  }}
-                >
-                  开始长休 {longBreakMinutes}m
-                </button>
-              </>
-            )}
+      <AnimatePresence initial={false}>
+        {feedback && (
+          <motion.div
+            key="pomodoro-feedback"
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.98 }}
+            transition={SPRING_SNAPPY}
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: "var(--accent)",
+              backgroundColor: "var(--accent-soft)",
+              color: "var(--accent)",
+            }}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 size={14} />
+              {feedback}
+            </span>
+            <div className="flex items-center gap-2">
+              {justFinishedFocus && !activeSession && !isBreakPhase && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => startBreak("short")}
+                    className="dida-transition rounded-lg px-2 py-1 text-xs font-medium text-white"
+                    style={{ backgroundColor: "#10b981" }}
+                  >
+                    开始短休 {shortBreakMinutes}m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startBreak("long")}
+                    className="dida-transition rounded-lg border px-2 py-1 text-xs font-medium"
+                    style={{
+                      borderColor: "#10b981",
+                      color: "#10b981",
+                      backgroundColor: "var(--bg-elevated)",
+                    }}
+                  >
+                    开始长休 {longBreakMinutes}m
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={clearFeedback}
+                className="rounded p-0.5 hover:bg-black/5"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </motion.div>
+        )}
+
+        {visibleError && (
+          <motion.div
+            key="pomodoro-error"
+            role="alert"
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.98 }}
+            transition={SPRING_SNAPPY}
+            className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: "rgba(239, 68, 68, 0.35)",
+              backgroundColor: "rgba(239, 68, 68, 0.12)",
+              color: "#ef4444",
+            }}
+          >
+            <span>{visibleError}</span>
             <button
               type="button"
-              aria-label="关闭提示"
-              onClick={clearFeedback}
-              className="rounded p-0.5 hover:bg-black/5"
+              aria-label="关闭错误提示"
+              onClick={() => {
+                clearError();
+                setLoadError(null);
+              }}
+              className="rounded p-0.5 hover:bg-black/10"
             >
               <X size={13} />
             </button>
-          </div>
-        </div>
-      )}
-
-      {visibleError && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-          style={{
-            borderColor: "rgba(239, 68, 68, 0.35)",
-            backgroundColor: "rgba(239, 68, 68, 0.12)",
-            color: "#ef4444",
-          }}
-        >
-          <span>{visibleError}</span>
-          <button
-            type="button"
-            aria-label="关闭错误提示"
-            onClick={() => {
-              clearError();
-              setLoadError(null);
-            }}
-            className="rounded p-0.5 hover:bg-black/10"
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Main layout */}
       <div
@@ -522,69 +584,81 @@ export function PomodoroView({
           </div>
 
           {/* Break finished banner */}
-          {isBreakDone && (
-            <div
-              className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
-              style={{
-                borderColor: "rgba(16, 185, 129, 0.45)",
-                backgroundColor: "rgba(16, 185, 129, 0.12)",
-              }}
-            >
-              <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-                休息时间到，准备好继续专注了吗？
-              </p>
-              <button
-                type="button"
-                onClick={() => endBreak(true)}
-                className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-                style={{ backgroundColor: "#10b981" }}
+          <AnimatePresence initial={false}>
+            {isBreakDone && (
+              <motion.div
+                key="break-done-banner"
+                initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
+                style={{
+                  borderColor: "rgba(16, 185, 129, 0.45)",
+                  backgroundColor: "rgba(16, 185, 129, 0.12)",
+                }}
               >
-                <Play size={12} />
-                回到专注
-              </button>
-            </div>
-          )}
-
-          {/* Overtime continuation banner */}
-          {isFocusOvertime && (
-            <div
-              className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
-              style={{
-                borderColor: "rgba(16, 185, 129, 0.45)",
-                backgroundColor: "rgba(16, 185, 129, 0.12)",
-              }}
-            >
-              <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
-                倒计时已到达目标，是否继续进入心流？
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
+                <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                  休息时间到，准备好继续专注了吗？
+                </p>
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void switchMode("countup")}
+                  onClick={() => endBreak(true)}
                   className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
                   style={{ backgroundColor: "#10b981" }}
                 >
-                  <Sparkles size={12} />
-                  继续进入心流
+                  <Play size={12} />
+                  回到专注
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleFinish()}
-                  className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  <Square size={12} />
-                  结束并记录到日历
-                </button>
-              </div>
-            </div>
-          )}
+              </motion.div>
+            )}
+
+            {/* Overtime continuation banner */}
+            {isFocusOvertime && (
+              <motion.div
+                key="overtime-banner"
+                initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border px-4 py-3 text-center"
+                style={{
+                  borderColor: "rgba(16, 185, 129, 0.45)",
+                  backgroundColor: "rgba(16, 185, 129, 0.12)",
+                }}
+              >
+                <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                  倒计时已到达目标，是否继续进入心流？
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void switchMode("countup")}
+                    className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                    style={{ backgroundColor: "#10b981" }}
+                  >
+                    <Sparkles size={12} />
+                    继续进入心流
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleFinish()}
+                    className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <Square size={12} />
+                    结束并记录到日历
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Idle Focus & Break Duration Controls */}
           {!activeSession && !isBreakPhase && (
@@ -850,63 +924,11 @@ export function PomodoroView({
             >
               任务分布
             </h3>
-            {stats && stats.by_task.length > 0 ? (
-              <div className="space-y-2">
-                {stats.by_task.map((item, idx) => {
-                  const pct =
-                    totalStatsSec > 0
-                      ? Math.round((item.total_duration_sec / totalStatsSec) * 100)
-                      : 0;
-                  return (
-                    <div
-                      key={`${item.task_id ?? "standalone"}-${idx}`}
-                      className="rounded-xl border px-3 py-2"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className="truncate text-xs font-medium"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          {item.title}
-                        </span>
-                        <span
-                          className="shrink-0 text-[0.6875rem] tabular-nums"
-                          style={{ color: "var(--text-secondary)" }}
-                        >
-                          {formatDuration(item.total_duration_sec)} · {item.session_count}次
-                        </span>
-                      </div>
-                      <div
-                        className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full"
-                        style={{ backgroundColor: "var(--bg-hover)" }}
-                      >
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor: "var(--accent)",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div
-                className="flex h-24 items-center justify-center rounded-xl border border-dashed text-xs"
-                style={{
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-tertiary)",
-                }}
-              >
-                完成一轮专注后将自动统计
-              </div>
-            )}
+            <CylinderPieChart
+              slices={taskSlices}
+              emptyText="完成一轮专注后将自动统计"
+              formatValue={formatDuration}
+            />
           </div>
         </aside>
       </div>

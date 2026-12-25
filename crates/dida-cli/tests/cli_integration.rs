@@ -1012,3 +1012,326 @@ fn batch_stdin_strips_utf8_bom_prefix() {
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["data"]["op_count"], 1);
 }
+
+#[test]
+fn tags_command_lists_active_counts_in_json_and_human_modes() {
+    let tmp = TempDir::new("tags");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    let (a1, _) = run_dida(
+        &["--db", db_str, "add", "Task A", "--tag", "工作", "--tag", "beta", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(a1.status.code(), Some(0));
+    let (a2, _) = run_dida(
+        &["--db", db_str, "add", "Task B", "--tag", "工作", "--tag", "Alpha", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(a2.status.code(), Some(0));
+    let (a3, _) = run_dida(
+        &["--db", db_str, "add", "Task Done", "--tag", "工作", "--tag", "doneonly", "--json"],
+        &[],
+        None,
+    );
+    let done_id = parse_json(&a3)["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        run_dida(&["--db", db_str, "done", &done_id, "--json"], &[], None)
+            .0
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let (tags_json_out, _) = run_dida(&["--db", db_str, "tags", "--json"], &[], None);
+    assert_eq!(
+        tags_json_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&tags_json_out.stderr)
+    );
+    let env = parse_json(&tags_json_out);
+    assert_eq!(env["ok"], true);
+    let tags = env["data"].as_array().unwrap();
+    assert_eq!(tags.len(), 3);
+    assert_eq!(tags[0]["name"], "工作");
+    assert_eq!(tags[0]["task_count"], 2);
+    assert_eq!(tags[1]["name"], "Alpha");
+    assert_eq!(tags[1]["task_count"], 1);
+    assert_eq!(tags[2]["name"], "beta");
+    assert_eq!(tags[2]["task_count"], 1);
+
+    let (tags_human_out, _) = run_dida(&["--db", db_str, "tags"], &[], None);
+    assert_eq!(tags_human_out.status.code(), Some(0));
+    let text = String::from_utf8(tags_human_out.stdout).unwrap();
+    assert_eq!(text, "#工作 (2)\n#Alpha (1)\n#beta (1)\n");
+}
+
+#[test]
+fn backup_export_restore_and_ticktick_ics_import_work_end_to_end() {
+    let tmp = TempDir::new("io-e2e");
+    let src_db = tmp.path().join("src.db");
+    let dst_db = tmp.path().join("dst.db");
+    let backup_file = tmp.path().join("nested/backup.json");
+    let csv_file = tmp.path().join("ticktick.csv");
+    let ics_file = tmp.path().join("cal.ics");
+
+    let src_str = src_db.to_str().unwrap();
+    let dst_str = dst_db.to_str().unwrap();
+    let backup_str = backup_file.to_str().unwrap();
+    let csv_str = csv_file.to_str().unwrap();
+    let ics_str = ics_file.to_str().unwrap();
+
+    // 1. Seed source DB with a TickTick CSV import (BOM + preamble + out-of-order parentId).
+    let raw_csv = concat!(
+        "\u{feff}\"Date: 2026-12-25+0800\"\r\n",
+        "\"Version: 7.1\"\r\n",
+        "\r\n",
+        "\"List Name\",\"Title\",\"Tags\",\"Priority\",\"Status\",\"Start Date\",\"Timezone\",\"Is All Day\",\"taskId\",\"parentId\"\r\n",
+        "\"Work\",\"Child Item\",\"sub\",\"3\",\"0\",\"2026-12-25\",\"Asia/Shanghai\",\"true\",\"c1\",\"p1\"\r\n",
+        "\"Work\",\"Parent Item\",\"plan\",\"5\",\"0\",\"2026-12-25\",\"Asia/Shanghai\",\"true\",\"p1\",\"\"\r\n"
+    );
+    std::fs::write(&csv_file, raw_csv.as_bytes()).unwrap();
+
+    // Dry-run does not mutate DB.
+    let (dry_csv, _) = run_dida(
+        &["--db", src_str, "import", "ticktick", "--file", csv_str, "--dry-run", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(dry_csv.status.code(), Some(0));
+    let dry_json = parse_json(&dry_csv);
+    assert_eq!(dry_json["data"]["format"], "ticktick_csv");
+    assert_eq!(dry_json["data"]["total_items"], 2);
+    assert_eq!(dry_json["data"]["subtask_count"], 1);
+    let (empty_list, _) = run_dida(&["--db", src_str, "list", "--json"], &[], None);
+    assert_eq!(parse_json(&empty_list)["data"].as_array().unwrap().len(), 0);
+
+    // Real import creates list + parent + linked child.
+    let (imp_csv, _) = run_dida(
+        &["--db", src_str, "import", "ticktick", "--file", csv_str, "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(
+        imp_csv.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&imp_csv.stderr)
+    );
+    let imp_json = parse_json(&imp_csv);
+    assert_eq!(imp_json["data"]["imported_lists"], 1);
+    assert_eq!(imp_json["data"]["imported_tasks"], 2);
+    assert_eq!(imp_json["data"]["imported_subtasks"], 1);
+
+    // Second import skips duplicates; --allow-duplicates imports again.
+    let (dup_csv, _) = run_dida(
+        &["--db", src_str, "import", "ticktick", "--file", csv_str, "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(parse_json(&dup_csv)["data"]["skipped_duplicates"], 2);
+    let (allow_csv, _) = run_dida(
+        &[
+            "--db",
+            src_str,
+            "import",
+            "ticktick",
+            "--file",
+            csv_str,
+            "--allow-duplicates",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(parse_json(&allow_csv)["data"]["imported_tasks"], 2);
+
+    // 2. Import .ics into the "Work" list.
+    let raw_ics = concat!(
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\n",
+        "SUMMARY:Team Sync\r\n",
+        "DTSTART;TZID=Asia/Shanghai:20261226T090000\r\n",
+        "DTEND;TZID=Asia/Shanghai:20261226T100000\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n"
+    );
+    std::fs::write(&ics_file, raw_ics.as_bytes()).unwrap();
+    let (dry_ics, _) = run_dida(
+        &[
+            "--db", src_str, "import", "ics", "--file", ics_str, "--list", "Work", "--dry-run",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(dry_ics.status.code(), Some(0));
+    assert_eq!(parse_json(&dry_ics)["data"]["total_items"], 1);
+
+    let (imp_ics, _) = run_dida(
+        &["--db", src_str, "import", "ics", "--file", ics_str, "--list", "Work", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(imp_ics.status.code(), Some(0));
+    assert_eq!(parse_json(&imp_ics)["data"]["imported_tasks"], 1);
+
+    // 3. Export full backup JSON to --out file and restore into fresh DB in replace mode.
+    let (exp_out, _) = run_dida(
+        &["--db", src_str, "backup", "export", "--out", backup_str, "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(
+        exp_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&exp_out.stderr)
+    );
+    assert!(backup_file.exists());
+
+    // Seed dst with a task that replace mode removes.
+    let (seed_dst, _) = run_dida(&["--db", dst_str, "add", "Stale", "--json"], &[], None);
+    assert_eq!(seed_dst.status.code(), Some(0));
+
+    let (restore_out, _) = run_dida(
+        &[
+            "--db",
+            dst_str,
+            "backup",
+            "restore",
+            "--file",
+            backup_str,
+            "--mode",
+            "replace",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        restore_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&restore_out.stderr)
+    );
+    let restore_json = parse_json(&restore_out);
+    assert_eq!(restore_json["data"]["lists"], 1);
+    assert_eq!(restore_json["data"]["tasks"], 5);
+
+    let (dst_list, _) = run_dida(&["--db", dst_str, "list", "--json"], &[], None);
+    let dst_tasks = parse_json(&dst_list)["data"].as_array().unwrap().clone();
+    assert_eq!(dst_tasks.len(), 5);
+    assert!(dst_tasks.iter().all(|t| t["title"] != "Stale"));
+    assert!(dst_tasks.iter().any(|t| t["title"] == "Team Sync"));
+
+    // Invalid restore mode returns exit code 2.
+    let (bad_mode, _) = run_dida(
+        &[
+            "--db",
+            dst_str,
+            "backup",
+            "restore",
+            "--file",
+            backup_str,
+            "--mode",
+            "bogus",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(bad_mode.status.code(), Some(2));
+}
+
+#[test]
+fn ipc_client_forwards_import_ticktick_so_gui_receives_mutation() {
+    let tmp = TempDir::new("mock-ipc-import");
+    let ipc_path = tmp.path().join("ipc.json");
+    let csv_file = tmp.path().join("one.csv");
+    std::fs::write(&csv_file, "Title\nFrom IPC\n").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let seen_cmd_type = Arc::new(Mutex::new(None::<String>));
+    let seen_clone = Arc::clone(&seen_cmd_type);
+
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut handled = 0usize;
+        while handled < 2 && !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let (method, path, _headers, body) = read_http_request(&mut stream);
+                    if method == "GET" && path == "/health" {
+                        write_http_json(&mut stream, "200 OK", r#"{"ok":true,"app":"didalike"}"#);
+                    } else if method == "POST" && path == "/v1/exec" {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        *seen_clone.lock().unwrap() =
+                            parsed["command"]["type"].as_str().map(str::to_string);
+                        write_http_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({
+                                "ok": true,
+                                "data": {
+                                    "imported_lists": 0,
+                                    "imported_tasks": 1,
+                                    "imported_subtasks": 0,
+                                    "skipped_duplicates": 0,
+                                    "warnings": []
+                                },
+                                "conflicts": [],
+                                "warnings": [],
+                                "batch_id": null,
+                                "error": null
+                            })
+                            .to_string(),
+                        );
+                    }
+                    handled += 1;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accept failed: {err}"),
+            }
+        }
+    });
+
+    std::fs::write(
+        &ipc_path,
+        serde_json::to_string(&json!({
+            "port": port,
+            "token": "tok-import",
+            "pid": std::process::id()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (out, _) = run_dida(
+        &[
+            "import",
+            "ticktick",
+            "--file",
+            csv_file.to_str().unwrap(),
+            "--json",
+        ],
+        &[("DIDA_IPC_FILE", ipc_path.to_str().unwrap())],
+        None,
+    );
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(seen_cmd_type.lock().unwrap().as_deref(), Some("import_ticktick"));
+}

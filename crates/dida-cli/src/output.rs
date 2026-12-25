@@ -103,6 +103,15 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                 out.push_str(&format!("  start_date: {sd}\n"));
             }
         }
+        OutputKind::Tags => {
+            if let Some(tags) = data.as_array() {
+                for tag in tags {
+                    let name = tag["name"].as_str().unwrap_or("");
+                    let count = tag["task_count"].as_i64().unwrap_or(0);
+                    out.push_str(&format!("#{name} ({count})\n"));
+                }
+            }
+        }
         OutputKind::FreeSlots => {
             if let Some(slots) = data.as_array() {
                 for slot in slots {
@@ -167,6 +176,53 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                     out.push_str(&format!("[{state}] {bid}  {summary}\n"));
                 }
             }
+        }
+        OutputKind::BackupExport => {
+            if let Some(path) = data["path"].as_str() {
+                let bytes = data["bytes"].as_u64().unwrap_or(0);
+                out.push_str(&format!("Exported backup to {path} ({bytes} bytes)\n"));
+            } else if let Some(raw) = data["json"].as_str() {
+                out.push_str(raw);
+                if !raw.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        OutputKind::BackupRestore => {
+            let folders = data["folders"].as_u64().unwrap_or(0);
+            let lists = data["lists"].as_u64().unwrap_or(0);
+            let tasks = data["tasks"].as_u64().unwrap_or(0);
+            let habits = data["habits"].as_u64().unwrap_or(0);
+            let habit_logs = data["habit_logs"].as_u64().unwrap_or(0);
+            let focus = data["focus_sessions"].as_u64().unwrap_or(0);
+            let theme = data["theme_restored"].as_bool().unwrap_or(false);
+            out.push_str(&format!(
+                "Restored backup: folders={folders}, lists={lists}, tasks={tasks}, habits={habits}, habit_logs={habit_logs}, focus_sessions={focus}, theme_restored={theme}\n"
+            ));
+        }
+        OutputKind::ImportPreview => {
+            let fmt = data["format"].as_str().unwrap_or("unknown");
+            let total = data["total_items"].as_u64().unwrap_or(0);
+            let subtasks = data["subtask_count"].as_u64().unwrap_or(0);
+            let dups = data["duplicate_count"].as_u64().unwrap_or(0);
+            out.push_str(&format!(
+                "Preview ({fmt}): total={total}, subtasks={subtasks}, duplicates={dups}\n"
+            ));
+            if let Some(lists) = data["list_names"].as_array() {
+                if !lists.is_empty() {
+                    let names: Vec<&str> = lists.iter().filter_map(|v| v.as_str()).collect();
+                    out.push_str(&format!("  lists: {}\n", names.join(", ")));
+                }
+            }
+        }
+        OutputKind::ImportResult => {
+            let lists = data["imported_lists"].as_u64().unwrap_or(0);
+            let tasks = data["imported_tasks"].as_u64().unwrap_or(0);
+            let subtasks = data["imported_subtasks"].as_u64().unwrap_or(0);
+            let skipped = data["skipped_duplicates"].as_u64().unwrap_or(0);
+            out.push_str(&format!(
+                "Imported: lists={lists}, tasks={tasks}, subtasks={subtasks}, skipped_duplicates={skipped}\n"
+            ));
         }
     }
 

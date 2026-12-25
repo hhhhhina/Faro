@@ -1,5 +1,12 @@
 import { create } from "zustand";
-import { api, type FocusMode, type FocusSession } from "../lib/api";
+import {
+  api,
+  hasTauriRuntime,
+  onFocusSync,
+  type FocusMode,
+  type FocusRuntimeSnapshot,
+  type FocusSession,
+} from "../lib/api";
 
 export type FocusPhase = "focus" | "break";
 export type BreakKind = "short" | "long";
@@ -66,7 +73,78 @@ export interface FocusStoreState {
   finishFocus: (minPersistSec?: number) => Promise<FocusSession | null>;
   startBreak: (kind: BreakKind) => void;
   endBreak: (completed?: boolean) => void;
+  applyRemoteSnapshot: (snapshot: FocusRuntimeSnapshot) => void;
   reset: () => void;
+}
+
+let lastKnownUpdatedAtMs = 0;
+
+function toRuntimeSnapshot(state: FocusStoreState, updatedAtMs: number): FocusRuntimeSnapshot {
+  const isBreak = state.phase === "break" && state.breakRunning;
+  const isFocus = Boolean(state.activeSession);
+  return {
+    active_session_id: isFocus ? state.activeSession!.id : null,
+    task_id: isFocus
+      ? (state.activeSession!.task_id ?? (state.selectedTaskId || null))
+      : (state.selectedTaskId || null),
+    title: isFocus
+      ? state.activeSession!.title
+      : (state.customTitle.trim() || ""),
+    mode: state.mode,
+    phase: state.phase,
+    target_minutes: state.targetMinutes,
+    started_at_ms: isBreak
+      ? state.breakStartedAtMs
+      : isFocus
+        ? state.startedAtMs
+        : null,
+    is_running: isFocus || isBreak,
+    updated_at_ms: updatedAtMs,
+    break_kind: isBreak ? (state.activeBreakKind ?? "short") : null,
+    break_target_minutes: isBreak ? state.breakTargetMinutes : null,
+  };
+}
+
+function broadcastFocusSnapshot(state: FocusStoreState): void {
+  if (!hasTauriRuntime()) return;
+  const nextTs = Math.max(Date.now(), lastKnownUpdatedAtMs + 1);
+  lastKnownUpdatedAtMs = nextTs;
+  const snapshot = toRuntimeSnapshot(state, nextTs);
+  void api.focusRuntimeSync(snapshot).catch(() => {});
+}
+
+export function initFocusSync(): () => void {
+  if (!hasTauriRuntime()) return () => {};
+  let active = true;
+  let unlisten: (() => void) | undefined;
+
+  void api
+    .focusRuntimeGet()
+    .then((snapshot) => {
+      if (active && snapshot) {
+        useFocusStore.getState().applyRemoteSnapshot(snapshot);
+      }
+    })
+    .catch(() => {});
+
+  void onFocusSync((snapshot) => {
+    if (active && snapshot) {
+      useFocusStore.getState().applyRemoteSnapshot(snapshot);
+    }
+  })
+    .then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    active = false;
+    unlisten?.();
+  };
 }
 
 const INITIAL_DATA = {
@@ -103,12 +181,19 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
       selectedTaskId: taskId,
       customTitle: taskId ? (taskTitle ?? get().customTitle) : "",
     });
+    if (!get().activeSession && !get().breakRunning) {
+      broadcastFocusSnapshot(get());
+    }
   },
 
   setCustomTitle: (customTitle) => set({ customTitle }),
 
-  setTargetMinutes: (minutes) =>
-    set({ targetMinutes: Math.min(180, Math.max(1, Math.round(minutes) || 25)) }),
+  setTargetMinutes: (minutes) => {
+    set({ targetMinutes: Math.min(180, Math.max(1, Math.round(minutes) || 25)) });
+    if (!get().activeSession && !get().breakRunning) {
+      broadcastFocusSnapshot(get());
+    }
+  },
 
   setShortBreakMinutes: (minutes) =>
     set({ shortBreakMinutes: Math.min(60, Math.max(1, Math.round(minutes) || 5)) }),
@@ -163,6 +248,7 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
         justFinishedFocus: false,
         busy: false,
       });
+      broadcastFocusSnapshot(get());
       return session;
     } catch (err) {
       set({ busy: false, error: errorMessage(err) });
@@ -176,6 +262,7 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
     set({ error: null });
     if (!state.activeSession) {
       set({ mode: nextMode, phase: "focus" });
+      broadcastFocusSnapshot(get());
       return;
     }
     if (state.busy) return;
@@ -194,6 +281,7 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
         elapsedSec: elapsed,
         busy: false,
       });
+      broadcastFocusSnapshot(get());
     } catch (err) {
       set({ busy: false, error: errorMessage(err) });
     }
@@ -226,6 +314,7 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
           : `专注时长不足 ${minPersistSec} 秒，已放弃写入日历`,
         busy: false,
       });
+      broadcastFocusSnapshot(get());
       return saved;
     } catch (err) {
       set({ busy: false, error: errorMessage(err) });
@@ -249,6 +338,7 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
       error: null,
       feedback: null,
     });
+    broadcastFocusSnapshot(get());
   },
 
   endBreak: (completed = false) => {
@@ -261,7 +351,109 @@ export const useFocusStore = create<FocusStoreState>((set, get) => ({
       feedback: completed ? "休息结束，准备开启下一轮专注" : "已结束休息（未计入专注记录）",
       error: null,
     });
+    broadcastFocusSnapshot(get());
   },
 
-  reset: () => set({ ...INITIAL_DATA }),
+  applyRemoteSnapshot: (snapshot) => {
+    if (!snapshot || snapshot.updated_at_ms <= 0) return;
+    if (snapshot.updated_at_ms <= lastKnownUpdatedAtMs) return;
+    lastKnownUpdatedAtMs = snapshot.updated_at_ms;
+
+    const safeTarget = Math.min(180, Math.max(1, Math.round(snapshot.target_minutes) || 25));
+    const now = Date.now();
+    const isBreak = snapshot.phase === "break" && snapshot.is_running;
+    const isFocusRunning = Boolean(snapshot.is_running && !isBreak && snapshot.active_session_id);
+
+    if (isFocusRunning && snapshot.active_session_id) {
+      const startedAt = snapshot.started_at_ms ?? now;
+      const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+      const session: FocusSession = {
+        id: snapshot.active_session_id,
+        task_id: snapshot.task_id,
+        title: snapshot.title || "自由专注",
+        mode: snapshot.mode,
+        started_at: startedAt,
+        ended_at: null,
+        duration_sec: null,
+        note: null,
+        created_at: startedAt,
+        updated_at: snapshot.updated_at_ms,
+        deleted_at: null,
+      };
+      set({
+        phase: "focus",
+        mode: snapshot.mode,
+        selectedTaskId: snapshot.task_id ?? "",
+        customTitle: snapshot.title,
+        targetMinutes: safeTarget,
+        activeSession: session,
+        startedAtMs: startedAt,
+        elapsedSec: elapsed,
+        activeBreakKind: null,
+        breakRunning: false,
+        breakStartedAtMs: null,
+        breakElapsedSec: 0,
+        justFinishedFocus: false,
+        error: null,
+      });
+      return;
+    }
+
+    if (isBreak) {
+      const startedAt = snapshot.started_at_ms ?? now;
+      const breakElapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+      const remoteBreakKind: BreakKind =
+        snapshot.break_kind === "long"
+          ? "long"
+          : snapshot.break_kind === "short"
+            ? "short"
+            : (get().activeBreakKind ?? "short");
+      const rawBreakTarget = snapshot.break_target_minutes;
+      const safeBreakTarget =
+        typeof rawBreakTarget === "number" &&
+        Number.isFinite(rawBreakTarget) &&
+        rawBreakTarget > 0
+          ? Math.min(60, Math.max(1, Math.round(rawBreakTarget)))
+          : remoteBreakKind === "long"
+            ? get().longBreakMinutes
+            : get().shortBreakMinutes;
+      set({
+        phase: "break",
+        mode: snapshot.mode,
+        targetMinutes: safeTarget,
+        activeSession: null,
+        startedAtMs: null,
+        elapsedSec: 0,
+        activeBreakKind: remoteBreakKind,
+        breakTargetMinutes: safeBreakTarget,
+        breakRunning: true,
+        breakStartedAtMs: startedAt,
+        breakElapsedSec: breakElapsed,
+        justFinishedFocus: false,
+        error: null,
+      });
+      return;
+    }
+
+    set({
+      phase: "focus",
+      mode: snapshot.mode,
+      selectedTaskId: snapshot.task_id ?? "",
+      customTitle: snapshot.title,
+      targetMinutes: safeTarget,
+      activeSession: null,
+      startedAtMs: null,
+      elapsedSec: 0,
+      activeBreakKind: null,
+      breakRunning: false,
+      breakStartedAtMs: null,
+      breakElapsedSec: 0,
+      error: null,
+    });
+  },
+
+  reset: () => {
+    lastKnownUpdatedAtMs = 0;
+    set({ ...INITIAL_DATA });
+  },
 }));

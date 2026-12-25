@@ -6,6 +6,7 @@ const mockApi = vi.hoisted(() => ({
   listCreate: vi.fn(),
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
+  tagsList: vi.fn(),
   tasksList: vi.fn(),
   taskGet: vi.fn(),
   taskCreate: vi.fn(),
@@ -35,6 +36,19 @@ const mockApi = vi.hoisted(() => ({
   themeImportJson: vi.fn(),
   localAppearanceGet: vi.fn(),
   localAppearanceSave: vi.fn(),
+  widgetListState: vi.fn(),
+  widgetToggle: vi.fn(),
+  widgetSetLocked: vi.fn(),
+  quickCaptureToggle: vi.fn(),
+  autostartGet: vi.fn(),
+  autostartSet: vi.fn(),
+  reminderTest: vi.fn(),
+  importTicktickCsvPreview: vi.fn(),
+  importTicktickCsv: vi.fn(),
+  importIcsPreview: vi.fn(),
+  importIcs: vi.fn(),
+  backupExportJson: vi.fn(),
+  backupImportJson: vi.fn(),
 }));
 
 const dataChangedListeners = vi.hoisted(() => [] as Array<() => void>);
@@ -73,6 +87,7 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
+import { CylinderPieChart, SLICE_PALETTE } from "../CylinderPieChart";
 import { HabitsView } from "../HabitsView";
 import { PomodoroView } from "../PomodoroView";
 import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
@@ -175,6 +190,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     document.documentElement.removeAttribute("style");
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
     mockApi.tasksList.mockResolvedValue([]);
     mockApi.taskGet.mockResolvedValue(null);
     mockApi.eisenhowerList.mockResolvedValue([]);
@@ -191,6 +207,37 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     mockApi.themeSave.mockImplementation(async (cfg: ThemeConfig) => cfg);
     mockApi.localAppearanceGet.mockResolvedValue({ ...DEFAULT_LOCAL_APPEARANCE });
     mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
+    mockApi.widgetListState.mockResolvedValue([]);
+    mockApi.widgetToggle.mockImplementation(async (kind: string, open?: boolean | null) => ({
+      kind,
+      label: `widget-${kind}`,
+      title: kind,
+      open: open ?? true,
+      locked: false,
+      opacity: 0.9,
+      blur_px: 16,
+      x: null,
+      y: null,
+      width: 320,
+      height: 400,
+    }));
+    mockApi.widgetSetLocked.mockImplementation(async (kind: string, locked: boolean) => ({
+      kind,
+      label: `widget-${kind}`,
+      title: kind,
+      open: false,
+      locked,
+      opacity: 0.9,
+      blur_px: 16,
+      x: null,
+      y: null,
+      width: 320,
+      height: 400,
+    }));
+    mockApi.quickCaptureToggle.mockResolvedValue(undefined);
+    mockApi.autostartGet.mockResolvedValue(false);
+    mockApi.autostartSet.mockImplementation(async (enabled: boolean) => enabled);
+    mockApi.reminderTest.mockResolvedValue(undefined);
 
     useThemeStore.setState({
       theme: {
@@ -209,6 +256,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       tasks: [],
       folders: [],
       lists: [],
+      tags: [],
       eisenhowerItems: [],
       undoHistory: [],
       selectedTaskId: null,
@@ -754,5 +802,511 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
 
     expect(useThemeStore.getState().theme.accent_color).toBe("#222222");
+  });
+
+  it("CylinderPieChart renders empty state when slices are empty or total is zero", () => {
+    const { rerender } = render(
+      <CylinderPieChart slices={[]} emptyText="暂无专注数据" />,
+    );
+    expect(screen.getByTestId("cylinder-pie-empty").textContent).toContain("暂无专注数据");
+
+    rerender(
+      <CylinderPieChart
+        slices={[
+          { id: "a", label: "任务 A", value: 0 },
+          { id: "b", label: "任务 B", value: -10 },
+        ]}
+        emptyText="总时长为零"
+      />,
+    );
+    expect(screen.getByTestId("cylinder-pie-empty").textContent).toContain("总时长为零");
+    expect(screen.queryByTestId(/^cylinder-slice-/)).toBeNull();
+  });
+
+  it("CylinderPieChart renders valid non-NaN 3D cylinder paths for a single 100% slice", () => {
+    const { container } = render(
+      <CylinderPieChart
+        slices={[
+          {
+            id: "solo",
+            label: "深度写作",
+            value: 3600,
+            subtitle: "2次",
+          },
+        ]}
+        formatValue={(sec) => `${Math.round(sec / 60)} 分钟`}
+      />,
+    );
+
+    const slice = screen.getByTestId("cylinder-slice-solo");
+    expect(slice.getAttribute("data-color")).toBe(SLICE_PALETTE[0]);
+
+    const paths = Array.from(container.querySelectorAll("svg path"));
+    expect(paths.length).toBeGreaterThanOrEqual(2);
+    for (const path of paths) {
+      const d = path.getAttribute("d") ?? "";
+      expect(d.length).toBeGreaterThan(0);
+      expect(d).not.toMatch(/NaN|Infinity/i);
+    }
+
+    // Full cylinder top face uses two 180-degree elliptical half-arcs (two A commands)
+    const topFace = container.querySelector('[data-testid="cylinder-top-solo"]');
+    const topD = topFace?.getAttribute("d") ?? "";
+    expect((topD.match(/\bA\b/g) ?? []).length).toBe(2);
+
+    // Front extruded cylindrical wall (0..pi) exists and is non-degenerate
+    const wall = container.querySelector('[data-testid="cylinder-wall-solo"]');
+    const wallD = wall?.getAttribute("d") ?? "";
+    expect((wallD.match(/\bA\b/g) ?? []).length).toBe(2);
+    expect(wallD).not.toMatch(/NaN|Infinity/i);
+
+    expect(screen.getByText("深度写作")).toBeTruthy();
+    expect(screen.getByText(/100%/)).toBeTruthy();
+  });
+
+  it("CylinderPieChart renders distinct colors per task slice and highlights hovered/clicked slice in PomodoroView", async () => {
+    mockApi.focusStats.mockResolvedValue(
+      makeFocusStats({
+        session_count: 6,
+        total_duration_sec: 10000,
+        countdown_duration_sec: 6000,
+        countup_duration_sec: 4000,
+        by_task: [
+          {
+            task_id: "t-big",
+            title: "核心架构设计",
+            session_count: 3,
+            total_duration_sec: 6950,
+          },
+          {
+            task_id: "t-mid",
+            title: "代码审查",
+            session_count: 2,
+            total_duration_sec: 3000,
+          },
+          {
+            task_id: "t-tiny",
+            title: "微小跟进",
+            session_count: 1,
+            total_duration_sec: 50,
+          },
+        ],
+      }),
+    );
+
+    const { container } = render(<PomodoroView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cylinder-pie-chart")).toBeTruthy();
+    });
+
+    const sBig = screen.getByTestId("cylinder-slice-t-big");
+    const sMid = screen.getByTestId("cylinder-slice-t-mid");
+    const sTiny = screen.getByTestId("cylinder-slice-t-tiny");
+
+    const colors = [
+      sBig.getAttribute("data-color"),
+      sMid.getAttribute("data-color"),
+      sTiny.getAttribute("data-color"),
+    ];
+    expect(colors).toEqual([SLICE_PALETTE[0], SLICE_PALETTE[1], SLICE_PALETTE[2]]);
+    expect(new Set(colors).size).toBe(3);
+
+    // Every rendered SVG path (including the 0.5% sliver) is valid with zero NaN
+    const paths = Array.from(container.querySelectorAll('[data-testid="cylinder-pie-chart"] svg path'));
+    expect(paths.length).toBeGreaterThanOrEqual(3);
+    for (const path of paths) {
+      const d = path.getAttribute("d") ?? "";
+      expect(d.length).toBeGreaterThan(0);
+      expect(d).not.toMatch(/NaN|Infinity/i);
+    }
+
+    // Hover legend row highlights matching slice & updates readout callout
+    const legendMid = screen.getByTestId("cylinder-legend-t-mid");
+    fireEvent.mouseEnter(legendMid);
+    await waitFor(() => {
+      expect(sMid.getAttribute("data-active")).toBe("true");
+      expect(sBig.getAttribute("data-active")).toBe("false");
+      const readout = screen.getByTestId("cylinder-pie-readout");
+      expect(readout.textContent).toContain("代码审查");
+      expect(readout.textContent).toContain("50 分钟");
+      expect(readout.textContent).toContain("30%");
+      expect(readout.textContent).toContain("2次");
+    });
+
+    // Leave legend hover clears transient highlight
+    fireEvent.mouseLeave(legendMid);
+    await waitFor(() => {
+      expect(sMid.getAttribute("data-active")).toBe("false");
+    });
+
+    // Click legend row locks highlight on tiny 0.5% sliver and displays 0.5% instead of 0%
+    const legendTiny = screen.getByTestId("cylinder-legend-t-tiny");
+    fireEvent.click(legendTiny);
+    await waitFor(() => {
+      expect(sTiny.getAttribute("data-active")).toBe("true");
+      const readout = screen.getByTestId("cylinder-pie-readout");
+      expect(readout.textContent).toContain("微小跟进");
+      expect(readout.textContent).toContain("0.5%");
+    });
+
+    // Clicking again deselects
+    fireEvent.click(legendTiny);
+    await waitFor(() => {
+      expect(sTiny.getAttribute("data-active")).toBe("false");
+    });
+
+    // Clicking slice directly also toggles selection
+    fireEvent.click(sBig);
+    await waitFor(() => {
+      expect(sBig.getAttribute("data-active")).toBe("true");
+      expect(screen.getByTestId("cylinder-pie-readout").textContent).toContain("核心架构设计");
+    });
+  });
+
+  it("CylinderPieChart resets active dimming and readout when the selected slice is removed on refresh", async () => {
+    const initialSlices = [
+      { id: "slice a", label: "专项设计", value: 1800, subtitle: "1次" },
+      { id: "slice b", label: "接口联调", value: 1200, subtitle: "2次" },
+    ];
+    const formatMinutes = (sec: number) => `${Math.round(sec / 60)} 分钟`;
+
+    const { rerender, container } = render(
+      <CylinderPieChart slices={initialSlices} formatValue={formatMinutes} />,
+    );
+
+    // Gradient IDs remain index-based and safe even when slice IDs contain spaces
+    const topA = container.querySelector('[data-testid="cylinder-top-slice a"]');
+    expect(topA?.getAttribute("fill")).toMatch(/^url\(#[^)]+-top-0\)$/);
+
+    // Select slice a -> slice b becomes dimmed
+    fireEvent.click(screen.getByTestId("cylinder-legend-slice a"));
+    expect(screen.getByTestId("cylinder-slice-slice a").getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("cylinder-legend-slice b").style.opacity).toBe("0.65");
+    expect(screen.getByTestId("cylinder-pie-readout").textContent).toContain("专项设计");
+
+    // Refresh drops slice a; remaining slice b and legend must NOT stay dimmed and readout resets
+    rerender(
+      <CylinderPieChart
+        slices={[{ id: "slice b", label: "接口联调", value: 1200, subtitle: "2次" }]}
+        formatValue={formatMinutes}
+      />,
+    );
+
+    const remainingSlice = screen.getByTestId("cylinder-slice-slice b");
+    const remainingLegend = screen.getByTestId("cylinder-legend-slice b");
+    expect(remainingSlice.getAttribute("data-active")).toBe("false");
+    expect(remainingLegend.style.opacity).toBe("1");
+    await waitFor(() => {
+      expect(remainingSlice.style.opacity).toBe("1");
+    });
+
+    const readout = screen.getByTestId("cylinder-pie-readout");
+    expect(readout.textContent).not.toContain("专项设计");
+    expect(readout.textContent).toContain("悬停或点击扇区查看详情（1 项）");
+    expect(readout.textContent).toContain("20 分钟");
+  });
+
+  it("SettingsAppearanceModal switches to 桌面与提醒 tab to toggle widgets, autostart, and test reminders", async () => {
+    mockApi.widgetListState.mockResolvedValue([
+      {
+        kind: "today",
+        label: "widget-today",
+        title: "今日待办",
+        open: false,
+        locked: false,
+        opacity: 0.9,
+        blur_px: 16,
+        x: null,
+        y: null,
+        width: 320,
+        height: 420,
+      },
+      {
+        kind: "calendar",
+        label: "widget-calendar",
+        title: "日历",
+        open: true,
+        locked: true,
+        opacity: 0.9,
+        blur_px: 16,
+        x: null,
+        y: null,
+        width: 360,
+        height: 420,
+      },
+      {
+        kind: "habits",
+        label: "widget-habits",
+        title: "习惯",
+        open: false,
+        locked: false,
+        opacity: 0.9,
+        blur_px: 16,
+        x: null,
+        y: null,
+        width: 320,
+        height: 360,
+      },
+      {
+        kind: "capsule",
+        label: "widget-capsule",
+        title: "番茄悬浮胶囊",
+        open: false,
+        locked: false,
+        opacity: 0.92,
+        blur_px: 18,
+        x: null,
+        y: null,
+        width: 240,
+        height: 56,
+      },
+    ]);
+    mockApi.autostartGet.mockResolvedValue(false);
+
+    useAppStore.setState({ settingsDrawerOpen: true });
+    render(<SettingsAppearanceModal />);
+
+    // Default tab remains 外观
+    expect(screen.getByText("精选预设")).toBeTruthy();
+
+    // Switch to 桌面与提醒 tab
+    fireEvent.click(screen.getByRole("tab", { name: "桌面与提醒" }));
+
+    await waitFor(() => {
+      expect(mockApi.widgetListState).toHaveBeenCalledTimes(1);
+      expect(mockApi.autostartGet).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByText("今日待办小部件")).toBeTruthy();
+    expect(screen.getByText("日历小部件")).toBeTruthy();
+    expect(screen.getByText("习惯打卡小部件")).toBeTruthy();
+    expect(screen.getByText("番茄悬浮胶囊")).toBeTruthy();
+
+    // Toggle widget open & lock
+    fireEvent.click(screen.getByRole("switch", { name: "开关今日待办小部件" }));
+    await waitFor(() => {
+      expect(mockApi.widgetToggle).toHaveBeenCalledWith("today", true);
+    });
+
+    fireEvent.click(screen.getByRole("switch", { name: "锁定今日待办小部件位置" }));
+    await waitFor(() => {
+      expect(mockApi.widgetSetLocked).toHaveBeenCalledWith("today", true);
+    });
+
+    // Quick capture toggle
+    fireEvent.click(screen.getByRole("button", { name: /全局快添 \(Ctrl\+Alt\+Space\)/ }));
+    await waitFor(() => {
+      expect(mockApi.quickCaptureToggle).toHaveBeenCalledTimes(1);
+    });
+
+    // Autostart toggle
+    fireEvent.click(screen.getByRole("switch", { name: "开机自动启动" }));
+    await waitFor(() => {
+      expect(mockApi.autostartSet).toHaveBeenCalledWith(true);
+    });
+
+    // Soft & strong reminder tests
+    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
+    await waitFor(() => {
+      expect(mockApi.reminderTest).toHaveBeenCalledWith("soft");
+      expect(screen.getByText(/已触发轻提醒测试/)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "测试强提醒" }));
+    await waitFor(() => {
+      expect(mockApi.reminderTest).toHaveBeenCalledWith("strong");
+      expect(screen.getByText(/已触发强提醒测试/)).toBeTruthy();
+    });
+  });
+
+  it("SettingsAppearanceModal switches to 导入与备份 tab to preview/import TickTick CSV, ICS, and export/restore JSON backup", async () => {
+    const csvContent = "Folder Name,List Name,Title\n工作,研发,完成接口联调";
+    const icsContent = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:产品评审\nEND:VEVENT\nEND:VCALENDAR";
+    const backupContent = JSON.stringify({ version: 1, tasks: [] });
+
+    mockApi.importTicktickCsvPreview.mockResolvedValue({
+      format: "ticktick_csv",
+      list_names: ["研发", "生活"],
+      total_items: 12,
+      subtask_count: 3,
+      duplicate_count: 2,
+      sample_titles: ["完成接口联调"],
+      warnings: ["跳过 1 行无效日期"],
+    });
+    mockApi.importTicktickCsv.mockResolvedValue({
+      imported_lists: 2,
+      imported_tasks: 10,
+      imported_subtasks: 3,
+      skipped_duplicates: 2,
+      warnings: [],
+    });
+    mockApi.importIcsPreview.mockResolvedValue({
+      format: "ics",
+      list_names: ["工作"],
+      total_items: 4,
+      subtask_count: 0,
+      duplicate_count: 1,
+      sample_titles: ["产品评审"],
+      warnings: [],
+    });
+    mockApi.importIcs.mockResolvedValue({
+      imported_lists: 0,
+      imported_tasks: 3,
+      imported_subtasks: 0,
+      skipped_duplicates: 1,
+      warnings: [],
+    });
+    mockApi.backupExportJson.mockResolvedValue(backupContent);
+    mockApi.backupImportJson.mockImplementation(async (_raw: string, mode: string) => ({
+      folders: 1,
+      lists: 2,
+      tasks: mode === "replace" ? 8 : 5,
+      habits: 2,
+      habit_logs: 4,
+      focus_sessions: 3,
+      theme_restored: true,
+    }));
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:mock-backup"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    try {
+      const workList = {
+        id: "list-work",
+        folder_id: null,
+        name: "工作",
+        color: "#3b82f6",
+        icon: null,
+        sort_order: 0,
+        created_at: 1735000000000,
+        updated_at: 1735000000000,
+        deleted_at: null,
+      };
+      mockApi.listsAll.mockResolvedValue({ folders: [], lists: [workList] });
+      useAppStore.setState({
+        settingsDrawerOpen: true,
+        lists: [workList],
+      });
+
+      render(<SettingsAppearanceModal />);
+      fireEvent.click(screen.getByRole("tab", { name: "导入与备份" }));
+
+      // 1. TickTick CSV file pick -> preview -> import
+      const csvInput = screen.getByLabelText("选择滴答清单 CSV 文件");
+      const csvFile = new File([csvContent], "ticktick.csv", { type: "text/csv" });
+      fireEvent.change(csvInput, { target: { files: [csvFile] } });
+
+      await waitFor(() => {
+        expect(mockApi.importTicktickCsvPreview).toHaveBeenCalledWith(csvContent);
+      });
+      const csvPreviewCard = screen.getByTestId("csv-import-preview");
+      expect(csvPreviewCard.textContent).toContain("2");
+      expect(csvPreviewCard.textContent).toContain("12");
+      expect(csvPreviewCard.textContent).toContain("3");
+      expect(csvPreviewCard.textContent).toContain("跳过 1 行无效日期");
+
+      mockApi.tasksList.mockClear();
+      const csvSection = screen.getByTestId("csv-import-section");
+      fireEvent.click(within(csvSection).getByRole("button", { name: "确认导入" }));
+      await waitFor(() => {
+        expect(mockApi.importTicktickCsv).toHaveBeenCalledWith(csvContent, true);
+        expect(mockApi.tasksList).toHaveBeenCalled();
+        expect(csvSection.textContent).toContain("10");
+      });
+
+      // 2. ICS file pick + target list -> preview -> import
+      const icsSection = screen.getByTestId("ics-import-section");
+      fireEvent.change(within(icsSection).getByLabelText("目标清单"), {
+        target: { value: "list-work" },
+      });
+      const icsFile = new File([icsContent], "schedule.ics", { type: "text/calendar" });
+      fireEvent.change(within(icsSection).getByLabelText("选择 .ics 日历文件"), {
+        target: { files: [icsFile] },
+      });
+
+      await waitFor(() => {
+        expect(mockApi.importIcsPreview).toHaveBeenCalledWith(icsContent, "list-work");
+      });
+
+      mockApi.tasksList.mockClear();
+      fireEvent.click(within(icsSection).getByRole("button", { name: "确认导入" }));
+      await waitFor(() => {
+        expect(mockApi.importIcs).toHaveBeenCalledWith(icsContent, "list-work", true);
+        expect(mockApi.tasksList).toHaveBeenCalled();
+        expect(icsSection.textContent).toContain("3");
+      });
+
+      // 3. JSON backup export & merge/replace restore
+      const backupSection = screen.getByTestId("json-backup-section");
+      fireEvent.click(within(backupSection).getByRole("button", { name: /导出完整备份/ }));
+      await waitFor(() => {
+        expect(mockApi.backupExportJson).toHaveBeenCalledTimes(1);
+        expect(backupSection.textContent).toContain("已导出完整备份");
+      });
+
+      const backupFile = new File([backupContent], "didalike-backup.json", {
+        type: "application/json",
+      });
+      fireEvent.change(within(backupSection).getByLabelText("选择备份 JSON 文件"), {
+        target: { files: [backupFile] },
+      });
+
+      await waitFor(() => {
+        expect(backupSection.textContent).toContain("didalike-backup.json");
+      });
+
+      mockApi.themeGet.mockClear();
+      mockApi.localAppearanceGet.mockClear();
+      fireEvent.click(within(backupSection).getByRole("button", { name: "合并导入" }));
+      await waitFor(() => {
+        expect(mockApi.backupImportJson).toHaveBeenCalledWith(backupContent, "merge");
+        expect(mockApi.themeGet).toHaveBeenCalledTimes(1);
+        expect(mockApi.localAppearanceGet).toHaveBeenCalledTimes(1);
+        expect(backupSection.textContent).toContain("5");
+      });
+
+      // Replace requires inline confirmation
+      mockApi.backupImportJson.mockClear();
+      fireEvent.click(within(backupSection).getByRole("button", { name: "覆盖恢复" }));
+      expect(mockApi.backupImportJson).not.toHaveBeenCalled();
+      fireEvent.click(within(backupSection).getByRole("button", { name: "确认覆盖恢复" }));
+      await waitFor(() => {
+        expect(mockApi.backupImportJson).toHaveBeenCalledWith(backupContent, "replace");
+        expect(backupSection.textContent).toContain("8");
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        configurable: true,
+        value: originalCreateObjectURL,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        configurable: true,
+        value: originalRevokeObjectURL,
+      });
+    }
+  });
+
+  it("PomodoroView header button launches floating capsule widget", async () => {
+    render(<PomodoroView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pomodoro-view")).toBeTruthy();
+    });
+
+    const launchBtn = screen.getByRole("button", { name: /悬浮胶囊/ });
+    fireEvent.click(launchBtn);
+
+    await waitFor(() => {
+      expect(mockApi.widgetToggle).toHaveBeenCalledWith("capsule", true);
+    });
   });
 });

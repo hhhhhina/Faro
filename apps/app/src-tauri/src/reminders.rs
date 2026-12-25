@@ -1,0 +1,326 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use chrono::Utc;
+use tauri::{AppHandle, Manager};
+
+use dida_core::{DidaDb, DueReminder, HolidayCalendar, ReminderMode, ReminderScheduler};
+
+use crate::commands::AppState;
+use crate::{desktop_win, tray, windows};
+
+const POLL_INTERVAL_SECS: u64 = 15;
+const SLEEP_SLICE: Duration = Duration::from_millis(250);
+const LOOKBACK_MS: i64 = 5 * 60 * 1000;
+
+pub fn should_spawn_background_daemons_from_val(val: Option<&str>) -> bool {
+    val != Some("1")
+}
+
+pub fn should_spawn_background_daemons() -> bool {
+    let raw = std::env::var("DIDA_DISABLE_BACKGROUND_DAEMONS").ok();
+    should_spawn_background_daemons_from_val(raw.as_deref())
+}
+
+pub fn resolve_default_tz() -> String {
+    std::env::var("DIDA_TZ")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Asia/Shanghai".to_string())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OngoingReminders {
+    entries: Vec<(String, String)>, // (fire_key, title)
+}
+
+impl OngoingReminders {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn upsert(&mut self, fire_key: String, title: String) -> bool {
+        if let Some((_, existing_title)) = self.entries.iter_mut().find(|(k, _)| k == &fire_key) {
+            if *existing_title == title {
+                return false;
+            }
+            *existing_title = title;
+            return true;
+        }
+        self.entries.push((fire_key, title));
+        true
+    }
+
+    pub fn remove(&mut self, fire_key: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|(k, _)| k != fire_key);
+        self.entries.len() != before
+    }
+
+    /// Removes ongoing reminder entries matching `task_id` (optionally scoped to `occurrence_key`).
+    pub fn remove_by_task(&mut self, task_id: &str, occurrence_key: Option<&str>) -> bool {
+        let prefix = match occurrence_key {
+            Some(occ_key) => format!("{task_id}::{occ_key}::"),
+            None => format!("{task_id}::"),
+        };
+        let before = self.entries.len();
+        self.entries.retain(|(k, _)| !k.starts_with(&prefix));
+        self.entries.len() != before
+    }
+
+    /// Replaces any prior synthetic `test::` ongoing entry without disturbing real active reminders.
+    pub fn replace_test_entry(&mut self, fire_key: String, title: String) {
+        self.entries.retain(|(k, _)| !k.starts_with("test::"));
+        self.entries.push((fire_key, title));
+    }
+
+    pub fn titles(&self) -> Vec<String> {
+        self.entries.iter().map(|(_, title)| title.clone()).collect()
+    }
+}
+
+pub fn remove_ongoing_and_refresh_tooltip(app: &AppHandle, state: &AppState, fire_key: &str) {
+    let updated_titles = match state.ongoing_reminders.lock() {
+        Ok(mut guard) => {
+            if guard.remove(fire_key) {
+                Some(guard.titles())
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    if let Some(titles) = updated_titles {
+        tray::update_ongoing_tooltip(app, &titles);
+    }
+}
+
+pub fn prune_ongoing_for_task(
+    app: &AppHandle,
+    state: &AppState,
+    task_id: &str,
+    occurrence_key: Option<&str>,
+) {
+    let updated_titles = match state.ongoing_reminders.lock() {
+        Ok(mut guard) => {
+            if guard.remove_by_task(task_id, occurrence_key) {
+                Some(guard.titles())
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    if let Some(titles) = updated_titles {
+        tray::update_ongoing_tooltip(app, &titles);
+    }
+}
+
+pub struct ReminderWorker {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ReminderWorker {
+    pub fn start(app: AppHandle, db: Arc<DidaDb>, cal: Arc<HolidayCalendar>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop);
+
+        let handle = thread::Builder::new()
+            .name("dida-reminder-ticker".into())
+            .spawn(move || {
+                let ticks_per_poll = (POLL_INTERVAL_SECS * 1000) / SLEEP_SLICE.as_millis() as u64;
+
+                while !stop_worker.load(Ordering::Acquire) {
+                    let now_ms = Utc::now().timestamp_millis();
+                    let tz = resolve_default_tz();
+                    match ReminderScheduler::poll_due(&db, &cal, now_ms, LOOKBACK_MS, &tz) {
+                        Ok(due_list) => {
+                            for due in due_list {
+                                dispatch_due_reminder(&app, &db, &due);
+                                if let Err(err) = ReminderScheduler::mark_fired(
+                                    &db,
+                                    &due.fire_key,
+                                    &due.task_id,
+                                    &due.occurrence_key,
+                                    &due.reminder_id,
+                                    now_ms,
+                                ) {
+                                    eprintln!(
+                                        "[dida-app] warning: failed to mark reminder '{}' fired: {err}",
+                                        due.fire_key
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[dida-app] warning: reminder poll failed: {err}");
+                        }
+                    }
+
+                    for _ in 0..ticks_per_poll {
+                        if stop_worker.load(Ordering::Acquire) {
+                            return;
+                        }
+                        thread::sleep(SLEEP_SLICE);
+                    }
+                }
+            })
+            .ok();
+
+        Self { stop, handle }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ReminderWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
+    match due.mode {
+        ReminderMode::Soft => {
+            desktop_win::show_windows_toast("DidaLike 提醒", &due.title);
+        }
+        ReminderMode::Strong => {
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Ok(mut guard) = state.active_alert.lock() {
+                    *guard = Some(due.clone());
+                }
+            }
+            let app_for_ui = app.clone();
+            let db_for_ui = Arc::clone(db);
+            let due_for_ui = due.clone();
+            if let Err(err) = app.run_on_main_thread(move || {
+                if let Err(open_err) =
+                    windows::open_strong_alert(&app_for_ui, &db_for_ui, &due_for_ui)
+                {
+                    eprintln!("[dida-app] warning: failed to open strong alert window: {open_err}");
+                }
+            }) {
+                eprintln!("[dida-app] warning: failed to dispatch strong alert to main thread: {err}");
+            }
+        }
+        ReminderMode::Ongoing => {
+            let updated_titles = app.try_state::<AppState>().and_then(|state| {
+                let mut guard = state.ongoing_reminders.lock().ok()?;
+                if due.fire_key.starts_with("test::") {
+                    guard.replace_test_entry(due.fire_key.clone(), due.title.clone());
+                    Some(guard.titles())
+                } else if guard.upsert(due.fire_key.clone(), due.title.clone()) {
+                    Some(guard.titles())
+                } else {
+                    None
+                }
+            });
+            if let Some(titles) = updated_titles {
+                tray::update_ongoing_tooltip(app, &titles);
+            }
+        }
+    }
+}
+
+pub fn trigger_test_reminder(
+    app: &AppHandle,
+    db: &Arc<DidaDb>,
+    mode: ReminderMode,
+) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let mode_tag = match mode {
+        ReminderMode::Soft => "soft",
+        ReminderMode::Strong => "strong",
+        ReminderMode::Ongoing => "ongoing",
+    };
+    let sample = DueReminder {
+        fire_key: format!("test::{mode_tag}::{now_ms}"),
+        task_id: format!("test-task-{mode_tag}"),
+        occurrence_key: "test".to_string(),
+        reminder_id: format!("test-reminder-{mode_tag}"),
+        title: "测试提醒：站起来活动一下，喝杯水".to_string(),
+        mode,
+        fire_at_ms: now_ms,
+        start_at: Some(now_ms),
+        start_date: None,
+        is_all_day: false,
+    };
+    dispatch_due_reminder(app, db, &sample);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_daemons_disabled_only_when_env_is_one() {
+        assert!(should_spawn_background_daemons_from_val(None));
+        assert!(should_spawn_background_daemons_from_val(Some("")));
+        assert!(should_spawn_background_daemons_from_val(Some("0")));
+        assert!(!should_spawn_background_daemons_from_val(Some("1")));
+    }
+
+    #[test]
+    fn ongoing_reminders_deduplicate_prune_and_test_entry_does_not_clobber_real_ones() {
+        let mut tracker = OngoingReminders::new();
+        assert!(tracker.upsert("k1".into(), "架构评审".into()));
+        assert!(!tracker.upsert("k1".into(), "架构评审".into()));
+        assert!(tracker.upsert("k2".into(), "发布检查".into()));
+        assert_eq!(tracker.titles(), vec!["架构评审", "发布检查"]);
+
+        // Updating title for existing fire_key updates in place without duplicating.
+        assert!(tracker.upsert("k1".into(), "架构评审（更新）".into()));
+        assert_eq!(tracker.titles(), vec!["架构评审（更新）", "发布检查"]);
+
+        // Test ongoing reminder appends alongside real reminders without clobbering them.
+        tracker.replace_test_entry("test::ongoing::1".into(), "测试提醒 1".into());
+        assert_eq!(
+            tracker.titles(),
+            vec!["架构评审（更新）", "发布检查", "测试提醒 1"]
+        );
+
+        // Subsequent test reminder replaces only the prior synthetic entry.
+        tracker.replace_test_entry("test::ongoing::2".into(), "测试提醒 2".into());
+        assert_eq!(
+            tracker.titles(),
+            vec!["架构评审（更新）", "发布检查", "测试提醒 2"]
+        );
+
+        // Dismissing/snoozing prunes exact fire_key and leaves other entries intact.
+        assert!(tracker.remove("k1"));
+        assert!(!tracker.remove("k1"));
+        assert_eq!(tracker.titles(), vec!["发布检查", "测试提醒 2"]);
+        assert!(tracker.remove("test::ongoing::2"));
+        assert!(tracker.remove("k2"));
+        assert!(tracker.titles().is_empty());
+        assert_eq!(tray::format_ongoing_tooltip(&tracker.titles()), "DidaLike");
+    }
+
+    #[test]
+    fn ongoing_reminders_remove_by_task_scopes_to_task_and_occurrence() {
+        let mut tracker = OngoingReminders::new();
+        tracker.upsert("t1::2026-12-25::r1".into(), "晨会 25".into());
+        tracker.upsert("t1::2026-12-26::r1".into(), "晨会 26".into());
+        tracker.upsert("t10::2026-12-25::r1".into(), "无关任务".into());
+
+        // Scoped to occurrence removes only that occurrence.
+        assert!(tracker.remove_by_task("t1", Some("2026-12-25")));
+        assert!(!tracker.remove_by_task("t1", Some("2026-12-25")));
+        assert_eq!(tracker.titles(), vec!["晨会 26", "无关任务"]);
+
+        // Scoped to task removes remaining entries for t1 without touching t10.
+        assert!(tracker.remove_by_task("t1", None));
+        assert!(!tracker.remove_by_task("t1", None));
+        assert_eq!(tracker.titles(), vec!["无关任务"]);
+    }
+}
