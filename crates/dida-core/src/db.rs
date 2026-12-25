@@ -1,9 +1,12 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{
+    params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
+};
 use uuid::Uuid;
 
 use crate::error::Result;
@@ -42,15 +45,31 @@ impl DidaDb {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
-        // Pragmas must run outside a transaction for foreign_keys and journal_mode to take effect.
+        // Set busy_timeout first and enable foreign_keys outside transactions.
+        // Switching a brand-new DB to WAL acquires SHARED -> EXCLUSIVE and can return
+        // SQLITE_BUSY immediately (bypassing busy_timeout) when two openers race,
+        // so retry the journal_mode switch with a short backoff.
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;",
         )?;
+        let wal_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match conn.pragma_update(None, "journal_mode", "WAL") {
+                Ok(()) => break,
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if matches!(err.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                        && Instant::now() < wal_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
 
         let (device_id, max_hlc) = {
-            let tx = conn.transaction()?;
+            // Acquire the write lock up front so concurrent cold-opens serialize cleanly.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(BOOTSTRAP_META_SQL)?;
 
             let current_version: i64 = tx
@@ -74,26 +93,18 @@ impl DidaDb {
                 )?;
             }
 
-            let device_id = match tx
-                .query_row(
-                    "SELECT value FROM app_meta WHERE key = 'device_id' AND deleted_at IS NULL",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                Some(existing) => existing,
-                None => {
-                    let generated = Uuid::now_v7().to_string();
-                    tx.execute(
-                        "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
-                         VALUES ('device_id', ?1, ?2, ?2, NULL)
-                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, deleted_at = NULL",
-                        params![generated, now],
-                    )?;
-                    generated
-                }
-            };
+            let generated = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('device_id', ?1, ?2, ?2, NULL)
+                 ON CONFLICT(key) DO NOTHING",
+                params![generated, now],
+            )?;
+            let device_id: String = tx.query_row(
+                "SELECT value FROM app_meta WHERE key = 'device_id'",
+                [],
+                |row| row.get(0),
+            )?;
 
             let max_hlc: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(hlc_ts), 0) FROM sync_ops",
@@ -362,5 +373,35 @@ mod tests {
                 [now],
             )
             .is_err());
+    }
+
+    #[test]
+    fn concurrent_cold_open_shares_device_id_and_migrates_once() {
+        let dir = std::env::temp_dir().join(format!("dida-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("concurrent.db");
+        let thread_count = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(thread_count));
+
+        let handles: Vec<_> = (0..thread_count)
+            .map(|_| {
+                let path = db_path.clone();
+                let b = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    let db = DidaDb::open(&path).expect("concurrent DidaDb::open should succeed");
+                    assert_eq!(db.journal_mode().unwrap().to_lowercase(), "wal");
+                    assert!(db.foreign_keys_enabled().unwrap());
+                    db.device_id().to_string()
+                })
+            })
+            .collect();
+
+        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let first = &ids[0];
+        assert_eq!(uuid::Uuid::parse_str(first).unwrap().get_version_num(), 7);
+        assert!(ids.iter().all(|id| id == first), "divergent device_ids: {ids:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
