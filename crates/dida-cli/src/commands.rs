@@ -285,6 +285,11 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             } else {
                 None
             };
+            if let (Some(v @ ("inbox" | "completed" | "trash")), Some(_)) =
+                (view.as_deref(), date.as_deref())
+            {
+                return Err(format!("--date cannot be combined with --{v}"));
+            }
             let resolved_date = date
                 .as_deref()
                 .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
@@ -947,6 +952,103 @@ struct CliBatchWrapper {
     ops: Vec<CliBatchOp>,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn validate_recurrence_json(raw: &str) -> Result<String, String> {
+    RecurrenceRule::from_json(raw)
+        .and_then(|rule| rule.to_json())
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct CliUpdatePatch {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    parent_task_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    list_id: Option<Option<String>>,
+    #[serde(default)]
+    notes_md: Option<String>,
+    #[serde(default)]
+    priority: Option<Priority>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    quadrant_override: Option<Option<Quadrant>>,
+    #[serde(default)]
+    is_all_day: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    start_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    end_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    start_at: Option<Option<BatchTimestamp>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    end_at: Option<Option<BatchTimestamp>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    timezone: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    recurrence_rule_json: Option<Option<String>>,
+    #[serde(default)]
+    sort_order: Option<i64>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    reminders: Option<Vec<CliReminderInput>>,
+}
+
+impl CliUpdatePatch {
+    fn into_update_input(self, zone: Tz) -> Result<UpdateTaskInput, String> {
+        let start_at = match self.start_at {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(ts)) => Some(Some(ts.into_ms(zone)?)),
+        };
+        let end_at = match self.end_at {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(ts)) => Some(Some(ts.into_ms(zone)?)),
+        };
+        let recurrence_rule_json = match self.recurrence_rule_json {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(raw)) => Some(Some(validate_recurrence_json(&raw)?)),
+        };
+        Ok(UpdateTaskInput {
+            title: self.title,
+            parent_task_id: self.parent_task_id,
+            list_id: self.list_id,
+            notes_md: self.notes_md,
+            priority: self.priority,
+            quadrant_override: self.quadrant_override,
+            is_all_day: self.is_all_day,
+            start_date: self.start_date,
+            end_date: self.end_date,
+            start_at,
+            end_at,
+            timezone: self.timezone,
+            recurrence_rule_json,
+            sort_order: self.sort_order,
+            tags: self.tags,
+            reminders: self.reminders.map(|items| {
+                items
+                    .into_iter()
+                    .map(|r| TaskReminderInput {
+                        offset_minutes: r.offset_minutes,
+                        fixed_time: r.fixed_time,
+                        mode: r.mode,
+                    })
+                    .collect()
+            }),
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum CliBatchOp {
@@ -985,7 +1087,7 @@ enum CliBatchOp {
     },
     Update {
         id: String,
-        patch: UpdateTaskInput,
+        patch: CliUpdatePatch,
     },
     Done {
         id: String,
@@ -1039,6 +1141,10 @@ impl CliBatchOp {
             } => {
                 let start_at_ms = start_at.map(|ts| ts.into_ms(zone)).transpose()?;
                 let end_at_ms = end_at.map(|ts| ts.into_ms(zone)).transpose()?;
+                let recurrence_rule_json = recurrence_rule_json
+                    .as_deref()
+                    .map(validate_recurrence_json)
+                    .transpose()?;
                 Ok(BatchOp::Add(CreateTaskInput {
                     title,
                     parent_task_id,
@@ -1065,7 +1171,10 @@ impl CliBatchOp {
                         .collect(),
                 }))
             }
-            Self::Update { id, patch } => Ok(BatchOp::Update { id, patch }),
+            Self::Update { id, patch } => Ok(BatchOp::Update {
+                id,
+                patch: patch.into_update_input(zone)?,
+            }),
             Self::Done { id, occurrence_key } => Ok(BatchOp::Done { id, occurrence_key }),
             Self::Reschedule {
                 id,

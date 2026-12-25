@@ -705,3 +705,193 @@ fn explicit_db_skips_default_appdata_ipc_and_covers_all_subcommands() {
         "default APPDATA ipc.json must not be contacted when --db is explicitly set"
     );
 }
+
+#[test]
+fn batch_update_null_clears_and_datetime_strings_and_list_date_behavior() {
+    let tmp = TempDir::new("batch-update-list-date");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    // Seed one task on 2026-12-25 (with notes & recurrence) and one on 2026-12-28.
+    let (add_dec25, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "add",
+            "Dec25 Task",
+            "--notes",
+            "keep me",
+            "--start",
+            "2026-12-25 09:00",
+            "--end",
+            "10:00",
+            "--repeat",
+            "daily",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(add_dec25.status.code(), Some(0));
+    let task_id = parse_json(&add_dec25)["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (add_dec28, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "add",
+            "Dec28 Task",
+            "--start",
+            "2026-12-28 09:00",
+            "--end",
+            "10:00",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(add_dec28.status.code(), Some(0));
+
+    // `dida list --date <DATE>` without `--today`/`--next7` filters as today view for that date.
+    let (list_date, _) = run_dida(
+        &["--db", db_str, "list", "--date", "2026-12-25", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(list_date.status.code(), Some(0));
+    let listed = parse_json(&list_date)["data"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], task_id);
+
+    // Incompatible views reject `--date` with exit code 2.
+    for view_flag in ["--inbox", "--completed", "--trash"] {
+        let (bad_list, _) = run_dida(
+            &[
+                "--db",
+                db_str,
+                "list",
+                view_flag,
+                "--date",
+                "2026-12-25",
+                "--json",
+            ],
+            &[],
+            None,
+        );
+        assert_eq!(
+            bad_list.status.code(),
+            Some(2),
+            "expected exit 2 for {view_flag} --date"
+        );
+        assert_eq!(parse_json(&bad_list)["ok"], false);
+    }
+
+    // Batch update accepts RFC3339 & local datetime strings, clears recurrence via explicit null,
+    // and preserves omitted fields like notes_md.
+    let update_payload = serde_json::to_vec(&json!([
+        {
+            "op": "update",
+            "id": task_id,
+            "patch": {
+                "start_at": "2026-12-25T15:00:00+08:00",
+                "end_at": "2026-12-25 16:30",
+                "recurrence_rule_json": null
+            }
+        }
+    ]))
+    .unwrap();
+    let (upd_out, _) = run_dida(
+        &["--db", db_str, "--tz", "Asia/Shanghai", "batch", "--stdin", "--json"],
+        &[],
+        Some(&update_payload),
+    );
+    assert_eq!(
+        upd_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&upd_out.stderr),
+        String::from_utf8_lossy(&upd_out.stdout)
+    );
+    assert_eq!(parse_json(&upd_out)["ok"], true);
+
+    let (show_after, _) = run_dida(&["--db", db_str, "show", &task_id, "--json"], &[], None);
+    assert_eq!(show_after.status.code(), Some(0));
+    let task_after = parse_json(&show_after)["data"].clone();
+    let expected_start = chrono::DateTime::parse_from_rfc3339("2026-12-25T15:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let expected_end = chrono::DateTime::parse_from_rfc3339("2026-12-25T16:30:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(task_after["start_at"], expected_start);
+    assert_eq!(task_after["end_at"], expected_end);
+    assert!(
+        task_after["recurrence_rule_json"].is_null(),
+        "expected recurrence_rule_json cleared to null, got: {}",
+        task_after["recurrence_rule_json"]
+    );
+    assert_eq!(task_after["notes_md"], "keep me");
+
+    // Explicit null clears start_at / end_at / start_date as well.
+    let clear_payload = serde_json::to_vec(&json!([
+        {
+            "op": "update",
+            "id": task_id,
+            "patch": {
+                "start_at": null,
+                "end_at": null,
+                "start_date": null
+            }
+        }
+    ]))
+    .unwrap();
+    let (clear_out, _) = run_dida(
+        &["--db", db_str, "batch", "--stdin", "--json"],
+        &[],
+        Some(&clear_payload),
+    );
+    assert_eq!(clear_out.status.code(), Some(0));
+    let (show_cleared, _) = run_dida(&["--db", db_str, "show", &task_id, "--json"], &[], None);
+    let cleared_task = parse_json(&show_cleared)["data"].clone();
+    assert!(cleared_task["start_at"].is_null());
+    assert!(cleared_task["end_at"].is_null());
+    assert!(cleared_task["start_date"].is_null());
+
+    // Invalid recurrence_rule_json is rejected in both add and update batch ops.
+    let bad_add = serde_json::to_vec(&json!([
+        {
+            "op": "add",
+            "title": "Bad Repeat",
+            "recurrence_rule_json": "{\"type\":\"bogus\"}"
+        }
+    ]))
+    .unwrap();
+    let (bad_add_out, _) = run_dida(
+        &["--db", db_str, "batch", "--stdin", "--json"],
+        &[],
+        Some(&bad_add),
+    );
+    assert_eq!(bad_add_out.status.code(), Some(2));
+    assert_eq!(parse_json(&bad_add_out)["ok"], false);
+
+    let bad_upd = serde_json::to_vec(&json!([
+        {
+            "op": "update",
+            "id": task_id,
+            "patch": {
+                "recurrence_rule_json": "not-json"
+            }
+        }
+    ]))
+    .unwrap();
+    let (bad_upd_out, _) = run_dida(
+        &["--db", db_str, "batch", "--stdin", "--json"],
+        &[],
+        Some(&bad_upd),
+    );
+    assert_eq!(bad_upd_out.status.code(), Some(2));
+    assert_eq!(parse_json(&bad_upd_out)["ok"], false);
+}

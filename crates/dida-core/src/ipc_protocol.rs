@@ -284,11 +284,17 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
             tz,
         } => {
             let zone = parse_tz(&tz)?;
-            let task_view = match view.as_deref() {
-                None => None,
-                Some("inbox") => Some(TaskView::Inbox),
-                Some("today") => {
-                    let resolved = match date.as_deref() {
+            let task_view = match (view.as_deref(), date.as_deref()) {
+                (None, None) => None,
+                (None, Some(raw)) => {
+                    let resolved = resolve_relative_date("date", raw, zone)?;
+                    Some(TaskView::Today {
+                        date: resolved.format("%Y-%m-%d").to_string(),
+                    })
+                }
+                (Some("inbox"), None) => Some(TaskView::Inbox),
+                (Some("today"), opt_raw) => {
+                    let resolved = match opt_raw {
                         Some(raw) => resolve_relative_date("date", raw, zone)?,
                         None => today_in_tz(zone),
                     };
@@ -296,8 +302,8 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                         date: resolved.format("%Y-%m-%d").to_string(),
                     })
                 }
-                Some("next7") => {
-                    let resolved = match date.as_deref() {
+                (Some("next7"), opt_raw) => {
+                    let resolved = match opt_raw {
                         Some(raw) => resolve_relative_date("date", raw, zone)?,
                         None => today_in_tz(zone),
                     };
@@ -305,9 +311,14 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                         from_date: resolved.format("%Y-%m-%d").to_string(),
                     })
                 }
-                Some("completed") => Some(TaskView::Completed),
-                Some("trash") => Some(TaskView::Trash),
-                Some(other) => {
+                (Some("completed"), None) => Some(TaskView::Completed),
+                (Some("trash"), None) => Some(TaskView::Trash),
+                (Some(v @ ("inbox" | "completed" | "trash")), Some(_)) => {
+                    return Err(DidaError::Validation(format!(
+                        "--date cannot be combined with view '{v}'"
+                    )));
+                }
+                (Some(other), _) => {
                     return Err(DidaError::Validation(format!("invalid list view: '{other}'")));
                 }
             };

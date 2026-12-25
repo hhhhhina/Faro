@@ -76,6 +76,7 @@ Follow this 4-step loop whenever building or adjusting a schedule for the user:
 
 - `dida agenda --from <DATE> --to <DATE> --json` — Projected scheduled items, all-day items, focus sessions, and habit strips (`DATE` accepts `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`). Timed and all-day entries include `title`, `priority`, `list_id`, `tags`, and local RFC3339 timestamps (`start_at_local`, `end_at_local`).
 - `dida list [--inbox|--today|--next7|--completed|--trash] [--date <DATE>] [--list <NAME_OR_ID>] [--tag <TAG>] [--priority none|low|medium|high] [--include-done] [--include-deleted] --json`
+  - Passing `--date <DATE>` without a view flag implies the `today` view anchored to `<DATE>`; `--date` cannot be combined with `--inbox`, `--completed`, or `--trash` (exits with code `2`).
 - `dida show <ID> --json`
 - `dida free-slots --from <DATE> --to <DATE> [--work-hours HH:MM-HH:MM] [--min-minutes N] --json` — Defaults: `09:00-22:00`, `30` minutes.
 - `dida habits status [--date <DATE>] --json` — Default: `today`. Includes `today_count`, `completed`, and `current_streak`.
@@ -98,7 +99,7 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
 
 ## Atomic Batch Format (`dida batch --file <PATH> | --stdin`)
 
-Provide either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. Fields omitted on `add` default cleanly (`notes_md: ""`, `priority: "none"`, `is_all_day: false`, `sort_order: 0`, `tags: []`, `reminders: []`). Timestamps (`start_at`, `end_at`) accept either integer epoch milliseconds or RFC3339 / local datetime strings resolved with `--tz`.
+Provide either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. Fields omitted on `add` default cleanly (`notes_md: ""`, `priority: "none"`, `is_all_day: false`, `sort_order: 0`, `tags: []`, `reminders: []`). Timestamps (`start_at`, `end_at`) in `add`, `update.patch`, and `reschedule` accept either integer epoch milliseconds or RFC3339 / local datetime strings resolved with `--tz`. In `update.patch`, omitting a nullable field leaves it unchanged while passing explicit `null` clears it (`parent_task_id`, `list_id`, `quadrant_override`, `start_date`, `end_date`, `start_at`, `end_at`, `timezone`, `recurrence_rule_json`), and `recurrence_rule_json` is validated as a `RecurrenceRule` in both `add` and `update`.
 
 ```json
 {
