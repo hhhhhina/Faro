@@ -919,4 +919,47 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       expect(screen.getByTestId("cylinder-pie-readout").textContent).toContain("核心架构设计");
     });
   });
+
+  it("CylinderPieChart resets active dimming and readout when the selected slice is removed on refresh", async () => {
+    const initialSlices = [
+      { id: "slice a", label: "专项设计", value: 1800, subtitle: "1次" },
+      { id: "slice b", label: "接口联调", value: 1200, subtitle: "2次" },
+    ];
+    const formatMinutes = (sec: number) => `${Math.round(sec / 60)} 分钟`;
+
+    const { rerender, container } = render(
+      <CylinderPieChart slices={initialSlices} formatValue={formatMinutes} />,
+    );
+
+    // Gradient IDs remain index-based and safe even when slice IDs contain spaces
+    const topA = container.querySelector('[data-testid="cylinder-top-slice a"]');
+    expect(topA?.getAttribute("fill")).toMatch(/^url\(#[^)]+-top-0\)$/);
+
+    // Select slice a -> slice b becomes dimmed
+    fireEvent.click(screen.getByTestId("cylinder-legend-slice a"));
+    expect(screen.getByTestId("cylinder-slice-slice a").getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("cylinder-legend-slice b").style.opacity).toBe("0.65");
+    expect(screen.getByTestId("cylinder-pie-readout").textContent).toContain("专项设计");
+
+    // Refresh drops slice a; remaining slice b and legend must NOT stay dimmed and readout resets
+    rerender(
+      <CylinderPieChart
+        slices={[{ id: "slice b", label: "接口联调", value: 1200, subtitle: "2次" }]}
+        formatValue={formatMinutes}
+      />,
+    );
+
+    const remainingSlice = screen.getByTestId("cylinder-slice-slice b");
+    const remainingLegend = screen.getByTestId("cylinder-legend-slice b");
+    expect(remainingSlice.getAttribute("data-active")).toBe("false");
+    expect(remainingLegend.style.opacity).toBe("1");
+    await waitFor(() => {
+      expect(remainingSlice.style.opacity).toBe("1");
+    });
+
+    const readout = screen.getByTestId("cylinder-pie-readout");
+    expect(readout.textContent).not.toContain("专项设计");
+    expect(readout.textContent).toContain("悬停或点击扇区查看详情（1 项）");
+    expect(readout.textContent).toContain("20 分钟");
+  });
 });

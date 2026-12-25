@@ -145,6 +145,7 @@ function formatPercent(ratio: number): string {
 
 interface ComputedSlice {
   id: string;
+  gradientKey: number;
   label: string;
   value: number;
   subtitle?: string;
@@ -205,6 +206,7 @@ export function CylinderPieChart({
 
       return {
         id: slice.id,
+        gradientKey: idx,
         label: slice.label,
         value: slice.value,
         subtitle: slice.subtitle,
@@ -237,11 +239,12 @@ export function CylinderPieChart({
     return { computed: items, total: sum };
   }, [slices]);
 
-  const activeId = hoveredId ?? selectedId;
-  const activeSlice = useMemo(
-    () => (activeId ? computed.find((s) => s.id === activeId) ?? null : null),
-    [computed, activeId],
-  );
+  const activeSlice = useMemo(() => {
+    const hovered = hoveredId ? computed.find((s) => s.id === hoveredId) ?? null : null;
+    if (hovered) return hovered;
+    return selectedId ? computed.find((s) => s.id === selectedId) ?? null : null;
+  }, [computed, hoveredId, selectedId]);
+  const activeId = activeSlice?.id ?? null;
 
   // Back-to-front painter's order; active slice renders last so popped-out radial walls sit cleanly above neighbors
   const renderOrder = useMemo(() => {
@@ -367,9 +370,9 @@ export function CylinderPieChart({
             </linearGradient>
 
             {computed.map((slice) => (
-              <g key={slice.id}>
+              <g key={slice.gradientKey}>
                 <linearGradient
-                  id={`${chartId}-top-${slice.id}`}
+                  id={`${chartId}-top-${slice.gradientKey}`}
                   x1="0%"
                   y1="0%"
                   x2="100%"
@@ -380,7 +383,7 @@ export function CylinderPieChart({
                   <stop offset="100%" stopColor={slice.topShadow} />
                 </linearGradient>
                 <linearGradient
-                  id={`${chartId}-wall-${slice.id}`}
+                  id={`${chartId}-wall-${slice.gradientKey}`}
                   x1="0%"
                   y1="0%"
                   x2="0%"
@@ -452,7 +455,7 @@ export function CylinderPieChart({
                   <path
                     data-testid={`cylinder-wall-${slice.id}`}
                     d={slice.frontWallPath}
-                    fill={`url(#${chartId}-wall-${slice.id})`}
+                    fill={`url(#${chartId}-wall-${slice.gradientKey})`}
                     stroke={computed.length > 1 ? "rgba(255,255,255,0.12)" : "none"}
                     strokeWidth={computed.length > 1 ? 0.5 : 0}
                     strokeLinejoin="round"
@@ -463,7 +466,7 @@ export function CylinderPieChart({
                 <path
                   data-testid={`cylinder-top-${slice.id}`}
                   d={slice.topPath}
-                  fill={`url(#${chartId}-top-${slice.id})`}
+                  fill={`url(#${chartId}-top-${slice.gradientKey})`}
                   stroke={computed.length > 1 ? "rgba(255,255,255,0.35)" : "rgba(255,255,255,0.22)"}
                   strokeWidth={computed.length > 1 ? 0.85 : 0.75}
                   strokeLinejoin="round"
