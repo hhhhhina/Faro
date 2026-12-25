@@ -35,6 +35,10 @@ apps/app/src-tauri/gen/android/local.properties
 ipc-token
 vault.key
 
+# Superpowers scratch & local worktrees
+.worktrees/
+.superpowers/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
