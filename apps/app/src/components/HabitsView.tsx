@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Archive,
   Bell,
@@ -21,6 +22,7 @@ import {
   type HabitStatusItem,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import { SPRING_BOUNCY, SPRING_SMOOTH, SPRING_SNAPPY } from "./MotionPrimitives";
 
 export interface HabitsViewProps {
   refreshSignal?: number;
@@ -395,27 +397,34 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
       </header>
 
       {/* Inline error notice */}
-      {error && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
-          style={{
-            borderColor: "var(--border-strong)",
-            backgroundColor: "var(--bg-elevated)",
-            color: "var(--text-primary)",
-          }}
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            aria-label="关闭错误提示"
-            onClick={() => setError(null)}
-            className="rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10"
+      <AnimatePresence initial={false}>
+        {error && (
+          <motion.div
+            key="habits-error"
+            role="alert"
+            initial={{ opacity: 0, y: -6, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={SPRING_SNAPPY}
+            className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+            style={{
+              borderColor: "var(--border-strong)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+            }}
           >
-            <X size={13} />
-          </button>
-        </div>
-      )}
+            <span>{error}</span>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={() => setError(null)}
+              className="rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <X size={13} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 4 rhythm sections */}
       <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
@@ -434,6 +443,8 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
             {SECTION_ORDER.map((section) => {
               const sectionItems = grouped[section.key];
               const sectionDone = sectionItems.filter((i) => i.completed).length;
+              const sectionProgress =
+                sectionItems.length > 0 ? (sectionDone / sectionItems.length) * 100 : 0;
               return (
                 <div
                   key={section.key}
@@ -441,53 +452,72 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                   className="glass-card flex flex-col p-4"
                   style={{ gap: "var(--density-gap)" }}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="flex h-7 w-7 items-center justify-center rounded-lg"
-                        style={{
-                          backgroundColor: `${section.accent}1f`,
-                          color: section.accent,
-                        }}
-                      >
-                        {section.icon}
-                      </span>
-                      <div>
-                        <h2
-                          className="text-sm font-semibold"
-                          style={{ color: "var(--text-primary)" }}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="flex h-7 w-7 items-center justify-center rounded-lg"
+                          style={{
+                            backgroundColor: `${section.accent}1f`,
+                            color: section.accent,
+                          }}
                         >
-                          {section.label}
-                        </h2>
-                        <p
-                          className="text-[0.6875rem]"
-                          style={{ color: "var(--text-tertiary)" }}
+                          {section.icon}
+                        </span>
+                        <div>
+                          <h2
+                            className="text-sm font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {section.label}
+                          </h2>
+                          <p
+                            className="text-[0.6875rem]"
+                            style={{ color: "var(--text-tertiary)" }}
+                          >
+                            {section.subtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums"
+                          style={{
+                            backgroundColor: "var(--bg-hover)",
+                            color: "var(--text-secondary)",
+                          }}
                         >
-                          {section.subtitle}
-                        </p>
+                          {sectionDone}/{sectionItems.length}
+                        </span>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={SPRING_SNAPPY}
+                          aria-label={`在${section.label}新建习惯`}
+                          onClick={() => openCreateForm(section.key)}
+                          className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <Plus size={13} />
+                        </motion.button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums"
-                        style={{
-                          backgroundColor: "var(--bg-hover)",
-                          color: "var(--text-secondary)",
-                        }}
+                    {sectionItems.length > 0 && (
+                      <div
+                        className="h-1 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: "var(--bg-hover)" }}
                       >
-                        {sectionDone}/{sectionItems.length}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`在${section.label}新建习惯`}
-                        onClick={() => openCreateForm(section.key)}
-                        className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        <Plus size={13} />
-                      </button>
-                    </div>
+                        <motion.div
+                          className="h-full rounded-full"
+                          initial={false}
+                          animate={{ width: `${sectionProgress}%` }}
+                          transition={SPRING_SMOOTH}
+                          style={{ backgroundColor: section.accent }}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {sectionItems.length === 0 ? (
@@ -507,10 +537,18 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                         const accent = habit.color || section.accent;
                         const isBusy = busyId === habit.id;
                         const streakDots = Math.min(current_streak, 7);
+                        const progressRatio = Math.min(
+                          1,
+                          habit.target_count > 0 ? today_count / habit.target_count : 0,
+                        );
 
                         return (
-                          <div
+                          <motion.div
                             key={habit.id}
+                            layout
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={SPRING_SMOOTH}
                             data-testid={`habit-card-${habit.id}`}
                             className="dida-transition group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5"
                             style={{
@@ -522,31 +560,51 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-3">
                               {habit.target_count === 1 ? (
-                                <button
+                                <motion.button
                                   type="button"
                                   disabled={isBusy}
+                                  whileHover={isBusy ? undefined : { scale: 1.08 }}
+                                  whileTap={isBusy ? undefined : { scale: 0.78 }}
+                                  transition={SPRING_BOUNCY}
                                   aria-label={`${completed ? "取消打卡" : "打卡"} ${habit.name}`}
                                   onClick={() =>
                                     void handleCheckin(habit.id, completed ? -1 : 1)
                                   }
-                                  className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-50"
+                                  className="dida-transition relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-50"
                                   style={{
                                     borderColor: accent,
                                     backgroundColor: completed ? accent : "transparent",
                                     color: "#fff",
                                   }}
                                 >
-                                  {completed && <Check size={13} strokeWidth={3} />}
-                                </button>
+                                  <AnimatePresence initial={false}>
+                                    {completed && (
+                                      <motion.span
+                                        key="habit-check"
+                                        initial={{ scale: 0.4, opacity: 0 }}
+                                        animate={{ scale: 1, opacity: 1 }}
+                                        exit={{ scale: 0.4, opacity: 0 }}
+                                        transition={SPRING_BOUNCY}
+                                        className="flex items-center justify-center"
+                                      >
+                                        <Check size={13} strokeWidth={3} />
+                                      </motion.span>
+                                    )}
+                                  </AnimatePresence>
+                                </motion.button>
                               ) : (
-                                <span
+                                <motion.span
+                                  key={today_count}
+                                  initial={{ scale: 0.85 }}
+                                  animate={{ scale: 1 }}
+                                  transition={SPRING_BOUNCY}
                                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[0.6875rem] font-semibold tabular-nums text-white"
                                   style={{
                                     backgroundColor: completed ? accent : "var(--text-tertiary)",
                                   }}
                                 >
                                   {today_count}
-                                </span>
+                                </motion.span>
                               )}
 
                               <div className="min-w-0 flex-1">
@@ -612,6 +670,21 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                     ))}
                                   </span>
                                 </div>
+
+                                {habit.target_count > 1 && (
+                                  <div
+                                    className="mt-1.5 h-1 w-full max-w-[14rem] overflow-hidden rounded-full"
+                                    style={{ backgroundColor: "var(--bg-hover)" }}
+                                  >
+                                    <motion.div
+                                      className="h-full rounded-full"
+                                      initial={false}
+                                      animate={{ width: `${progressRatio * 100}%` }}
+                                      transition={SPRING_SMOOTH}
+                                      style={{ backgroundColor: accent }}
+                                    />
+                                  </div>
+                                )}
                               </div>
                             </div>
 
@@ -624,32 +697,36 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                     backgroundColor: "var(--bg-glass)",
                                   }}
                                 >
-                                  <button
+                                  <motion.button
                                     type="button"
                                     disabled={isBusy || today_count <= 0}
+                                    whileTap={isBusy || today_count <= 0 ? undefined : { scale: 0.8 }}
+                                    transition={SPRING_BOUNCY}
                                     aria-label={`减少打卡 ${habit.name}`}
                                     onClick={() => void handleCheckin(habit.id, -1)}
                                     className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
                                     style={{ color: "var(--text-secondary)" }}
                                   >
                                     <Minus size={11} />
-                                  </button>
+                                  </motion.button>
                                   <span
                                     className="min-w-[2.25rem] text-center text-xs font-medium tabular-nums"
                                     style={{ color: "var(--text-primary)" }}
                                   >
                                     {today_count}/{habit.target_count}
                                   </span>
-                                  <button
+                                  <motion.button
                                     type="button"
                                     disabled={isBusy}
+                                    whileTap={isBusy ? undefined : { scale: 0.8 }}
+                                    transition={SPRING_BOUNCY}
                                     aria-label={`增加打卡 ${habit.name}`}
                                     onClick={() => void handleCheckin(habit.id, 1)}
                                     className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
                                     style={{ color: accent }}
                                   >
                                     <Plus size={11} />
-                                  </button>
+                                  </motion.button>
                                 </div>
                               )}
 
@@ -673,7 +750,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                 <Archive size={12} />
                               </button>
                             </div>
-                          </div>
+                          </motion.div>
                         );
                       })}
                     </div>

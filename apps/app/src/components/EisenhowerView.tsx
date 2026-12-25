@@ -1,7 +1,10 @@
 import { useRef, useState, type DragEvent } from "react";
-import { Calendar, Check, RotateCcw } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { Calendar, RotateCcw } from "lucide-react";
 import type { EisenhowerTaskItem, Priority, Quadrant } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import { AnimatedCheckbox, SPRING_SNAPPY } from "./MotionPrimitives";
+import { PriorityPicker } from "./PriorityPicker";
 
 interface QuadrantMeta {
   key: Quadrant;
@@ -58,6 +61,7 @@ export function EisenhowerView() {
   const eisenhowerItems = useAppStore((s) => s.eisenhowerItems);
   const selectTask = useAppStore((s) => s.selectTask);
   const completeTask = useAppStore((s) => s.completeTask);
+  const updateTask = useAppStore((s) => s.updateTask);
   const moveTaskQuadrant = useAppStore((s) => s.moveTaskQuadrant);
 
   const draggingIdRef = useRef<string | null>(null);
@@ -182,83 +186,103 @@ export function EisenhowerView() {
               </div>
 
               <div className="custom-scrollbar flex-1 space-y-2 overflow-y-auto pr-0.5">
-                {items.map(({ task }) => (
-                  <div
-                    key={task.id}
-                    data-testid={`matrix-card-${task.id}`}
-                    draggable
-                    onDragStart={(e) => handleDragStart(e, task.id)}
-                    onDragEnd={() => {
-                      draggingIdRef.current = null;
-                      setDragOverQuadrant(null);
-                    }}
-                    className="dida-transition group flex cursor-grab items-start gap-2.5 rounded-xl px-3 py-2 active:cursor-grabbing"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      aria-label={`完成任务 ${task.title}`}
-                      onClick={() => void completeTask(task.id).catch(() => {})}
-                      className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.75px]"
-                      style={{
-                        borderColor: PRIORITY_DOT[task.priority],
-                        color: "transparent",
-                      }}
+                <AnimatePresence initial={false}>
+                  {items.map(({ task }) => (
+                    <motion.div
+                      key={task.id}
+                      layout
+                      initial={{ opacity: 0, scale: 0.96, y: 4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.94 }}
+                      transition={SPRING_SNAPPY}
                     >
-                      <Check size={10} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => selectTask(task.id)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <p
-                        className="truncate text-[0.8125rem] font-medium"
-                        style={{ color: "var(--text-primary)" }}
+                      <div
+                        data-testid={`matrix-card-${task.id}`}
+                        draggable
+                        onDragStart={(e) => handleDragStart(e, task.id)}
+                        onDragEnd={() => {
+                          draggingIdRef.current = null;
+                          setDragOverQuadrant(null);
+                        }}
+                        className="dida-transition group flex cursor-grab items-start gap-2.5 rounded-xl px-3 py-2 active:cursor-grabbing"
+                        style={{
+                          backgroundColor: "var(--bg-elevated)",
+                          border: "1px solid var(--border-subtle)",
+                        }}
                       >
-                        {task.title}
-                      </p>
-                      {(task.start_date || task.quadrant_override) && (
-                        <div
-                          className="mt-1 flex items-center gap-2 text-[0.6875rem]"
-                          style={{ color: "var(--text-tertiary)" }}
+                        <AnimatedCheckbox
+                          size="sm"
+                          checked={task.status === "done"}
+                          color={PRIORITY_DOT[task.priority]}
+                          ariaLabel={`完成任务 ${task.title}`}
+                          onToggle={() => void completeTask(task.id).catch(() => {})}
+                          className="mt-0.5"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => selectTask(task.id)}
+                          className="min-w-0 flex-1 text-left"
                         >
-                          {task.start_date && (
-                            <span className="inline-flex items-center gap-1">
-                              <Calendar size={10} />
-                              {task.start_date}
-                            </span>
-                          )}
-                          {task.quadrant_override && (
-                            <span
-                              className="rounded px-1 py-0.5 text-[0.625rem]"
-                              style={{ backgroundColor: q.tint, color: q.text }}
+                          <p
+                            className="truncate text-[0.8125rem] font-medium"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {task.title}
+                          </p>
+                          {(task.start_date || task.quadrant_override) && (
+                            <div
+                              className="mt-1 flex items-center gap-2 text-[0.6875rem]"
+                              style={{ color: "var(--text-tertiary)" }}
                             >
-                              手动归类
-                            </span>
+                              {task.start_date && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Calendar size={10} />
+                                  {task.start_date}
+                                </span>
+                              )}
+                              {task.quadrant_override && (
+                                <span
+                                  className="rounded px-1 py-0.5 text-[0.625rem]"
+                                  style={{ backgroundColor: q.tint, color: q.text }}
+                                >
+                                  手动归类
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <PriorityPicker
+                            compact
+                            value={task.priority}
+                            onChange={(priority) =>
+                              void updateTask(task.id, { priority }).catch(() => {})
+                            }
+                          />
+
+                          {task.quadrant_override && (
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.88 }}
+                              transition={SPRING_SNAPPY}
+                              title="恢复自动归类"
+                              aria-label={`恢复自动归类 ${task.title}`}
+                              onClick={() =>
+                                void moveTaskQuadrant(task.id, null).catch(() => {})
+                              }
+                              className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+                              style={{ color: "var(--text-tertiary)" }}
+                            >
+                              <RotateCcw size={12} />
+                            </motion.button>
                           )}
                         </div>
-                      )}
-                    </button>
-
-                    {task.quadrant_override && (
-                      <button
-                        type="button"
-                        title="恢复自动归类"
-                        aria-label={`恢复自动归类 ${task.title}`}
-                        onClick={() => void moveTaskQuadrant(task.id, null).catch(() => {})}
-                        className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: "var(--text-tertiary)" }}
-                      >
-                        <RotateCcw size={12} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                      </div>
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
 
                 {items.length === 0 && (
                   <div

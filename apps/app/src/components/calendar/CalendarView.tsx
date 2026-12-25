@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   type Task,
 } from "../../lib/api";
 import { useAppStore } from "../../stores/appStore";
+import { SPRING_SNAPPY } from "../MotionPrimitives";
 import { HabitStrip } from "./HabitStrip";
 import { MonthGrid } from "./MonthGrid";
 import { WeekTimeline } from "./WeekTimeline";
@@ -489,12 +491,20 @@ export function CalendarView({
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleModeChange(opt.key)}
-                  className="dida-transition rounded-lg px-3 py-1 text-xs font-medium"
+                  className="dida-transition relative z-0 rounded-lg px-3 py-1 text-xs font-medium"
                   style={{
-                    backgroundColor: active ? "var(--accent)" : "transparent",
                     color: active ? "#fff" : "var(--text-secondary)",
                   }}
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="calendar-mode-pill"
+                      transition={SPRING_SNAPPY}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 -z-10 rounded-lg"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  )}
                   {opt.label}
                 </button>
               );
@@ -538,34 +548,45 @@ export function CalendarView({
 
       {/* Main calendar canvas */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {mode === "month" ? (
-          <MonthGrid
-            anchorDate={anchorDate}
-            todayDate={todayDate}
-            selectedDate={activeMonthSelectedDate}
-            showLunar={showLunar}
-            scheduledItems={calendarData.scheduled_items}
-            allDayItems={calendarData.all_day_items}
-            taskMap={taskMap}
-            onSelectDate={setSelectedMonthDate}
-            onSelectTask={handleSelectTask}
-          />
-        ) : (
-          <WeekTimeline
-            mode={mode}
-            dates={visibleDates}
-            scheduledItems={calendarData.scheduled_items}
-            allDayItems={calendarData.all_day_items}
-            focusSessions={calendarData.focus_sessions}
-            taskMap={taskMap}
-            showActual={showActual}
-            todayDate={todayDate}
-            onSelectTask={handleSelectTask}
-            onCreateTimeblock={handleCreateTimeblock}
-            onMoveOrResizeBlock={handleMoveOrResizeBlock}
-            onToggleComplete={handleToggleComplete}
-          />
-        )}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={mode}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.14, ease: "easeOut" }}
+            className="h-full w-full"
+          >
+            {mode === "month" ? (
+              <MonthGrid
+                anchorDate={anchorDate}
+                todayDate={todayDate}
+                selectedDate={activeMonthSelectedDate}
+                showLunar={showLunar}
+                scheduledItems={calendarData.scheduled_items}
+                allDayItems={calendarData.all_day_items}
+                taskMap={taskMap}
+                onSelectDate={setSelectedMonthDate}
+                onSelectTask={handleSelectTask}
+              />
+            ) : (
+              <WeekTimeline
+                mode={mode}
+                dates={visibleDates}
+                scheduledItems={calendarData.scheduled_items}
+                allDayItems={calendarData.all_day_items}
+                focusSessions={calendarData.focus_sessions}
+                taskMap={taskMap}
+                showActual={showActual}
+                todayDate={todayDate}
+                onSelectTask={handleSelectTask}
+                onCreateTimeblock={handleCreateTimeblock}
+                onMoveOrResizeBlock={handleMoveOrResizeBlock}
+                onToggleComplete={handleToggleComplete}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </section>
   );

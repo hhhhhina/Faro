@@ -74,6 +74,7 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
+import { CylinderPieChart, SLICE_PALETTE } from "../CylinderPieChart";
 import { HabitsView } from "../HabitsView";
 import { PomodoroView } from "../PomodoroView";
 import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
@@ -757,5 +758,165 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
 
     expect(useThemeStore.getState().theme.accent_color).toBe("#222222");
+  });
+
+  it("CylinderPieChart renders empty state when slices are empty or total is zero", () => {
+    const { rerender } = render(
+      <CylinderPieChart slices={[]} emptyText="暂无专注数据" />,
+    );
+    expect(screen.getByTestId("cylinder-pie-empty").textContent).toContain("暂无专注数据");
+
+    rerender(
+      <CylinderPieChart
+        slices={[
+          { id: "a", label: "任务 A", value: 0 },
+          { id: "b", label: "任务 B", value: -10 },
+        ]}
+        emptyText="总时长为零"
+      />,
+    );
+    expect(screen.getByTestId("cylinder-pie-empty").textContent).toContain("总时长为零");
+    expect(screen.queryByTestId(/^cylinder-slice-/)).toBeNull();
+  });
+
+  it("CylinderPieChart renders valid non-NaN 3D cylinder paths for a single 100% slice", () => {
+    const { container } = render(
+      <CylinderPieChart
+        slices={[
+          {
+            id: "solo",
+            label: "深度写作",
+            value: 3600,
+            subtitle: "2次",
+          },
+        ]}
+        formatValue={(sec) => `${Math.round(sec / 60)} 分钟`}
+      />,
+    );
+
+    const slice = screen.getByTestId("cylinder-slice-solo");
+    expect(slice.getAttribute("data-color")).toBe(SLICE_PALETTE[0]);
+
+    const paths = Array.from(container.querySelectorAll("svg path"));
+    expect(paths.length).toBeGreaterThanOrEqual(2);
+    for (const path of paths) {
+      const d = path.getAttribute("d") ?? "";
+      expect(d.length).toBeGreaterThan(0);
+      expect(d).not.toMatch(/NaN|Infinity/i);
+    }
+
+    // Full cylinder top face uses two 180-degree elliptical half-arcs (two A commands)
+    const topFace = container.querySelector('[data-testid="cylinder-top-solo"]');
+    const topD = topFace?.getAttribute("d") ?? "";
+    expect((topD.match(/\bA\b/g) ?? []).length).toBe(2);
+
+    // Front extruded cylindrical wall (0..pi) exists and is non-degenerate
+    const wall = container.querySelector('[data-testid="cylinder-wall-solo"]');
+    const wallD = wall?.getAttribute("d") ?? "";
+    expect((wallD.match(/\bA\b/g) ?? []).length).toBe(2);
+    expect(wallD).not.toMatch(/NaN|Infinity/i);
+
+    expect(screen.getByText("深度写作")).toBeTruthy();
+    expect(screen.getByText(/100%/)).toBeTruthy();
+  });
+
+  it("CylinderPieChart renders distinct colors per task slice and highlights hovered/clicked slice in PomodoroView", async () => {
+    mockApi.focusStats.mockResolvedValue(
+      makeFocusStats({
+        session_count: 6,
+        total_duration_sec: 10000,
+        countdown_duration_sec: 6000,
+        countup_duration_sec: 4000,
+        by_task: [
+          {
+            task_id: "t-big",
+            title: "核心架构设计",
+            session_count: 3,
+            total_duration_sec: 6950,
+          },
+          {
+            task_id: "t-mid",
+            title: "代码审查",
+            session_count: 2,
+            total_duration_sec: 3000,
+          },
+          {
+            task_id: "t-tiny",
+            title: "微小跟进",
+            session_count: 1,
+            total_duration_sec: 50,
+          },
+        ],
+      }),
+    );
+
+    const { container } = render(<PomodoroView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cylinder-pie-chart")).toBeTruthy();
+    });
+
+    const sBig = screen.getByTestId("cylinder-slice-t-big");
+    const sMid = screen.getByTestId("cylinder-slice-t-mid");
+    const sTiny = screen.getByTestId("cylinder-slice-t-tiny");
+
+    const colors = [
+      sBig.getAttribute("data-color"),
+      sMid.getAttribute("data-color"),
+      sTiny.getAttribute("data-color"),
+    ];
+    expect(colors).toEqual([SLICE_PALETTE[0], SLICE_PALETTE[1], SLICE_PALETTE[2]]);
+    expect(new Set(colors).size).toBe(3);
+
+    // Every rendered SVG path (including the 0.5% sliver) is valid with zero NaN
+    const paths = Array.from(container.querySelectorAll('[data-testid="cylinder-pie-chart"] svg path'));
+    expect(paths.length).toBeGreaterThanOrEqual(3);
+    for (const path of paths) {
+      const d = path.getAttribute("d") ?? "";
+      expect(d.length).toBeGreaterThan(0);
+      expect(d).not.toMatch(/NaN|Infinity/i);
+    }
+
+    // Hover legend row highlights matching slice & updates readout callout
+    const legendMid = screen.getByTestId("cylinder-legend-t-mid");
+    fireEvent.mouseEnter(legendMid);
+    await waitFor(() => {
+      expect(sMid.getAttribute("data-active")).toBe("true");
+      expect(sBig.getAttribute("data-active")).toBe("false");
+      const readout = screen.getByTestId("cylinder-pie-readout");
+      expect(readout.textContent).toContain("代码审查");
+      expect(readout.textContent).toContain("50 分钟");
+      expect(readout.textContent).toContain("30%");
+      expect(readout.textContent).toContain("2次");
+    });
+
+    // Leave legend hover clears transient highlight
+    fireEvent.mouseLeave(legendMid);
+    await waitFor(() => {
+      expect(sMid.getAttribute("data-active")).toBe("false");
+    });
+
+    // Click legend row locks highlight on tiny 0.5% sliver and displays 0.5% instead of 0%
+    const legendTiny = screen.getByTestId("cylinder-legend-t-tiny");
+    fireEvent.click(legendTiny);
+    await waitFor(() => {
+      expect(sTiny.getAttribute("data-active")).toBe("true");
+      const readout = screen.getByTestId("cylinder-pie-readout");
+      expect(readout.textContent).toContain("微小跟进");
+      expect(readout.textContent).toContain("0.5%");
+    });
+
+    // Clicking again deselects
+    fireEvent.click(legendTiny);
+    await waitFor(() => {
+      expect(sTiny.getAttribute("data-active")).toBe("false");
+    });
+
+    // Clicking slice directly also toggles selection
+    fireEvent.click(sBig);
+    await waitFor(() => {
+      expect(sBig.getAttribute("data-active")).toBe("true");
+      expect(screen.getByTestId("cylinder-pie-readout").textContent).toContain("核心架构设计");
+    });
   });
 });
