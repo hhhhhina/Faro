@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  MoonStar,
+  Sparkles,
+  Timer,
+  X,
+} from "lucide-react";
+import {
+  api,
+  onDataChanged,
+  type CalendarRangeData,
+  type Task,
+} from "../../lib/api";
+import { useAppStore } from "../../stores/appStore";
+import { HabitStrip } from "./HabitStrip";
+import { MonthGrid } from "./MonthGrid";
+import { WeekTimeline } from "./WeekTimeline";
+import {
+  addDays,
+  addMonths,
+  formatDayShort,
+  formatMonthTitle,
+  getMonthGridDates,
+  getWeekDates,
+} from "./layout";
+
+export type CalendarMode = "day" | "week" | "month";
+
+export interface CalendarViewProps {
+  initialMode?: CalendarMode;
+  initialDate?: string;
+}
+
+const EMPTY_CALENDAR_DATA: CalendarRangeData = {
+  scheduled_items: [],
+  all_day_items: [],
+  focus_sessions: [],
+  habit_strips: {},
+};
+
+const MODE_OPTIONS: Array<{ key: CalendarMode; label: string }> = [
+  { key: "day", label: "日" },
+  { key: "week", label: "周" },
+  { key: "month", label: "月" },
+];
+
+export function CalendarView({
+  initialMode = "week",
+  initialDate,
+}: CalendarViewProps = {}) {
+  const todayDate = useAppStore((s) => s.todayDate);
+  const timezone = useAppStore((s) => s.timezone);
+  const selectTask = useAppStore((s) => s.selectTask);
+
+  const [mode, setMode] = useState<CalendarMode>(initialMode);
+  const [anchorDate, setAnchorDate] = useState<string>(initialDate ?? todayDate);
+  const [selectedMonthDate, setSelectedMonthDate] = useState<string | null>(null);
+  const [showActual, setShowActual] = useState(false);
+  const [showHabitStrip, setShowHabitStrip] = useState(false);
+  const [showLunar, setShowLunar] = useState(true);
+
+  const [calendarData, setCalendarData] = useState<CalendarRangeData>(EMPTY_CALENDAR_DATA);
+  const [taskList, setTaskList] = useState<Task[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchSeqRef = useRef(0);
+
+  const visibleDates = useMemo(() => {
+    if (mode === "day") return [anchorDate];
+    if (mode === "week") return getWeekDates(anchorDate);
+    return getMonthGridDates(anchorDate);
+  }, [mode, anchorDate]);
+
+  const rangeFrom = visibleDates[0] ?? anchorDate;
+  const rangeTo = visibleDates[visibleDates.length - 1] ?? anchorDate;
+
+  const taskMap = useMemo(() => {
+    const map: Record<string, Task> = {};
+    for (const task of taskList) {
+      map[task.id] = task;
+    }
+    return map;
+  }, [taskList]);
+
+  const loadRange = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    setLoading(true);
+    try {
+      const [rangeData, tasks] = await Promise.all([
+        api.calendarRange(rangeFrom, rangeTo, timezone),
+        api.tasksList({
+          include_done: true,
+          include_deleted: false,
+          timezone,
+        }),
+      ]);
+      if (seq !== fetchSeqRef.current) return;
+      setCalendarData(rangeData);
+      setTaskList(tasks);
+      setError(null);
+      setLoading(false);
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      setLoading(false);
+    }
+  }, [rangeFrom, rangeTo, timezone]);
+
+  useEffect(() => {
+    void loadRange();
+  }, [loadRange]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void onDataChanged(() => {
+      if (active) {
+        void loadRange();
+      }
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [loadRange]);
+
+  const headingLabel = useMemo(() => {
+    if (mode === "day") return `${anchorDate.slice(0, 4)}年${formatDayShort(anchorDate)}`;
+    if (mode === "week") {
+      return `${formatDayShort(rangeFrom)} - ${formatDayShort(rangeTo)}`;
+    }
+    return formatMonthTitle(anchorDate);
+  }, [mode, anchorDate, rangeFrom, rangeTo]);
+
+  const habitStripDate = useMemo(() => {
+    if (mode === "month" && selectedMonthDate) return selectedMonthDate;
+    if (todayDate >= rangeFrom && todayDate <= rangeTo) return todayDate;
+    return anchorDate;
+  }, [mode, selectedMonthDate, todayDate, rangeFrom, rangeTo, anchorDate]);
+
+  const habitStripItems = calendarData.habit_strips[habitStripDate] ?? [];
+
+  function handleNavigate(direction: -1 | 1) {
+    if (mode === "day") {
+      setAnchorDate((d) => addDays(d, direction));
+    } else if (mode === "week") {
+      setAnchorDate((d) => addDays(d, direction * 7));
+    } else {
+      setAnchorDate((d) => addMonths(d, direction));
+    }
+  }
+
+  function handleJumpToday() {
+    setAnchorDate(todayDate);
+    if (mode === "month") {
+      setSelectedMonthDate(todayDate);
+    }
+  }
+
+  function handleModeChange(next: CalendarMode) {
+    setMode(next);
+    if (next !== "month") {
+      setSelectedMonthDate(null);
+    }
+  }
+
+  const handleCreateTimeblock = useCallback(
+    async ({
+      startAt,
+      endAt,
+      startDate,
+    }: {
+      startAt: number;
+      endAt: number;
+      startDate: string;
+    }) => {
+      try {
+        const created = await api.taskCreate({
+          title: "新时间块",
+          is_all_day: false,
+          start_date: startDate,
+          end_date: startDate,
+          start_at: startAt,
+          end_at: endAt,
+          timezone,
+        });
+        setTaskList((prev) =>
+          prev.some((t) => t.id === created.id) ? prev : [...prev, created],
+        );
+        selectTask(created.id);
+        await loadRange();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [timezone, selectTask, loadRange],
+  );
+
+  const handleMoveOrResizeBlock = useCallback(
+    async ({
+      taskId,
+      occurrenceKey,
+      isRecurring,
+      newStartAt,
+      newEndAt,
+      newStartDate,
+    }: {
+      taskId: string;
+      occurrenceKey: string;
+      isRecurring: boolean;
+      newStartAt: number;
+      newEndAt: number;
+      newStartDate: string;
+    }) => {
+      try {
+        if (isRecurring) {
+          await api.occurrenceOverride(
+            taskId,
+            occurrenceKey,
+            newStartAt,
+            newEndAt,
+            newStartDate,
+          );
+        } else {
+          await api.taskUpdate(taskId, {
+            is_all_day: false,
+            start_date: newStartDate,
+            end_date: newStartDate,
+            start_at: newStartAt,
+            end_at: newEndAt,
+          });
+        }
+        await loadRange();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadRange],
+  );
+
+  const handleToggleComplete = useCallback(
+    async ({
+      taskId,
+      occurrenceKey,
+      isRecurring,
+    }: {
+      taskId: string;
+      occurrenceKey: string;
+      isRecurring: boolean;
+      isDone: boolean;
+    }) => {
+      try {
+        if (isRecurring) {
+          await api.occurrenceComplete(taskId, occurrenceKey);
+        } else {
+          await api.taskComplete(taskId);
+        }
+        await loadRange();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadRange],
+  );
+
+  const handleHabitCheckin = useCallback(
+    async (habitId: string, date: string, delta: number) => {
+      try {
+        const updated = await api.habitCheckin(habitId, date, delta);
+        setCalendarData((prev) => {
+          const current = prev.habit_strips[date] ?? [];
+          const exists = current.some((item) => item.habit.id === habitId);
+          const nextItems = exists
+            ? current.map((item) => (item.habit.id === habitId ? updated : item))
+            : [...current, updated];
+          return {
+            ...prev,
+            habit_strips: {
+              ...prev.habit_strips,
+              [date]: nextItems,
+            },
+          };
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [],
+  );
+
+  return (
+    <section
+      data-testid="calendar-view"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
+      style={{ padding: "var(--density-pad)", gap: "var(--density-gap)" }}
+    >
+      {/* Toolbar */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h1
+            className="text-xl font-semibold tracking-tight"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {headingLabel}
+          </h1>
+
+          <div
+            className="glass-surface flex items-center gap-0.5 rounded-xl p-0.5"
+            style={{ borderRadius: "var(--radius-control)" }}
+          >
+            <button
+              type="button"
+              aria-label="上一个周期"
+              onClick={() => handleNavigate(-1)}
+              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <ChevronLeft size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={handleJumpToday}
+              className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: "var(--text-primary)" }}
+            >
+              今天
+            </button>
+            <button
+              type="button"
+              aria-label="下一个周期"
+              onClick={() => handleNavigate(1)}
+              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Planned vs Actual toggle */}
+          {mode !== "month" && (
+            <button
+              type="button"
+              aria-pressed={showActual}
+              onClick={() => setShowActual((v) => !v)}
+              className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: showActual
+                  ? "rgba(16, 185, 129, 0.45)"
+                  : "var(--border-subtle)",
+                backgroundColor: showActual
+                  ? "rgba(16, 185, 129, 0.14)"
+                  : "var(--bg-glass)",
+                color: showActual ? "#10b981" : "var(--text-secondary)",
+              }}
+            >
+              <Timer size={13} />
+              显示实际专注
+            </button>
+          )}
+
+          {/* Lunar toggle (Month view) */}
+          {mode === "month" && (
+            <button
+              type="button"
+              aria-pressed={showLunar}
+              onClick={() => setShowLunar((v) => !v)}
+              className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: showLunar ? "var(--accent)" : "var(--border-subtle)",
+                backgroundColor: showLunar ? "var(--accent-soft)" : "var(--bg-glass)",
+                color: showLunar ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              <MoonStar size={13} />
+              农历
+            </button>
+          )}
+
+          {/* Habit Strip toggle */}
+          <button
+            type="button"
+            aria-pressed={showHabitStrip}
+            onClick={() => setShowHabitStrip((v) => !v)}
+            className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderRadius: "var(--radius-control)",
+              borderColor: showHabitStrip ? "var(--accent)" : "var(--border-subtle)",
+              backgroundColor: showHabitStrip ? "var(--accent-soft)" : "var(--bg-glass)",
+              color: showHabitStrip ? "var(--accent)" : "var(--text-secondary)",
+            }}
+          >
+            <Sparkles size={13} />
+            习惯打卡条
+          </button>
+
+          {/* Day / Week / Month mode switcher */}
+          <div
+            role="tablist"
+            aria-label="日历视图切换"
+            className="glass-surface flex items-center gap-0.5 p-0.5"
+            style={{ borderRadius: "var(--radius-control)" }}
+          >
+            {MODE_OPTIONS.map((opt) => {
+              const active = mode === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleModeChange(opt.key)}
+                  className="dida-transition rounded-lg px-3 py-1 text-xs font-medium"
+                  style={{
+                    backgroundColor: active ? "var(--accent)" : "transparent",
+                    color: active ? "#fff" : "var(--text-secondary)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </header>
+
+      {/* Inline error notice */}
+      {error && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+          style={{
+            borderColor: "rgba(239, 68, 68, 0.35)",
+            backgroundColor: "rgba(239, 68, 68, 0.12)",
+            color: "#ef4444",
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => setError(null)}
+            className="rounded p-0.5 hover:bg-black/10"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Strictly isolated HabitStrip docked OUTSIDE the time-grid */}
+      {showHabitStrip && (
+        <HabitStrip
+          date={habitStripDate}
+          items={habitStripItems}
+          onCheckin={handleHabitCheckin}
+          loading={loading}
+        />
+      )}
+
+      {/* Main calendar canvas */}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {mode === "month" ? (
+          <MonthGrid
+            anchorDate={anchorDate}
+            todayDate={todayDate}
+            selectedDate={selectedMonthDate}
+            showLunar={showLunar}
+            scheduledItems={calendarData.scheduled_items}
+            allDayItems={calendarData.all_day_items}
+            taskMap={taskMap}
+            onSelectDate={setSelectedMonthDate}
+            onSelectTask={selectTask}
+          />
+        ) : (
+          <WeekTimeline
+            mode={mode}
+            dates={visibleDates}
+            scheduledItems={calendarData.scheduled_items}
+            allDayItems={calendarData.all_day_items}
+            focusSessions={calendarData.focus_sessions}
+            taskMap={taskMap}
+            showActual={showActual}
+            todayDate={todayDate}
+            onSelectTask={selectTask}
+            onCreateTimeblock={handleCreateTimeblock}
+            onMoveOrResizeBlock={handleMoveOrResizeBlock}
+            onToggleComplete={handleToggleComplete}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
