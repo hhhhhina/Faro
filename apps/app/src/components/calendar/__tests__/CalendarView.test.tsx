@@ -7,6 +7,7 @@ const mockApi = vi.hoisted(() => ({
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
   tasksList: vi.fn(),
+  taskGet: vi.fn(),
   taskCreate: vi.fn(),
   taskUpdate: vi.fn(),
   taskComplete: vi.fn(),
@@ -296,6 +297,7 @@ describe("CalendarView", () => {
     vi.clearAllMocks();
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
     mockApi.tasksList.mockResolvedValue([plannedTask, recurringTask, multiDayTask]);
+    mockApi.taskGet.mockResolvedValue(null);
     mockApi.calendarRange.mockResolvedValue(baseRangeData);
     mockApi.undoHistory.mockResolvedValue([]);
     mockApi.habitCheckin.mockResolvedValue(
@@ -329,6 +331,7 @@ describe("CalendarView", () => {
       selectedTaskSubtasks: [],
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
+      dataVersion: 0,
       todayDate: "2026-12-25",
       timezone: "Asia/Shanghai",
       loading: false,
@@ -821,5 +824,102 @@ describe("CalendarView", () => {
       expect(within(strip).getByText("一月拉伸")).toBeTruthy();
       expect(within(strip).queryByText("十二月阅读")).toBeNull();
     });
+  });
+
+  it("reloads CalendarView and refreshes selectedTaskFallback when useAppStore mutates via updateTask or undoBatch", async () => {
+    const renamed = { ...plannedTask, title: "新架构评审" };
+    mockApi.taskUpdate.mockResolvedValue(renamed);
+    mockApi.taskGet.mockResolvedValue(renamed);
+    mockApi.undoBatch.mockResolvedValue({
+      batch_id: "batch-1",
+      source: "gui",
+      summary: "undo test",
+      restored_task_count: 1,
+      restored_occurrence_count: 0,
+      undone_at: 1735100000000,
+    });
+
+    render(<CalendarView initialMode="day" initialDate="2026-12-25" />);
+    await screen.findByTestId("planned-block-task-planned-2026-12-25");
+    const callsAfterMount = mockApi.calendarRange.mock.calls.length;
+
+    // Renaming via useAppStore bumps dataVersion and reloads CalendarView
+    mockApi.tasksList.mockResolvedValue([renamed, recurringTask, multiDayTask]);
+    await act(async () => {
+      await useAppStore.getState().updateTask("task-planned", { title: "新架构评审" });
+    });
+
+    await waitFor(() => {
+      expect(mockApi.calendarRange.mock.calls.length).toBeGreaterThan(callsAfterMount);
+      expect(screen.getByTestId("planned-block-task-planned-2026-12-25").textContent).toContain(
+        "新架构评审",
+      );
+    });
+
+    // Undoing via useAppStore bumps dataVersion and triggers another reload
+    const callsBeforeUndo = mockApi.calendarRange.mock.calls.length;
+    useAppStore.setState({
+      tasks: [],
+      selectedTaskId: "task-planned",
+      selectedTaskFallback: plannedTask,
+    });
+    mockApi.tasksList.mockResolvedValue([]);
+    await act(async () => {
+      await useAppStore.getState().undoBatch("batch-1");
+    });
+
+    await waitFor(() => {
+      expect(mockApi.calendarRange.mock.calls.length).toBeGreaterThan(callsBeforeUndo);
+      expect(mockApi.taskGet).toHaveBeenCalledWith("task-planned");
+      expect(useAppStore.getState().selectedTaskFallback?.title).toBe("新架构评审");
+    });
+  });
+
+  it("cleans up active drag preview on window pointercancel without committing changes", async () => {
+    render(<CalendarView initialMode="day" initialDate="2026-12-25" />);
+
+    const block = await screen.findByTestId("planned-block-task-planned-2026-12-25");
+    const dayCol = screen.getByTestId("day-column-2026-12-25");
+    vi.spyOn(dayCol, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 1152,
+      width: 400,
+      height: 1152,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    act(() => {
+      block.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 100,
+          clientY: 9 * 48 + 10,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 11 * 48 + 10,
+        }),
+      );
+    });
+    expect(block.className).toContain("opacity-40");
+
+    act(() => {
+      window.dispatchEvent(new Event("pointercancel"));
+    });
+
+    expect(block.className).not.toContain("opacity-40");
+    expect(mockApi.taskUpdate).not.toHaveBeenCalled();
+    expect(mockApi.occurrenceOverride).not.toHaveBeenCalled();
+    expect(mockApi.taskCreate).not.toHaveBeenCalled();
   });
 });

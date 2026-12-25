@@ -27,6 +27,12 @@ import type {
   UpdateTaskInput,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import {
+  addDays,
+  diffDays,
+  formatDateStr,
+  shiftMsByDaysAndMinutes,
+} from "./calendar/layout";
 
 const PRIORITY_OPTIONS: { value: Priority; label: string; color: string }[] = [
   { value: "none", label: "无", color: "var(--p-none)" },
@@ -390,6 +396,59 @@ export function TaskDetailDrawer() {
     }
   }
 
+  async function handleStartDateChange(nextStartDate: string) {
+    if (!nextStartDate) {
+      await patchTask({
+        start_date: null,
+        end_date: null,
+        start_at: null,
+        end_at: null,
+      });
+      return;
+    }
+
+    const current = task!;
+    const patch: UpdateTaskInput = { start_date: nextStartDate };
+
+    if (current.start_date) {
+      const dayDelta = diffDays(current.start_date, nextStartDate);
+      if (dayDelta !== 0) {
+        if (current.end_date) {
+          const shiftedEnd = addDays(current.end_date, dayDelta);
+          patch.end_date = shiftedEnd < nextStartDate ? nextStartDate : shiftedEnd;
+        }
+        if (current.start_at !== null) {
+          patch.start_at = shiftMsByDaysAndMinutes(current.start_at, dayDelta, 0);
+        }
+        if (current.end_at !== null) {
+          patch.end_at = shiftMsByDaysAndMinutes(current.end_at, dayDelta, 0);
+        }
+      }
+    } else {
+      if (current.end_date && current.end_date < nextStartDate) {
+        patch.end_date = nextStartDate;
+      }
+      if (current.start_at !== null) {
+        const anchorDate = formatDateStr(new Date(current.start_at));
+        const dayDelta = diffDays(anchorDate, nextStartDate);
+        if (dayDelta !== 0) {
+          patch.start_at = shiftMsByDaysAndMinutes(current.start_at, dayDelta, 0);
+          if (current.end_at !== null) {
+            patch.end_at = shiftMsByDaysAndMinutes(current.end_at, dayDelta, 0);
+          }
+        }
+      } else if (current.end_at !== null) {
+        const anchorDate = formatDateStr(new Date(current.end_at));
+        const dayDelta = diffDays(anchorDate, nextStartDate);
+        if (dayDelta !== 0) {
+          patch.end_at = shiftMsByDaysAndMinutes(current.end_at, dayDelta, 0);
+        }
+      }
+    }
+
+    await patchTask(patch);
+  }
+
   async function handleTimeChange(kind: "start" | "end", hhmm: string) {
     if (kind === "start") {
       setStartTimeDraft(hhmm);
@@ -501,7 +560,10 @@ export function TaskDetailDrawer() {
             aria-label={`完成任务 ${task.title}`}
             onClick={() => {
               if (!isDeleted) {
-                void completeTask(task.id).catch((err) =>
+                const occKey = task.recurrence_rule_json
+                  ? (todayDate || task.start_date || undefined)
+                  : undefined;
+                void completeTask(task.id, occKey).catch((err) =>
                   setError(err instanceof Error ? err.message : String(err)),
                 );
               }
@@ -721,16 +783,19 @@ export function TaskDetailDrawer() {
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+              <label
+                htmlFor="task-detail-start-date"
+                className="mb-1 block text-[0.6875rem]"
+                style={{ color: "var(--text-tertiary)" }}
+              >
                 开始日期
               </label>
               <input
+                id="task-detail-start-date"
                 type="date"
                 disabled={isDeleted}
                 value={task.start_date ?? ""}
-                onChange={(e) =>
-                  void patchTask({ start_date: e.target.value || null })
-                }
+                onChange={(e) => void handleStartDateChange(e.target.value)}
                 className="control-surface w-full px-2 py-1.5 text-xs"
               />
             </div>
@@ -976,11 +1041,12 @@ export function TaskDetailDrawer() {
               <input
                 type="number"
                 min={1}
+                max={3650}
                 value={recurrenceRule.interval}
                 onChange={(e) =>
                   void handleRecurrenceChange({
                     type: "daily",
-                    interval: Math.max(1, parseInt(e.target.value, 10) || 1),
+                    interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
                   })
                 }
                 className="control-surface w-16 px-2 py-1 text-xs"
@@ -996,11 +1062,12 @@ export function TaskDetailDrawer() {
                 <input
                   type="number"
                   min={1}
+                  max={3650}
                   value={recurrenceRule.interval}
                   onChange={(e) =>
                     void handleRecurrenceChange({
                       ...recurrenceRule,
-                      interval: Math.max(1, parseInt(e.target.value, 10) || 1),
+                      interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
                     })
                   }
                   className="control-surface w-16 px-2 py-1 text-xs"
@@ -1042,11 +1109,12 @@ export function TaskDetailDrawer() {
                 <input
                   type="number"
                   min={1}
+                  max={3650}
                   value={recurrenceRule.interval}
                   onChange={(e) =>
                     void handleRecurrenceChange({
                       ...recurrenceRule,
-                      interval: Math.max(1, parseInt(e.target.value, 10) || 1),
+                      interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
                     })
                   }
                   className="control-surface w-14 px-2 py-1 text-xs"
@@ -1154,11 +1222,12 @@ export function TaskDetailDrawer() {
               <input
                 type="number"
                 min={1}
+                max={3650}
                 value={recurrenceRule.interval}
                 onChange={(e) =>
                   void handleRecurrenceChange({
                     ...recurrenceRule,
-                    interval: Math.max(1, parseInt(e.target.value, 10) || 1),
+                    interval: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
                   })
                 }
                 className="control-surface w-14 px-2 py-1 text-xs"
@@ -1300,11 +1369,12 @@ export function TaskDetailDrawer() {
               <input
                 type="number"
                 min={1}
+                max={3650}
                 value={recurrenceRule.interval_days}
                 onChange={(e) =>
                   void handleRecurrenceChange({
                     type: "after_completion",
-                    interval_days: Math.max(1, parseInt(e.target.value, 10) || 1),
+                    interval_days: Math.min(3650, Math.max(1, parseInt(e.target.value, 10) || 1)),
                   })
                 }
                 className="control-surface w-16 px-2 py-1 text-xs"
@@ -1393,7 +1463,10 @@ export function TaskDetailDrawer() {
                   aria-label={`完成子任务 ${sub.title}`}
                   onClick={() => {
                     if (!isDeleted) {
-                      void completeTask(sub.id).catch((err) =>
+                      const occKey = sub.recurrence_rule_json
+                        ? (todayDate || sub.start_date || undefined)
+                        : undefined;
+                      void completeTask(sub.id, occKey).catch((err) =>
                         setError(err instanceof Error ? err.message : String(err)),
                       );
                     }

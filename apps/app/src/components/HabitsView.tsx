@@ -166,6 +166,8 @@ function buildFrequencyPayload(form: HabitFormState): HabitFrequency {
 
 export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
   const todayDate = useAppStore((s) => s.todayDate);
+  const storeDataVersion = useAppStore((s) => s.dataVersion);
+  const effectiveSignal = refreshSignal ?? storeDataVersion;
 
   const [items, setItems] = useState<HabitStatusItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -176,7 +178,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
   const [saving, setSaving] = useState(false);
 
   const fetchSeqRef = useRef(0);
-  const prevSignalRef = useRef<number | undefined>(refreshSignal);
+  const prevSignalRef = useRef<number>(effectiveSignal);
 
   const loadHabits = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -199,13 +201,14 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
   }, [loadHabits]);
 
   useEffect(() => {
-    if (refreshSignal !== undefined) {
-      if (prevSignalRef.current !== refreshSignal) {
-        prevSignalRef.current = refreshSignal;
-        void loadHabits();
-      }
-      return;
+    if (prevSignalRef.current !== effectiveSignal) {
+      prevSignalRef.current = effectiveSignal;
+      void loadHabits();
     }
+  }, [effectiveSignal, loadHabits]);
+
+  useEffect(() => {
+    if (refreshSignal !== undefined) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void onDataChanged(() => {
@@ -259,6 +262,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
       setItems((prev) =>
         prev.map((item) => (item.habit.id === habitId ? updated : item)),
       );
+      useAppStore.getState().bumpDataVersion();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -281,6 +285,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
     setError(null);
     try {
       await api.habitArchive(habitId);
+      useAppStore.getState().bumpDataVersion();
       await loadHabits();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -334,6 +339,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
       }
       setFormOpen(false);
       setForm(DEFAULT_FORM);
+      useAppStore.getState().bumpDataVersion();
       await loadHabits();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

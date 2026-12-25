@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { X } from "lucide-react";
 import { onDataChanged } from "./lib/api";
 import { useAppStore } from "./stores/appStore";
@@ -17,9 +17,8 @@ export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const error = useAppStore((s) => s.error);
   const clearError = useAppStore((s) => s.clearError);
+  const dataVersion = useAppStore((s) => s.dataVersion);
   const colorMode = useThemeStore((s) => s.theme.color_mode);
-
-  const [dataVersion, setDataVersion] = useState(0);
 
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
@@ -29,8 +28,8 @@ export function App() {
     let unlisten: (() => void) | undefined;
     void onDataChanged(() => {
       if (!active) return;
+      useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
-      setDataVersion((v) => v + 1);
     })
       .then((fn) => {
         if (!active) {
@@ -75,7 +74,7 @@ export function App() {
         return (
           <PomodoroView
             refreshSignal={dataVersion}
-            onSessionLogged={() => setDataVersion((v) => v + 1)}
+            onSessionLogged={() => useAppStore.getState().bumpDataVersion()}
           />
         );
       default:

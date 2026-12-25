@@ -66,6 +66,8 @@ export function PomodoroView({
 }: PomodoroViewProps = {}) {
   const timezone = useAppStore((s) => s.timezone);
   const storeTasks = useAppStore((s) => s.tasks);
+  const storeDataVersion = useAppStore((s) => s.dataVersion);
+  const effectiveSignal = refreshSignal ?? storeDataVersion;
 
   const phase = useFocusStore((s) => s.phase);
   const mode = useFocusStore((s) => s.mode);
@@ -107,7 +109,7 @@ export function PomodoroView({
 
   const tasksSeqRef = useRef(0);
   const statsSeqRef = useRef(0);
-  const prevSignalRef = useRef<number | undefined>(refreshSignal);
+  const prevSignalRef = useRef<number>(effectiveSignal);
 
   const loadTasks = useCallback(async () => {
     const seq = ++tasksSeqRef.current;
@@ -144,14 +146,15 @@ export function PomodoroView({
   }, [loadTasks, loadStats]);
 
   useEffect(() => {
-    if (refreshSignal !== undefined) {
-      if (prevSignalRef.current !== refreshSignal) {
-        prevSignalRef.current = refreshSignal;
-        void loadTasks();
-        void loadStats();
-      }
-      return;
+    if (prevSignalRef.current !== effectiveSignal) {
+      prevSignalRef.current = effectiveSignal;
+      void loadTasks();
+      void loadStats();
     }
+  }, [effectiveSignal, loadTasks, loadStats]);
+
+  useEffect(() => {
+    if (refreshSignal !== undefined) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void onDataChanged(() => {
@@ -247,7 +250,11 @@ export function PomodoroView({
   async function handleFinish() {
     const saved = await finishFocus(DEFAULT_MIN_PERSIST_SEC);
     if (saved) {
-      onSessionLogged?.();
+      if (onSessionLogged) {
+        onSessionLogged();
+      } else {
+        useAppStore.getState().bumpDataVersion();
+      }
     }
     await loadStats();
   }

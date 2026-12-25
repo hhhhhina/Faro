@@ -90,6 +90,10 @@ function isTaskDeleted(task: Task | undefined | null): boolean {
   return Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
 }
 
+function isValidIsoDate(value: string | null | undefined): value is string {
+  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
+}
+
 export interface AppStoreState {
   activeView: ActiveView;
   tasks: Task[];
@@ -102,6 +106,7 @@ export interface AppStoreState {
   selectedTaskSubtasks: Task[];
   undoDrawerOpen: boolean;
   settingsDrawerOpen: boolean;
+  dataVersion: number;
   todayDate: string;
   timezone: string;
   loading: boolean;
@@ -111,6 +116,7 @@ export interface AppStoreState {
   selectTask: (id: string | null, fallbackTask?: Task | null) => void;
   setUndoDrawerOpen: (open: boolean) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
+  bumpDataVersion: () => void;
   refreshAll: () => Promise<void>;
   refreshSelectedSubtasks: (taskId: string, includeDeleted?: boolean) => Promise<void>;
   refreshUndoHistory: () => Promise<void>;
@@ -118,7 +124,7 @@ export interface AppStoreState {
   deleteList: (id: string) => Promise<void>;
   createTask: (input: CreateTaskInput) => Promise<Task>;
   updateTask: (id: string, input: UpdateTaskInput) => Promise<Task>;
-  completeTask: (id: string) => Promise<Task>;
+  completeTask: (id: string, occurrenceKey?: string) => Promise<Task>;
   deleteTask: (id: string) => Promise<void>;
   restoreTask: (id: string) => Promise<void>;
   moveTaskQuadrant: (id: string, quadrant: Quadrant | null) => Promise<Task>;
@@ -138,6 +144,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectedTaskSubtasks: [],
   undoDrawerOpen: false,
   settingsDrawerOpen: false,
+  dataVersion: 0,
   todayDate: getLocalDateString(),
   timezone: detectLocalTimezone(),
   loading: false,
@@ -176,6 +183,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   setSettingsDrawerOpen: (open) => set({ settingsDrawerOpen: open }),
+  bumpDataVersion: () => set((state) => ({ dataVersion: state.dataVersion + 1 })),
   clearError: () => set({ error: null }),
 
   refreshAll: async () => {
@@ -209,23 +217,47 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ]);
       if (seq !== refreshSeq) return;
       const stillSelectedId = get().selectedTaskId;
-      const refreshedFallback =
+      let nextSelectedTaskId = stillSelectedId;
+      let refreshedFallback = get().selectedTaskFallback;
+      let nextSelectedSubtasks =
         stillSelectedId && stillSelectedId === selectedTaskId
-          ? tasks.find((t) => t.id === stillSelectedId) ??
-            eisenhowerItems.find((i) => i.task.id === stillSelectedId)?.task ??
-            get().selectedTaskFallback
-          : get().selectedTaskFallback;
+          ? selectedTaskSubtasks
+          : get().selectedTaskSubtasks;
+
+      if (stillSelectedId && stillSelectedId === selectedTaskId) {
+        const fromActive =
+          tasks.find((t) => t.id === stillSelectedId) ??
+          eisenhowerItems.find((i) => i.task.id === stillSelectedId)?.task ??
+          null;
+        if (fromActive) {
+          refreshedFallback = fromActive;
+        } else {
+          const fetched = await api.taskGet(stillSelectedId);
+          if (seq !== refreshSeq) return;
+          const keepFetched =
+            fetched !== null &&
+            (activeView.key === "trash"
+              ? isTaskDeleted(fetched)
+              : !isTaskDeleted(fetched));
+          if (keepFetched) {
+            refreshedFallback = fetched;
+          } else {
+            nextSelectedTaskId = null;
+            refreshedFallback = null;
+            nextSelectedSubtasks = [];
+          }
+        }
+      }
+
       set({
         folders: listTree.folders,
         lists: listTree.lists,
         tasks,
         undoHistory,
         eisenhowerItems,
+        selectedTaskId: nextSelectedTaskId,
         selectedTaskFallback: refreshedFallback,
-        selectedTaskSubtasks:
-          stillSelectedId && stillSelectedId === selectedTaskId
-            ? selectedTaskSubtasks
-            : get().selectedTaskSubtasks,
+        selectedTaskSubtasks: nextSelectedSubtasks,
         loading: false,
       });
     } catch (err) {
@@ -271,6 +303,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         color,
         sort_order: get().lists.length,
       });
+      get().bumpDataVersion();
       await get().refreshAll();
       return list;
     } catch (err) {
@@ -286,6 +319,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (activeView.key === "list" && activeView.listId === id) {
         set({ activeView: { key: "inbox" } });
       }
+      get().bumpDataVersion();
       await get().refreshAll();
     } catch (err) {
       set({ error: errorMessage(err) });
@@ -306,6 +340,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : [...state.selectedTaskSubtasks, task],
         }));
       }
+      get().bumpDataVersion();
       await get().refreshAll();
       return task;
     } catch (err) {
@@ -336,6 +371,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : item,
         ),
       }));
+      get().bumpDataVersion();
       await get().refreshAll();
       return updated;
     } catch (err) {
@@ -344,16 +380,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  completeTask: async (id) => {
+  completeTask: async (id, occurrenceKey) => {
     try {
+      const state = get();
+      const known =
+        state.tasks.find((t) => t.id === id) ??
+        state.eisenhowerItems.find((i) => i.task.id === id)?.task ??
+        state.selectedTaskSubtasks.find((t) => t.id === id) ??
+        (state.selectedTaskFallback?.id === id ? state.selectedTaskFallback : null);
+      if (known?.recurrence_rule_json) {
+        const key =
+          occurrenceKey ??
+          (isValidIsoDate(state.todayDate)
+            ? state.todayDate
+            : (known.start_date ?? state.todayDate));
+        await api.occurrenceComplete(known.id, key);
+        const refreshed = (await api.taskGet(id)) ?? known;
+        set((s) => ({
+          selectedTaskFallback:
+            s.selectedTaskFallback?.id === id ? refreshed : s.selectedTaskFallback,
+          selectedTaskSubtasks: s.selectedTaskSubtasks.map((t) =>
+            t.id === id ? refreshed : t,
+          ),
+        }));
+        get().bumpDataVersion();
+        await get().refreshAll();
+        return refreshed;
+      }
+
       const completed = await api.taskComplete(id);
-      set((state) => ({
+      set((s) => ({
         selectedTaskFallback:
-          state.selectedTaskFallback?.id === id ? completed : state.selectedTaskFallback,
-        selectedTaskSubtasks: state.selectedTaskSubtasks.map((t) =>
+          s.selectedTaskFallback?.id === id ? completed : s.selectedTaskFallback,
+        selectedTaskSubtasks: s.selectedTaskSubtasks.map((t) =>
           t.id === id ? completed : t,
         ),
       }));
+      get().bumpDataVersion();
       await get().refreshAll();
       return completed;
     } catch (err) {
@@ -369,6 +432,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         subtaskSeq += 1;
         set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
       }
+      get().bumpDataVersion();
       await get().refreshAll();
     } catch (err) {
       set({ error: errorMessage(err) });
@@ -379,6 +443,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   restoreTask: async (id) => {
     try {
       await api.taskRestore(id);
+      if (get().activeView.key === "trash" && get().selectedTaskId === id) {
+        subtaskSeq += 1;
+        set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
+      }
+      get().bumpDataVersion();
       await get().refreshAll();
     } catch (err) {
       set({ error: errorMessage(err) });
@@ -393,6 +462,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   undoBatch: async (batchId = null) => {
     try {
       const summary = await api.undoBatch(batchId);
+      get().bumpDataVersion();
       await get().refreshAll();
       return summary;
     } catch (err) {

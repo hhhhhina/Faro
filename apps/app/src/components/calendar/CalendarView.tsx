@@ -55,7 +55,9 @@ export function CalendarView({
 }: CalendarViewProps = {}) {
   const todayDate = useAppStore((s) => s.todayDate);
   const timezone = useAppStore((s) => s.timezone);
+  const storeDataVersion = useAppStore((s) => s.dataVersion);
   const selectTask = useAppStore((s) => s.selectTask);
+  const effectiveSignal = refreshSignal ?? storeDataVersion;
 
   const [mode, setMode] = useState<CalendarMode>(initialMode);
   const [anchorDate, setAnchorDate] = useState<string>(initialDate ?? todayDate);
@@ -70,7 +72,7 @@ export function CalendarView({
   const [error, setError] = useState<string | null>(null);
 
   const fetchSeqRef = useRef(0);
-  const prevSignalRef = useRef<number | undefined>(refreshSignal);
+  const prevSignalRef = useRef<number>(effectiveSignal);
 
   const visibleDates = useMemo(() => {
     if (mode === "day") return [anchorDate];
@@ -118,13 +120,14 @@ export function CalendarView({
   }, [loadRange]);
 
   useEffect(() => {
-    if (refreshSignal !== undefined) {
-      if (prevSignalRef.current !== refreshSignal) {
-        prevSignalRef.current = refreshSignal;
-        void loadRange();
-      }
-      return;
+    if (prevSignalRef.current !== effectiveSignal) {
+      prevSignalRef.current = effectiveSignal;
+      void loadRange();
     }
+  }, [effectiveSignal, loadRange]);
+
+  useEffect(() => {
+    if (refreshSignal !== undefined) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void onDataChanged(() => {
@@ -237,6 +240,7 @@ export function CalendarView({
           prev.some((t) => t.id === created.id) ? prev : [...prev, created],
         );
         selectTask(created.id, created);
+        useAppStore.getState().bumpDataVersion();
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -278,14 +282,18 @@ export function CalendarView({
             (newEndAt > newStartAt
               ? formatDateStr(new Date(newEndAt - 1))
               : newStartDate);
-          await api.taskUpdate(taskId, {
+          const updated = await api.taskUpdate(taskId, {
             is_all_day: false,
             start_date: newStartDate,
             end_date: derivedEndDate,
             start_at: newStartAt,
             end_at: newEndAt,
           });
+          if (updated && useAppStore.getState().selectedTaskId === taskId) {
+            useAppStore.setState({ selectedTaskFallback: updated });
+          }
         }
+        useAppStore.getState().bumpDataVersion();
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -309,8 +317,12 @@ export function CalendarView({
         if (isRecurring) {
           await api.occurrenceComplete(taskId, occurrenceKey);
         } else {
-          await api.taskComplete(taskId);
+          const completed = await api.taskComplete(taskId);
+          if (completed && useAppStore.getState().selectedTaskId === taskId) {
+            useAppStore.setState({ selectedTaskFallback: completed });
+          }
         }
+        useAppStore.getState().bumpDataVersion();
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -337,6 +349,7 @@ export function CalendarView({
             },
           };
         });
+        useAppStore.getState().bumpDataVersion();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
         throw err;

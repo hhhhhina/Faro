@@ -499,6 +499,8 @@ export const api = {
 
   tasksList: (filter: TaskFilter): Promise<Task[]> =>
     invoke<Task[]>("tasks_list", { filter: normalizeTaskFilter(filter) }),
+  taskGet: (id: string): Promise<Task | null> =>
+    invoke<Task | null>("task_get", { id }),
   taskCreate: (input: CreateTaskInput): Promise<Task> =>
     invoke<Task>("task_create", { input: buildCreateTaskInput(input) }),
   taskUpdate: (id: string, input: UpdateTaskInput): Promise<Task> =>

@@ -7,6 +7,7 @@ const mockApi = vi.hoisted(() => ({
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
   tasksList: vi.fn(),
+  taskGet: vi.fn(),
   taskCreate: vi.fn(),
   taskUpdate: vi.fn(),
   taskComplete: vi.fn(),
@@ -175,6 +176,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
     mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
     mockApi.eisenhowerList.mockResolvedValue([]);
     mockApi.undoHistory.mockResolvedValue([]);
     mockApi.calendarRange.mockResolvedValue({
@@ -214,6 +216,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       selectedTaskSubtasks: [],
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
+      dataVersion: 0,
       todayDate: "2026-12-25",
       timezone: "Asia/Shanghai",
       loading: false,

@@ -7,6 +7,7 @@ const mockApi = vi.hoisted(() => ({
   listUpdate: vi.fn(),
   listDelete: vi.fn(),
   tasksList: vi.fn(),
+  taskGet: vi.fn(),
   taskCreate: vi.fn(),
   taskUpdate: vi.fn(),
   taskComplete: vi.fn(),
@@ -98,6 +99,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
     mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
     mockApi.eisenhowerList.mockResolvedValue([]);
     mockApi.undoHistory.mockResolvedValue([]);
     mockApi.themeSave.mockImplementation(async (cfg) => cfg);
@@ -144,6 +146,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       selectedTaskSubtasks: [],
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
+      dataVersion: 0,
       todayDate: "2026-12-25",
       timezone: "Asia/Shanghai",
       loading: false,
@@ -552,6 +555,153 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     await waitFor(() => {
       expect(useAppStore.getState().error).toBe("数据库忙碌");
+    });
+  });
+
+  it("calls occurrenceComplete instead of taskComplete for recurring tasks and ignores overdue badge on active multi-day tasks", async () => {
+    const recurring = makeTask({
+      id: "rec-1",
+      title: "每日站会",
+      start_date: "2026-12-25",
+      recurrence_rule_json: JSON.stringify({ type: "daily", interval: 1 }),
+    });
+    const activeMulti = makeTask({
+      id: "multi-active",
+      title: "跨天研发冲刺",
+      start_date: "2026-12-23",
+      end_date: "2026-12-27",
+    });
+    const pastMulti = makeTask({
+      id: "multi-past",
+      title: "过期跨天事项",
+      start_date: "2026-12-20",
+      end_date: "2026-12-24",
+    });
+
+    mockApi.occurrenceComplete.mockResolvedValue({
+      task_id: "rec-1",
+      occurrence_key: "2026-12-25",
+      status: "done",
+      completed_at: 1735100000000,
+      already_completed: false,
+      next_start_date: "2026-12-26",
+      next_start_at: null,
+      next_end_at: null,
+    });
+    mockApi.taskGet.mockResolvedValue(recurring);
+    mockApi.tasksList.mockResolvedValue([recurring, activeMulti, pastMulti]);
+
+    useAppStore.setState({
+      activeView: { key: "today" },
+      todayDate: "2026-12-25",
+      tasks: [recurring, activeMulti, pastMulti],
+    });
+
+    render(<TaskListView />);
+
+    // Active multi-day task (start < today <= end) must NOT be red overdue
+    const activeBadge = within(screen.getByTestId("task-row-multi-active")).getByText(
+      "2026-12-23 ~ 2026-12-27",
+    );
+    expect(activeBadge.style.color).not.toBe("rgb(239, 68, 68)");
+    expect(activeBadge.style.color).not.toBe("#ef4444");
+
+    // Past multi-day task (end < today) IS red overdue
+    const pastBadge = within(screen.getByTestId("task-row-multi-past")).getByText(
+      "2026-12-20 ~ 2026-12-24",
+    );
+    expect(["rgb(239, 68, 68)", "#ef4444"]).toContain(pastBadge.style.color);
+
+    // Checking recurring task invokes occurrenceComplete, NOT taskComplete
+    const checkBtn = within(screen.getByTestId("task-row-rec-1")).getByRole("button", {
+      name: /完成任务 每日站会/,
+    });
+    fireEvent.click(checkBtn);
+
+    await waitFor(() => {
+      expect(mockApi.occurrenceComplete).toHaveBeenCalledWith("rec-1", "2026-12-25");
+      expect(mockApi.taskComplete).not.toHaveBeenCalled();
+    });
+  });
+
+  it("clears stale deleted selectedTaskFallback when restoring a task from Trash", async () => {
+    const deletedTask = makeTask({
+      id: "trash-1",
+      title: "误删任务",
+      status: "deleted",
+      deleted_at: 1735100000000,
+    });
+    mockApi.taskRestore.mockResolvedValue(undefined);
+    mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue({ ...deletedTask, status: "todo", deleted_at: null });
+
+    useAppStore.setState({
+      activeView: { key: "trash" },
+      tasks: [deletedTask],
+      selectedTaskId: "trash-1",
+      selectedTaskFallback: deletedTask,
+      selectedTaskSubtasks: [],
+    });
+
+    await useAppStore.getState().restoreTask("trash-1");
+
+    expect(mockApi.taskRestore).toHaveBeenCalledWith("trash-1");
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+    expect(useAppStore.getState().selectedTaskFallback).toBeNull();
+    expect(useAppStore.getState().dataVersion).toBeGreaterThan(0);
+  });
+
+  it("shifts end_date and timed timestamps preserving local wall-clock time on start_date change and clears all 4 when emptied", async () => {
+    const startAt = new Date(2026, 11, 25, 9, 30, 0, 0).getTime();
+    const endAt = new Date(2026, 11, 26, 11, 15, 0, 0).getTime();
+    const timedTask = makeTask({
+      id: "timed-1",
+      title: "跨天研讨",
+      is_all_day: false,
+      start_date: "2026-12-25",
+      end_date: "2026-12-26",
+      start_at: startAt,
+      end_at: endAt,
+    });
+
+    mockApi.taskUpdate.mockImplementation(async (_id, patch) => ({
+      ...timedTask,
+      ...patch,
+    }));
+    mockApi.tasksList.mockResolvedValue([timedTask]);
+
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [timedTask],
+      selectedTaskId: "timed-1",
+      selectedTaskFallback: timedTask,
+      selectedTaskSubtasks: [],
+    });
+
+    render(<TaskDetailDrawer />);
+
+    const startDateInput = screen.getByLabelText("开始日期") as HTMLInputElement;
+    fireEvent.change(startDateInput, { target: { value: "2026-12-28" } });
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("timed-1", {
+        start_date: "2026-12-28",
+        end_date: "2026-12-29",
+        start_at: new Date(2026, 11, 28, 9, 30, 0, 0).getTime(),
+        end_at: new Date(2026, 11, 29, 11, 15, 0, 0).getTime(),
+      });
+    });
+
+    mockApi.taskUpdate.mockClear();
+    fireEvent.change(startDateInput, { target: { value: "" } });
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("timed-1", {
+        start_date: null,
+        end_date: null,
+        start_at: null,
+        end_at: null,
+      });
     });
   });
 });

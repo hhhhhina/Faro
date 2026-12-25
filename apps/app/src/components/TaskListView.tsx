@@ -186,10 +186,11 @@ export function TaskListView() {
     const isCollapsed = Boolean(collapsedIds[task.id]);
     const isSelected = selectedTaskId === task.id;
     const dueBadge = formatDueBadge(task);
+    const dueAnchor = task.end_date ?? task.start_date;
     const isOverdue =
       task.status === "todo" &&
-      task.start_date !== null &&
-      task.start_date < todayDate;
+      dueAnchor !== null &&
+      dueAnchor < todayDate;
     const subtaskStats = hasChildren ? countSubtasks(node) : null;
 
     return (
@@ -234,7 +235,10 @@ export function TaskListView() {
             aria-label={`完成任务 ${task.title}`}
             onClick={() => {
               if (!isTrash) {
-                void completeTask(task.id).catch(() => {});
+                const occKey = task.recurrence_rule_json
+                  ? (todayDate || task.start_date || undefined)
+                  : undefined;
+                void completeTask(task.id, occKey).catch(() => {});
               }
             }}
             className="dida-transition mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40"

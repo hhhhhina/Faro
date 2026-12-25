@@ -365,11 +365,19 @@ export function WeekTimeline({
       ).catch(() => {});
     }
 
+    function handleWindowPointerCancel() {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setDragPreview(null);
+    }
+
     window.addEventListener("pointermove", handleWindowPointerMove);
     window.addEventListener("pointerup", handleWindowPointerUp);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
     return () => {
       window.removeEventListener("pointermove", handleWindowPointerMove);
       window.removeEventListener("pointerup", handleWindowPointerUp);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel);
     };
   }, []);
 
