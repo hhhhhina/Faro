@@ -1,0 +1,801 @@
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use dida_core::{execute_ipc_command, CliEnvelope, DidaDb, HolidayCalendar, IpcExecRequest};
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const CONN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcConnectionInfo {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+pub struct IpcServer {
+    port: u16,
+    token: String,
+    pid: u32,
+    ipc_file_path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl IpcServer {
+    pub fn start(
+        ipc_file_path: PathBuf,
+        db: Arc<Mutex<DidaDb>>,
+        cal: Arc<HolidayCalendar>,
+        on_mutated: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let token = generate_token()?;
+        let pid = std::process::id();
+
+        let info = IpcConnectionInfo {
+            port,
+            token: token.clone(),
+            pid,
+        };
+        write_ipc_file_atomic(&ipc_file_path, &info)?;
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = Arc::clone(&shutdown);
+        let token_worker = token.clone();
+
+        let accept_thread = thread::Builder::new()
+            .name("dida-ipc-server".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    if shutdown_worker.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let stream = match incoming {
+                        Ok(s) => s,
+                        Err(err) => {
+                            if shutdown_worker.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if err.kind() == io::ErrorKind::WouldBlock {
+                                continue;
+                            }
+                            continue;
+                        }
+                    };
+                    if shutdown_worker.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    let expected = token_worker.clone();
+                    let db_ref = Arc::clone(&db);
+                    let cal_ref = Arc::clone(&cal);
+                    let cb_ref = Arc::clone(&on_mutated);
+
+                    thread::spawn(move || {
+                        let _ = handle_connection(stream, &expected, &db_ref, &cal_ref, &cb_ref);
+                    });
+                }
+            });
+
+        let accept_thread = match accept_thread {
+            Ok(handle) => handle,
+            Err(err) => {
+                remove_ipc_file_if_owned(&ipc_file_path, pid, &token);
+                return Err(err);
+            }
+        };
+
+        Ok(Self {
+            port,
+            token,
+            pid,
+            ipc_file_path,
+            shutdown,
+            accept_thread: Some(accept_thread),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn ipc_file_path(&self) -> &Path {
+        &self.ipc_file_path
+    }
+}
+
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, SHUTDOWN_CONNECT_TIMEOUT);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        remove_ipc_file_if_owned(&self.ipc_file_path, self.pid, &self.token);
+    }
+}
+
+fn generate_token() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| io::Error::other(format!("failed to generate IPC token: {err}")))?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
+fn write_ipc_file_atomic(path: &Path, info: &IpcConnectionInfo) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let payload = serde_json::to_vec_pretty(info)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let tmp_name = format!(
+        ".ipc.{}.{}.tmp",
+        info.pid,
+        info.port
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = (|| -> io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn remove_ipc_file_if_owned(path: &Path, pid: u32, token: &str) {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let info: IpcConnectionInfo = match serde_json::from_str(&raw) {
+        Ok(info) => info,
+        Err(_) => return,
+    };
+    if info.pid == pid && info.token == token {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    expected_token: &str,
+    db: &Arc<Mutex<DidaDb>>,
+    cal: &Arc<HolidayCalendar>,
+    on_mutated: &Arc<dyn Fn() + Send + Sync>,
+) -> io::Result<()> {
+    stream.set_read_timeout(Some(CONN_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(CONN_IO_TIMEOUT))?;
+    let _ = stream.set_nodelay(true);
+
+    let req = match read_http_request(&mut stream) {
+        Ok(req) => req,
+        Err(msg) => {
+            return write_envelope(
+                &mut stream,
+                400,
+                "Bad Request",
+                &CliEnvelope::<serde_json::Value>::err_msg(msg),
+            );
+        }
+    };
+
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/health") => write_json(
+            &mut stream,
+            200,
+            "OK",
+            br#"{"ok":true,"app":"didalike"}"#,
+        ),
+        ("POST", "/v1/exec") => {
+            if !is_authorized(req.authorization.as_deref(), expected_token) {
+                return write_envelope(
+                    &mut stream,
+                    401,
+                    "Unauthorized",
+                    &CliEnvelope::<serde_json::Value>::err_msg("unauthorized"),
+                );
+            }
+
+            let exec_req: IpcExecRequest = match serde_json::from_slice(&req.body) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return write_envelope(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &CliEnvelope::<serde_json::Value>::err_msg(format!(
+                            "invalid IPC request: {err}"
+                        )),
+                    );
+                }
+            };
+
+            let outcome = {
+                let guard = match db.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        return write_envelope(
+                            &mut stream,
+                            500,
+                            "Internal Server Error",
+                            &CliEnvelope::<serde_json::Value>::err_msg("database mutex poisoned"),
+                        );
+                    }
+                };
+                execute_ipc_command(&guard, cal, exec_req.command)
+            };
+
+            if outcome.mutated {
+                on_mutated();
+            }
+
+            let (status, reason) = if outcome.exit_code == 1 {
+                (500, "Internal Server Error")
+            } else {
+                (200, "OK")
+            };
+            write_envelope(&mut stream, status, reason, &outcome.envelope)
+        }
+        (_, "/health") | (_, "/v1/exec") => write_envelope(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            &CliEnvelope::<serde_json::Value>::err_msg("method not allowed"),
+        ),
+        _ => write_envelope(
+            &mut stream,
+            404,
+            "Not Found",
+            &CliEnvelope::<serde_json::Value>::err_msg("not found"),
+        ),
+    }
+}
+
+fn is_authorized(header: Option<&str>, expected_token: &str) -> bool {
+    let Some(raw) = header else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    let provided = rest.trim();
+    if provided.is_empty() {
+        return false;
+    }
+    constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let ab = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(ab ^ bb);
+    }
+    diff == 0
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, String> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            return Err("HTTP headers exceed maximum size".into());
+        }
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|err| format!("failed to read HTTP request: {err}"))?;
+        if n == 0 {
+            return Err("unexpected EOF while reading HTTP headers".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    if header_end > MAX_HEADER_BYTES {
+        return Err("HTTP headers exceed maximum size".into());
+    }
+
+    let header_text = std::str::from_utf8(&buf[..header_end])
+        .map_err(|_| "HTTP headers must be valid UTF-8".to_string())?;
+    let mut lines = header_text.split("\r\n");
+    let request_line = lines
+        .next()
+        .ok_or_else(|| "missing HTTP request line".to_string())?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| "missing HTTP method".to_string())?
+        .to_string();
+    let target = parts
+        .next()
+        .ok_or_else(|| "missing HTTP request target".to_string())?;
+    let path = target.split('?').next().unwrap_or(target).to_string();
+
+    let mut authorization: Option<String> = None;
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+
+    for line in lines {
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = name.trim().to_ascii_lowercase();
+        let value = val.trim();
+        match key.as_str() {
+            "authorization" => authorization = Some(value.to_string()),
+            "content-length" => {
+                let len = value
+                    .parse::<usize>()
+                    .map_err(|_| "invalid Content-Length header".to_string())?;
+                if len > MAX_BODY_BYTES {
+                    return Err("HTTP body exceeds maximum size".into());
+                }
+                content_length = Some(len);
+            }
+            "transfer-encoding" => {
+                if value.to_ascii_lowercase().contains("chunked") {
+                    chunked = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut body_buf = buf.split_off(header_end + 4);
+    let body = if chunked {
+        read_chunked_body(stream, &mut body_buf)?
+    } else if let Some(len) = content_length {
+        while body_buf.len() < len {
+            let remaining = len - body_buf.len();
+            let to_read = remaining.min(chunk.len());
+            let n = stream
+                .read(&mut chunk[..to_read])
+                .map_err(|err| format!("failed to read HTTP body: {err}"))?;
+            if n == 0 {
+                return Err("truncated HTTP request body".into());
+            }
+            body_buf.extend_from_slice(&chunk[..n]);
+        }
+        body_buf.truncate(len);
+        body_buf
+    } else {
+        Vec::new()
+    };
+
+    Ok(ParsedHttpRequest {
+        method,
+        path,
+        authorization,
+        body,
+    })
+}
+
+fn read_chunked_body(stream: &mut TcpStream, pending: &mut Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut read_buf = [0u8; 4096];
+
+    loop {
+        let line_end = loop {
+            if let Some(pos) = pending.windows(2).position(|w| w == b"\r\n") {
+                break pos;
+            }
+            if pending.len() > MAX_HEADER_BYTES {
+                return Err("chunk header exceeds maximum size".into());
+            }
+            let n = stream
+                .read(&mut read_buf)
+                .map_err(|err| format!("failed to read chunk size: {err}"))?;
+            if n == 0 {
+                return Err("unexpected EOF in chunked body".into());
+            }
+            pending.extend_from_slice(&read_buf[..n]);
+        };
+
+        let size_line = std::str::from_utf8(&pending[..line_end])
+            .map_err(|_| "invalid chunk size encoding".to_string())?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| "invalid chunk hex size".to_string())?;
+        pending.drain(..line_end + 2);
+
+        if size == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(size) > MAX_BODY_BYTES {
+            return Err("chunked HTTP body exceeds maximum size".into());
+        }
+
+        let needed = size + 2;
+        while pending.len() < needed {
+            let n = stream
+                .read(&mut read_buf)
+                .map_err(|err| format!("failed to read chunk body: {err}"))?;
+            if n == 0 {
+                return Err("truncated chunk body".into());
+            }
+            pending.extend_from_slice(&read_buf[..n]);
+        }
+        if &pending[size..needed] != b"\r\n" {
+            return Err("missing CRLF after chunk payload".into());
+        }
+        out.extend_from_slice(&pending[..size]);
+        pending.drain(..needed);
+    }
+}
+
+fn write_envelope<T: Serialize>(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    envelope: &CliEnvelope<T>,
+) -> io::Result<()> {
+    let body = serde_json::to_vec(envelope)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    write_json(stream, status, reason, &body)
+}
+
+fn write_json(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) -> io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use dida_core::{
+        BatchOp, CliEnvelope, CreateTaskInput, IpcCommand, IpcExecRequest, TaskFilter, TaskRepo,
+    };
+
+    use super::*;
+
+    fn temp_ipc_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dida-ipc-test-{tag}-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("ipc.json")
+    }
+
+    fn send_raw_http(
+        port: u16,
+        method: &str,
+        path: &str,
+        bearer_token: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> (u16, Vec<u8>) {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
+        );
+        if let Some(token) = bearer_token {
+            req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(payload) = body {
+            req.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            ));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        if let Some(payload) = body {
+            stream.write_all(payload).unwrap();
+        }
+        stream.flush().unwrap();
+
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let header_end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("missing HTTP header terminator");
+        let header_text = std::str::from_utf8(&raw[..header_end]).unwrap();
+        let status: u16 = header_text
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = raw[header_end + 4..].to_vec();
+        (status, body)
+    }
+
+    #[test]
+    fn ipc_server_rejects_unauthorized_and_executes_authorized_batch_triggering_callback() {
+        let ipc_path = temp_ipc_path("auth-batch");
+        let db = Arc::new(Mutex::new(DidaDb::open_in_memory().unwrap()));
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let changes = Arc::new(AtomicUsize::new(0));
+        let changes_cb = Arc::clone(&changes);
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(move || {
+                changes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .expect("ipc server must start");
+
+        // ipc.json written with exact dida-cli schema & 256-bit hex token
+        let raw_info = std::fs::read_to_string(&ipc_path).expect("ipc.json must exist");
+        let info: IpcConnectionInfo = serde_json::from_str(&raw_info).expect("valid ipc.json");
+        assert_eq!(info.port, server.port());
+        assert_eq!(info.token, server.token());
+        assert_eq!(info.pid, std::process::id());
+        assert_eq!(info.token.len(), 64);
+        assert!(info.token.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        // GET /health matches dida-cli probe without auth
+        let (health_status, health_body) = send_raw_http(info.port, "GET", "/health", None, None);
+        assert_eq!(health_status, 200);
+        let health_json: serde_json::Value = serde_json::from_slice(&health_body).unwrap();
+        assert_eq!(health_json["ok"], true);
+        assert_eq!(health_json["app"], "didalike");
+
+        let batch_req = IpcExecRequest {
+            command: IpcCommand::Batch {
+                ops: vec![BatchOp::Add(CreateTaskInput {
+                    title: "下午茶评审与架构同步".into(),
+                    start_date: Some("2026-12-25".into()),
+                    timezone: Some("Asia/Shanghai".into()),
+                    ..Default::default()
+                })],
+                summary: "cli batch".into(),
+                dry_run: false,
+                strict: false,
+                tz: "Asia/Shanghai".into(),
+            },
+        };
+        let batch_bytes = serde_json::to_vec(&batch_req).unwrap();
+
+        // Missing Bearer token -> 401
+        let (unauth_status, unauth_body) =
+            send_raw_http(info.port, "POST", "/v1/exec", None, Some(&batch_bytes));
+        assert_eq!(unauth_status, 401);
+        let unauth_env: CliEnvelope<serde_json::Value> =
+            serde_json::from_slice(&unauth_body).unwrap();
+        assert!(!unauth_env.ok);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Wrong Bearer token -> 401
+        let (wrong_status, wrong_body) = send_raw_http(
+            info.port,
+            "POST",
+            "/v1/exec",
+            Some("deadbeef"),
+            Some(&batch_bytes),
+        );
+        assert_eq!(wrong_status, 401);
+        let wrong_env: CliEnvelope<serde_json::Value> =
+            serde_json::from_slice(&wrong_body).unwrap();
+        assert!(!wrong_env.ok);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Token prefix / suffix mismatch -> 401
+        let extended = format!("{}0", info.token);
+        let (ext_status, _) = send_raw_http(
+            info.port,
+            "POST",
+            "/v1/exec",
+            Some(&extended),
+            Some(&batch_bytes),
+        );
+        assert_eq!(ext_status, 401);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Authorized batch -> 200, ok=true, callback fired once, UTF-8 Chinese persisted
+        let (ok_status, ok_body) = send_raw_http(
+            info.port,
+            "POST",
+            "/v1/exec",
+            Some(&info.token),
+            Some(&batch_bytes),
+        );
+        assert_eq!(ok_status, 200);
+        let ok_env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&ok_body).unwrap();
+        assert!(ok_env.ok, "expected ok envelope, got {ok_env:?}");
+        assert!(ok_env.batch_id.is_some());
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+        {
+            let guard = db.lock().unwrap();
+            let tasks = TaskRepo::list(&guard, TaskFilter::all()).unwrap();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].title, "下午茶评审与架构同步");
+        }
+
+        // Read-only command does not trigger on_mutated
+        let list_req = IpcExecRequest {
+            command: IpcCommand::List {
+                view: None,
+                date: None,
+                list: None,
+                tag: None,
+                priority: None,
+                include_done: false,
+                include_deleted: false,
+                tz: "Asia/Shanghai".into(),
+            },
+        };
+        let list_bytes = serde_json::to_vec(&list_req).unwrap();
+        let (list_status, list_body) = send_raw_http(
+            info.port,
+            "POST",
+            "/v1/exec",
+            Some(&info.token),
+            Some(&list_bytes),
+        );
+        assert_eq!(list_status, 200);
+        let list_env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&list_body).unwrap();
+        assert!(list_env.ok);
+        assert_eq!(list_env.data.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+        // dry_run batch does not trigger on_mutated
+        let dry_req = IpcExecRequest {
+            command: IpcCommand::Batch {
+                ops: vec![BatchOp::Add(CreateTaskInput::title("preview only"))],
+                summary: "dry run".into(),
+                dry_run: true,
+                strict: false,
+                tz: "Asia/Shanghai".into(),
+            },
+        };
+        let dry_bytes = serde_json::to_vec(&dry_req).unwrap();
+        let (dry_status, dry_body) = send_raw_http(
+            info.port,
+            "POST",
+            "/v1/exec",
+            Some(&info.token),
+            Some(&dry_bytes),
+        );
+        assert_eq!(dry_status, 200);
+        let dry_env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&dry_body).unwrap();
+        assert!(dry_env.ok);
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+        // Drop removes ipc.json cleanly
+        drop(server);
+        assert!(!ipc_path.exists(), "ipc.json must be removed on Drop");
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_server_matches_dida_cli_wire_format_and_preserves_non_zero_errors() {
+        let ipc_path = temp_ipc_path("wire");
+        let db = Arc::new(Mutex::new(DidaDb::open_in_memory().unwrap()));
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let changes = Arc::new(AtomicUsize::new(0));
+        let changes_cb = Arc::clone(&changes);
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(move || {
+                changes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+
+        // Invalid JSON body -> HTTP 400 with CliEnvelope
+        let (bad_status, bad_body) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(b"{not-json"),
+        );
+        assert_eq!(bad_status, 400);
+        let bad_env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&bad_body).unwrap();
+        assert!(!bad_env.ok);
+
+        // Method / path handling
+        let (method_status, _) = send_raw_http(server.port(), "GET", "/v1/exec", None, None);
+        assert_eq!(method_status, 405);
+        let (not_found_status, _) = send_raw_http(server.port(), "GET", "/nope", None, None);
+        assert_eq!(not_found_status, 404);
+
+        // Unknown task Show -> HTTP 200 with ok=false (matches ipc_client exit_code=2 mapping)
+        let missing_req = IpcExecRequest {
+            command: IpcCommand::Show {
+                id: "nonexistent-id".into(),
+            },
+        };
+        let missing_bytes = serde_json::to_vec(&missing_req).unwrap();
+        let (miss_status, miss_body) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&missing_bytes),
+        );
+        assert_eq!(miss_status, 200);
+        let miss_env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&miss_body).unwrap();
+        assert!(!miss_env.ok);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Replacing ipc.json with another instance's ownership prevents Drop from deleting it
+        let replacement = IpcConnectionInfo {
+            port: 9999,
+            token: "other-instance-token".into(),
+            pid: std::process::id().wrapping_add(1),
+        };
+        std::fs::write(&ipc_path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+        drop(server);
+        assert!(ipc_path.exists(), "Drop must not delete a newer instance's ipc.json");
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+}
