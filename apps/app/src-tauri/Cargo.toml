@@ -11,6 +11,10 @@ crate-type = ["rlib"]
 name = "dida-app"
 path = "src/main.rs"
 
+[features]
+# Embeds built frontend assets from `apps/app/dist` instead of connecting to Vite `devUrl`.
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

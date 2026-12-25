@@ -113,3 +113,22 @@ pub fn run() {
         }
     });
 }
+
+#[cfg(all(test, feature = "custom-protocol"))]
+mod custom_protocol_tests {
+    use tauri::utils::assets::AssetKey;
+
+    #[test]
+    fn custom_protocol_embeds_frontend_index_html() {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let asset = context
+            .assets()
+            .get(&AssetKey::from("index.html"))
+            .expect("custom-protocol build must embed apps/app/dist/index.html");
+        let html = std::str::from_utf8(asset.as_ref()).expect("index.html must be valid UTF-8");
+        assert!(
+            html.contains("<title>DidaLike</title>"),
+            "embedded index.html should contain DidaLike title"
+        );
+    }
+}
