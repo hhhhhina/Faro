@@ -202,14 +202,26 @@ mod custom_protocol_tests {
     #[test]
     fn custom_protocol_embeds_frontend_index_html() {
         let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
-        let asset = context
+        let index_asset = context
             .assets()
             .get(&AssetKey::from("index.html"))
             .expect("custom-protocol build must embed apps/app/dist/index.html");
-        let html = std::str::from_utf8(asset.as_ref()).expect("index.html must be valid UTF-8");
+        let index_html =
+            std::str::from_utf8(index_asset.as_ref()).expect("index.html must be valid UTF-8");
         assert!(
-            html.contains("<title>DidaLike</title>"),
+            index_html.contains("<title>DidaLike</title>"),
             "embedded index.html should contain DidaLike title"
+        );
+
+        let widget_asset = context
+            .assets()
+            .get(&AssetKey::from("widget.html"))
+            .expect("custom-protocol build must embed apps/app/dist/widget.html");
+        let widget_html =
+            std::str::from_utf8(widget_asset.as_ref()).expect("widget.html must be valid UTF-8");
+        assert!(
+            widget_html.contains("<title>DidaLike Widget</title>"),
+            "embedded widget.html should contain DidaLike Widget title"
         );
     }
 }

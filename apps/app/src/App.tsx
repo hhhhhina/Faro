@@ -3,6 +3,7 @@ import { MotionConfig, motion } from "motion/react";
 import { X } from "lucide-react";
 import { onDataChanged } from "./lib/api";
 import { useAppStore } from "./stores/appStore";
+import { initFocusSync } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
 import { SPRING_SNAPPY } from "./components/MotionPrimitives";
 import { Sidebar } from "./components/Sidebar";
@@ -25,6 +26,7 @@ export function App() {
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
     void useAppStore.getState().refreshAll();
+    const unlistenFocus = initFocusSync();
 
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -45,6 +47,7 @@ export function App() {
     return () => {
       active = false;
       unlisten?.();
+      unlistenFocus();
     };
   }, []);
 
