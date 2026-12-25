@@ -1,17 +1,146 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDate, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tauri::State;
 
 use dida_core::{
     compute_quadrant, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
     CreateTaskInput, DidaDb, DidaError, FocusMode, FocusRepo, FocusSession, FocusStats, Habit,
-    HabitRepo, HabitStatusItem, HolidayCalendar, List, ListRepo, ListTree, LocalAppearanceConfig,
-    OccurrenceCompletionResult, PlanningEngine, Quadrant, RecurrenceEngine, Task, TaskFilter,
-    TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput,
-    UpdateTaskInput, DEFAULT_MIN_PERSIST_SEC,
+    HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar, List, ListRepo,
+    ListTree, LocalAppearanceConfig, OccurrenceCompletionResult, PlanningEngine, Priority,
+    Quadrant, RecurrenceEngine, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
+    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput,
+    DEFAULT_MIN_PERSIST_SEC,
 };
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateListPatch {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub folder_id: Option<Option<String>>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub color: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub icon: Option<Option<String>>,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+}
+
+impl From<UpdateListPatch> for UpdateListInput {
+    fn from(patch: UpdateListPatch) -> Self {
+        Self {
+            folder_id: patch.folder_id,
+            name: patch.name,
+            color: patch.color,
+            icon: patch.icon,
+            sort_order: patch.sort_order,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateTaskPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_task_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub list_id: Option<Option<String>>,
+    #[serde(default)]
+    pub notes_md: Option<String>,
+    #[serde(default)]
+    pub priority: Option<Priority>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub quadrant_override: Option<Option<Quadrant>>,
+    #[serde(default)]
+    pub is_all_day: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub start_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub end_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub start_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub end_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub timezone: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub recurrence_rule_json: Option<Option<String>>,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub reminders: Option<Vec<TaskReminderInput>>,
+}
+
+impl From<UpdateTaskPatch> for UpdateTaskInput {
+    fn from(patch: UpdateTaskPatch) -> Self {
+        Self {
+            title: patch.title,
+            parent_task_id: patch.parent_task_id,
+            list_id: patch.list_id,
+            notes_md: patch.notes_md,
+            priority: patch.priority,
+            quadrant_override: patch.quadrant_override,
+            is_all_day: patch.is_all_day,
+            start_date: patch.start_date,
+            end_date: patch.end_date,
+            start_at: patch.start_at,
+            end_at: patch.end_at,
+            timezone: patch.timezone,
+            recurrence_rule_json: patch.recurrence_rule_json,
+            sort_order: patch.sort_order,
+            tags: patch.tags,
+            reminders: patch.reminders,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateHabitPatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub section: Option<HabitSection>,
+    #[serde(default)]
+    pub frequency: Option<HabitFrequency>,
+    #[serde(default)]
+    pub target_count: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub color: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub icon: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub reminder_time: Option<Option<String>>,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+}
+
+impl From<UpdateHabitPatch> for UpdateHabitInput {
+    fn from(patch: UpdateHabitPatch) -> Self {
+        Self {
+            name: patch.name,
+            section: patch.section,
+            frequency: patch.frequency,
+            target_count: patch.target_count,
+            color: patch.color,
+            icon: patch.icon,
+            reminder_time: patch.reminder_time,
+            sort_order: patch.sort_order,
+        }
+    }
+}
 
 pub struct AppState {
     pub db: Arc<Mutex<DidaDb>>,
@@ -56,10 +185,10 @@ pub fn list_create(state: State<'_, AppState>, input: CreateListInput) -> Result
 pub fn list_update(
     state: State<'_, AppState>,
     id: String,
-    input: UpdateListInput,
+    input: UpdateListPatch,
 ) -> Result<List, String> {
     let db = lock_db(&state)?;
-    ListRepo::update_list(&db, &id, input).map_err(err_to_string)
+    ListRepo::update_list(&db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -84,10 +213,10 @@ pub fn task_create(state: State<'_, AppState>, input: CreateTaskInput) -> Result
 pub fn task_update(
     state: State<'_, AppState>,
     id: String,
-    input: UpdateTaskInput,
+    input: UpdateTaskPatch,
 ) -> Result<Task, String> {
     let db = lock_db(&state)?;
-    TaskRepo::update(&db, &id, input).map_err(err_to_string)
+    TaskRepo::update(&db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -212,10 +341,10 @@ pub fn habit_create(state: State<'_, AppState>, input: CreateHabitInput) -> Resu
 pub fn habit_update(
     state: State<'_, AppState>,
     id: String,
-    input: UpdateHabitInput,
+    input: UpdateHabitPatch,
 ) -> Result<Habit, String> {
     let db = lock_db(&state)?;
-    HabitRepo::update(&db, &id, input).map_err(err_to_string)
+    HabitRepo::update(&db, &id, input.into()).map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -340,4 +469,46 @@ pub fn local_appearance_save(
 ) -> Result<LocalAppearanceConfig, String> {
     let db = lock_db(&state)?;
     ThemeRepo::save_local_appearance(&db, &config).map_err(err_to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dida_core::TaskView;
+
+    #[test]
+    fn update_patches_distinguish_omitted_from_explicit_null() {
+        let task_patch: UpdateTaskPatch = serde_json::from_str(
+            r#"{
+                "start_date": null,
+                "end_date": "2026-12-30",
+                "quadrant_override": null
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(task_patch.start_date, Some(None));
+        assert_eq!(task_patch.end_date, Some(Some("2026-12-30".to_string())));
+        assert_eq!(task_patch.quadrant_override, Some(None));
+        assert_eq!(task_patch.list_id, None);
+        assert_eq!(task_patch.recurrence_rule_json, None);
+
+        let list_patch: UpdateListPatch =
+            serde_json::from_str(r#"{"color": null}"#).unwrap();
+        assert_eq!(list_patch.color, Some(None));
+        assert_eq!(list_patch.folder_id, None);
+
+        let habit_patch: UpdateHabitPatch =
+            serde_json::from_str(r#"{"reminder_time": null}"#).unwrap();
+        assert_eq!(habit_patch.reminder_time, Some(None));
+        assert_eq!(habit_patch.color, None);
+    }
+
+    #[test]
+    fn task_view_next7_days_serializes_as_next7_days() {
+        let json = serde_json::to_string(&TaskView::Next7Days {
+            from_date: "2026-12-25".to_string(),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"next7_days":{"from_date":"2026-12-25"}}"#);
+    }
 }
