@@ -512,13 +512,15 @@ export const api = {
 
   occurrenceComplete: (
     taskId: string,
-    occurrenceKey: string,
+    occurrenceKey?: string | null,
     completedAtMs?: number | null,
+    tz?: string | null,
   ): Promise<OccurrenceCompletionResult> =>
     invoke<OccurrenceCompletionResult>("occurrence_complete", {
       taskId,
-      occurrenceKey,
+      occurrenceKey: occurrenceKey ?? null,
       completedAtMs: completedAtMs ?? null,
+      tz: tz ?? null,
     }),
   occurrenceSkip: (taskId: string, occurrenceKey: string): Promise<void> =>
     invoke<void>("occurrence_skip", { taskId, occurrenceKey }),

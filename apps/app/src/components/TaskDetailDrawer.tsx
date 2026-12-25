@@ -560,10 +560,7 @@ export function TaskDetailDrawer() {
             aria-label={`完成任务 ${task.title}`}
             onClick={() => {
               if (!isDeleted) {
-                const occKey = task.recurrence_rule_json
-                  ? (todayDate || task.start_date || undefined)
-                  : undefined;
-                void completeTask(task.id, occKey).catch((err) =>
+                void completeTask(task.id).catch((err) =>
                   setError(err instanceof Error ? err.message : String(err)),
                 );
               }
@@ -1463,10 +1460,7 @@ export function TaskDetailDrawer() {
                   aria-label={`完成子任务 ${sub.title}`}
                   onClick={() => {
                     if (!isDeleted) {
-                      const occKey = sub.recurrence_rule_json
-                        ? (todayDate || sub.start_date || undefined)
-                        : undefined;
-                      void completeTask(sub.id, occKey).catch((err) =>
+                      void completeTask(sub.id).catch((err) =>
                         setError(err instanceof Error ? err.message : String(err)),
                       );
                     }

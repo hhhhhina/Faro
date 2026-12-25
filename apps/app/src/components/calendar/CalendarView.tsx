@@ -276,6 +276,8 @@ export function CalendarView({
             newEndAt,
             newStartDate,
           );
+          useAppStore.getState().bumpDataVersion();
+          void useAppStore.getState().refreshAll();
         } else {
           const derivedEndDate =
             newEndDate ??
@@ -289,11 +291,12 @@ export function CalendarView({
             start_at: newStartAt,
             end_at: newEndAt,
           });
-          if (updated && useAppStore.getState().selectedTaskId === taskId) {
-            useAppStore.setState({ selectedTaskFallback: updated });
+          if (updated) {
+            useAppStore.getState().syncTaskInStore(updated);
+          } else {
+            useAppStore.getState().bumpDataVersion();
           }
         }
-        useAppStore.getState().bumpDataVersion();
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -316,13 +319,16 @@ export function CalendarView({
       try {
         if (isRecurring) {
           await api.occurrenceComplete(taskId, occurrenceKey);
+          useAppStore.getState().bumpDataVersion();
+          void useAppStore.getState().refreshAll();
         } else {
           const completed = await api.taskComplete(taskId);
-          if (completed && useAppStore.getState().selectedTaskId === taskId) {
-            useAppStore.setState({ selectedTaskFallback: completed });
+          if (completed) {
+            useAppStore.getState().syncTaskInStore(completed);
+          } else {
+            useAppStore.getState().bumpDataVersion();
           }
         }
-        useAppStore.getState().bumpDataVersion();
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));

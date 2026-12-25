@@ -922,4 +922,71 @@ describe("CalendarView", () => {
     expect(mockApi.occurrenceOverride).not.toHaveBeenCalled();
     expect(mockApi.taskCreate).not.toHaveBeenCalled();
   });
+
+  it("syncs Today task updates from CalendarView into useAppStore.tasks so TaskDetailDrawer stays fresh", async () => {
+    const newStartAt = localMs("2026-12-25", 10, 0);
+    const newEndAt = localMs("2026-12-25", 11, 30);
+    const updatedTask = {
+      ...plannedTask,
+      start_at: newStartAt,
+      end_at: newEndAt,
+    };
+    mockApi.taskUpdate.mockResolvedValue(updatedTask);
+    useAppStore.setState({
+      tasks: [plannedTask],
+      selectedTaskId: plannedTask.id,
+      selectedTaskFallback: plannedTask,
+    });
+
+    render(<CalendarView initialMode="day" initialDate="2026-12-25" />);
+
+    const block = await screen.findByTestId("planned-block-task-planned-2026-12-25");
+    const dayCol = screen.getByTestId("day-column-2026-12-25");
+    vi.spyOn(dayCol, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 1152,
+      width: 400,
+      height: 1152,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    act(() => {
+      block.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 100,
+          clientY: 9 * 48 + 10,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 10 * 48 + 10,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 10 * 48 + 10,
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      const inStore = useAppStore.getState().tasks.find((t) => t.id === plannedTask.id);
+      expect(inStore?.start_at).toBe(newStartAt);
+      expect(inStore?.end_at).toBe(newEndAt);
+      expect(useAppStore.getState().selectedTaskFallback?.start_at).toBe(newStartAt);
+    });
+  });
 });

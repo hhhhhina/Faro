@@ -235,10 +235,7 @@ export function TaskListView() {
             aria-label={`完成任务 ${task.title}`}
             onClick={() => {
               if (!isTrash) {
-                const occKey = task.recurrence_rule_json
-                  ? (todayDate || task.start_date || undefined)
-                  : undefined;
-                void completeTask(task.id, occKey).catch(() => {});
+                void completeTask(task.id).catch(() => {});
               }
             }}
             className="dida-transition mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40"

@@ -90,10 +90,6 @@ function isTaskDeleted(task: Task | undefined | null): boolean {
   return Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
 }
 
-function isValidIsoDate(value: string | null | undefined): value is string {
-  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
-}
-
 export interface AppStoreState {
   activeView: ActiveView;
   tasks: Task[];
@@ -117,6 +113,7 @@ export interface AppStoreState {
   setUndoDrawerOpen: (open: boolean) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
   bumpDataVersion: () => void;
+  syncTaskInStore: (updated: Task) => void;
   refreshAll: () => Promise<void>;
   refreshSelectedSubtasks: (taskId: string, includeDeleted?: boolean) => Promise<void>;
   refreshUndoHistory: () => Promise<void>;
@@ -124,7 +121,7 @@ export interface AppStoreState {
   deleteList: (id: string) => Promise<void>;
   createTask: (input: CreateTaskInput) => Promise<Task>;
   updateTask: (id: string, input: UpdateTaskInput) => Promise<Task>;
-  completeTask: (id: string, occurrenceKey?: string) => Promise<Task>;
+  completeTask: (id: string, occurrenceKey?: string | null) => Promise<Task>;
   deleteTask: (id: string) => Promise<void>;
   restoreTask: (id: string) => Promise<void>;
   moveTaskQuadrant: (id: string, quadrant: Quadrant | null) => Promise<Task>;
@@ -184,6 +181,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   setSettingsDrawerOpen: (open) => set({ settingsDrawerOpen: open }),
   bumpDataVersion: () => set((state) => ({ dataVersion: state.dataVersion + 1 })),
+  syncTaskInStore: (updated) =>
+    set((state) => ({
+      tasks: state.tasks.map((t) => (t.id === updated.id ? updated : t)),
+      eisenhowerItems: state.eisenhowerItems.map((item) =>
+        item.task.id === updated.id ? { ...item, task: updated } : item,
+      ),
+      selectedTaskSubtasks: state.selectedTaskSubtasks.map((t) =>
+        t.id === updated.id ? updated : t,
+      ),
+      selectedTaskFallback:
+        state.selectedTaskId === updated.id ? updated : state.selectedTaskFallback,
+      dataVersion: state.dataVersion + 1,
+    })),
   clearError: () => set({ error: null }),
 
   refreshAll: async () => {
@@ -233,7 +243,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           refreshedFallback = fromActive;
         } else {
           const fetched = await api.taskGet(stillSelectedId);
-          if (seq !== refreshSeq) return;
+          if (seq !== refreshSeq || get().selectedTaskId !== stillSelectedId) return;
           const keepFetched =
             fetched !== null &&
             (activeView.key === "trash"
@@ -389,12 +399,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         state.selectedTaskSubtasks.find((t) => t.id === id) ??
         (state.selectedTaskFallback?.id === id ? state.selectedTaskFallback : null);
       if (known?.recurrence_rule_json) {
-        const key =
-          occurrenceKey ??
-          (isValidIsoDate(state.todayDate)
-            ? state.todayDate
-            : (known.start_date ?? state.todayDate));
-        await api.occurrenceComplete(known.id, key);
+        await api.occurrenceComplete(known.id, occurrenceKey ?? null, null, state.timezone);
         const refreshed = (await api.taskGet(id)) ?? known;
         set((s) => ({
           selectedTaskFallback:

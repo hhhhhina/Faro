@@ -456,52 +456,13 @@ pub fn execute_batch(
                     None => {
                         let current = TaskRepo::get_with_conn(&tx, &id)?;
                         if current.recurrence_rule_json.is_some() {
-                            let task_zone = current
-                                .timezone
-                                .as_deref()
-                                .and_then(|s| parse_tz(s).ok())
-                                .unwrap_or(zone);
-                            let today =
-                                ms_to_local_date(Utc::now().timestamp_millis(), task_zone);
-                            let anchor = current
-                                .start_date
-                                .as_deref()
-                                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-                                .or_else(|| {
-                                    current.start_at.map(|ms| ms_to_local_date(ms, task_zone))
-                                });
-                            let resolved_key = if let Some(anchor_date) = anchor {
-                                let from = anchor_date.max(
-                                    today
-                                        .checked_sub_signed(Duration::days(3650))
-                                        .unwrap_or(anchor_date),
-                                );
-                                let pending_in_range = if from <= today {
-                                    RecurrenceEngine::project_occurrences_with_conn(
-                                        &tx, &current, from, today, cal,
-                                    )?
-                                    .into_iter()
-                                    .find(|o| {
-                                        o.status == crate::recurrence::OccurrenceStatus::Todo
-                                    })
-                                    .map(|o| o.occurrence_key)
-                                } else {
-                                    None
-                                };
-                                pending_in_range.or_else(|| {
-                                    current
-                                        .start_date
-                                        .clone()
-                                        .or_else(|| Some(anchor_date.format("%Y-%m-%d").to_string()))
-                                })
-                            } else {
-                                None
-                            };
-                            let Some(key) = resolved_key else {
-                                return Err(DidaError::Validation(
-                                    "recurring task requires --occurrence YYYY-MM-DD".into(),
-                                ));
-                            };
+                            let key = RecurrenceEngine::resolve_pending_occurrence_key_with_conn(
+                                &tx,
+                                &current,
+                                Utc::now().timestamp_millis(),
+                                tz,
+                                cal,
+                            )?;
                             let subtree_ids = tracker.record_subtree_before(&tx, &id)?;
                             tracker.record_occurrence_before(&tx, &id, &key)?;
                             let completed_at = Utc::now().timestamp_millis();

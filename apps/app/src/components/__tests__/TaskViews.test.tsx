@@ -619,7 +619,12 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     fireEvent.click(checkBtn);
 
     await waitFor(() => {
-      expect(mockApi.occurrenceComplete).toHaveBeenCalledWith("rec-1", "2026-12-25");
+      expect(mockApi.occurrenceComplete).toHaveBeenCalledWith(
+        "rec-1",
+        null,
+        null,
+        "Asia/Shanghai",
+      );
       expect(mockApi.taskComplete).not.toHaveBeenCalled();
     });
   });

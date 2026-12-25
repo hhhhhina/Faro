@@ -56,7 +56,6 @@ const PRIORITY_DOT: Record<Priority, string> = {
 
 export function EisenhowerView() {
   const eisenhowerItems = useAppStore((s) => s.eisenhowerItems);
-  const todayDate = useAppStore((s) => s.todayDate);
   const selectTask = useAppStore((s) => s.selectTask);
   const completeTask = useAppStore((s) => s.completeTask);
   const moveTaskQuadrant = useAppStore((s) => s.moveTaskQuadrant);
@@ -202,12 +201,7 @@ export function EisenhowerView() {
                     <button
                       type="button"
                       aria-label={`完成任务 ${task.title}`}
-                      onClick={() => {
-                        const occKey = task.recurrence_rule_json
-                          ? (todayDate || task.start_date || undefined)
-                          : undefined;
-                        void completeTask(task.id, occKey).catch(() => {});
-                      }}
+                      onClick={() => void completeTask(task.id).catch(() => {})}
                       className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.75px]"
                       style={{
                         borderColor: PRIORITY_DOT[task.priority],

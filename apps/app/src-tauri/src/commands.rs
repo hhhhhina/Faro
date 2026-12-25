@@ -233,11 +233,29 @@ pub fn task_restore(state: State<'_, AppState>, id: String) -> Result<(), String
 pub fn occurrence_complete(
     state: State<'_, AppState>,
     task_id: String,
-    occurrence_key: String,
+    occurrence_key: Option<String>,
     completed_at_ms: Option<i64>,
+    tz: Option<String>,
 ) -> Result<OccurrenceCompletionResult, String> {
     let completed_at = completed_at_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
-    RecurrenceEngine::complete_occurrence(&state.db, &task_id, &occurrence_key, completed_at)
+    let resolved_key = match occurrence_key {
+        Some(key) if !key.trim().is_empty() => key,
+        _ => {
+            let tz_str = tz
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Asia/Shanghai");
+            RecurrenceEngine::resolve_pending_occurrence_key(
+                &state.db,
+                &task_id,
+                completed_at,
+                tz_str,
+                &state.cal,
+            )
+            .map_err(err_to_string)?
+        }
+    };
+    RecurrenceEngine::complete_occurrence(&state.db, &task_id, &resolved_key, completed_at)
         .map_err(err_to_string)
 }
 

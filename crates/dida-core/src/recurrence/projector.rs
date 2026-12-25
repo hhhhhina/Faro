@@ -254,6 +254,87 @@ impl RecurrenceEngine {
         })
     }
 
+    pub fn resolve_pending_occurrence_key(
+        db: &DidaDb,
+        task_id: &str,
+        reference_ms: i64,
+        tz: &str,
+        cal: &HolidayCalendar,
+    ) -> Result<String> {
+        let conn = db.conn();
+        let task = crate::repo::TaskRepo::get_with_conn(&conn, task_id)?;
+        Self::resolve_pending_occurrence_key_with_conn(&conn, &task, reference_ms, tz, cal)
+    }
+
+    pub(crate) fn resolve_pending_occurrence_key_with_conn(
+        conn: &Connection,
+        task: &Task,
+        reference_ms: i64,
+        tz: &str,
+        cal: &HolidayCalendar,
+    ) -> Result<String> {
+        let fallback_zone: Tz = tz
+            .parse()
+            .map_err(|_| DidaError::Validation(format!("invalid timezone '{tz}'")))?;
+        let task_zone = task
+            .timezone
+            .as_deref()
+            .and_then(|s| s.parse::<Tz>().ok())
+            .unwrap_or(fallback_zone);
+        let today = timestamp_to_local_date(reference_ms, Some(task_zone.name()));
+        let anchor = task
+            .start_date
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .or_else(|| {
+                task.start_at
+                    .map(|ms| timestamp_to_local_date(ms, Some(task_zone.name())))
+            });
+
+        let Some(anchor_date) = anchor else {
+            return Err(DidaError::Validation(
+                "recurring task requires --occurrence YYYY-MM-DD".into(),
+            ));
+        };
+
+        // 1. Earliest pending occurrence in [anchor, today] (capped to 3650 days lookback).
+        let lookback_from = anchor_date.max(
+            today
+                .checked_sub_signed(Duration::days(3650))
+                .unwrap_or(anchor_date),
+        );
+        if lookback_from <= today {
+            if let Some(occ) =
+                Self::project_occurrences_with_conn(conn, task, lookback_from, today, cal)?
+                    .into_iter()
+                    .find(|o| o.status == OccurrenceStatus::Todo)
+            {
+                return Ok(occ.occurrence_key);
+            }
+        }
+
+        // 2. Next upcoming pending occurrence in [today, today + 366] (respecting anchor).
+        let lookahead_to = today
+            .checked_add_signed(Duration::days(366))
+            .unwrap_or(today);
+        let lookahead_from = today.max(anchor_date);
+        if lookahead_from <= lookahead_to {
+            if let Some(occ) =
+                Self::project_occurrences_with_conn(conn, task, lookahead_from, lookahead_to, cal)?
+                    .into_iter()
+                    .find(|o| o.status == OccurrenceStatus::Todo)
+            {
+                return Ok(occ.occurrence_key);
+            }
+        }
+
+        // 3. Fallback to explicit start_date / anchor date.
+        Ok(task
+            .start_date
+            .clone()
+            .unwrap_or_else(|| format_date(anchor_date)))
+    }
+
     pub(crate) fn complete_occurrence_in_tx(
         tx: &Transaction<'_>,
         device_id: &str,
@@ -1179,5 +1260,83 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, DidaError::Validation(_)));
+    }
+
+    #[test]
+    fn resolve_pending_occurrence_picks_upcoming_monday_when_checked_on_sunday() {
+        use chrono_tz::Asia::Shanghai;
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        // Monday-only recurring task starting Monday 2026-12-28 (checked on Sunday 2026-12-27)
+        let future_mon = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Monday Sync".into(),
+                start_date: Some("2026-12-28".into()),
+                is_all_day: true,
+                timezone: Some("Asia/Shanghai".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Weekly {
+                        interval: 1,
+                        weekdays: vec![1],
+                    }
+                    .to_json()
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let sunday_ms = Shanghai
+            .with_ymd_and_hms(2026, 12, 27, 10, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+
+        let key_future = RecurrenceEngine::resolve_pending_occurrence_key(
+            &db,
+            &future_mon.id,
+            sunday_ms,
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(key_future, "2026-12-28");
+
+        // Also when anchored on prior Monday 2026-12-21 that is already completed -> picks next Monday 2026-12-28
+        let ongoing_mon = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Ongoing Monday Sync".into(),
+                start_date: Some("2026-12-21".into()),
+                is_all_day: true,
+                timezone: Some("Asia/Shanghai".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Weekly {
+                        interval: 1,
+                        weekdays: vec![1],
+                    }
+                    .to_json()
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::complete_occurrence(&db, &ongoing_mon.id, "2026-12-21", sunday_ms)
+            .unwrap();
+
+        let key_next = RecurrenceEngine::resolve_pending_occurrence_key(
+            &db,
+            &ongoing_mon.id,
+            sunday_ms,
+            "Asia/Shanghai",
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(key_next, "2026-12-28");
     }
 }
