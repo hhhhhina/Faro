@@ -52,6 +52,27 @@ export function addDays(dateStr: string, days: number): string {
   return formatDateStr(dt);
 }
 
+/** Returns whole calendar-day difference (to - from), immune to local DST shifts. */
+export function diffDays(fromDateStr: string, toDateStr: string): number {
+  const [fy, fm, fd] = fromDateStr.split("-").map(Number);
+  const [ty, tm, td] = toDateStr.split("-").map(Number);
+  const fromUtc = Date.UTC(fy, (fm || 1) - 1, fd || 1);
+  const toUtc = Date.UTC(ty, (tm || 1) - 1, td || 1);
+  return Math.round((toUtc - fromUtc) / 86_400_000);
+}
+
+/** Shifts a timestamp by local calendar days and minutes (DST-safe wall-clock shift). */
+export function shiftMsByDaysAndMinutes(
+  ms: number,
+  dayDelta: number,
+  minuteDelta: number,
+): number {
+  const dt = new Date(ms);
+  if (dayDelta !== 0) dt.setDate(dt.getDate() + dayDelta);
+  if (minuteDelta !== 0) dt.setMinutes(dt.getMinutes() + minuteDelta);
+  return dt.getTime();
+}
+
 export function addMonths(dateStr: string, months: number): string {
   const dt = parseDateStr(dateStr);
   const targetDay = dt.getDate();

@@ -584,4 +584,242 @@ describe("CalendarView", () => {
     expect(screen.queryByTestId("planned-block-task-stale-2026-12-25")).toBeNull();
     expect(screen.getByTestId("planned-block-task-planned-2026-12-25")).toBeTruthy();
   });
+
+  it("populates selectedTaskFallback for calendar-only and newly drag-created tasks", async () => {
+    const calendarOnlyTask = makeTask({
+      id: "task-cal-only",
+      title: "远期周会",
+      start_date: "2026-12-25",
+      end_date: "2026-12-25",
+      start_at: localMs("2026-12-25", 11, 0),
+      end_at: localMs("2026-12-25", 12, 0),
+    });
+    const createdTask = makeTask({
+      id: "task-drag-created",
+      title: "新时间块",
+      start_date: "2026-12-25",
+      end_date: "2026-12-25",
+      start_at: localMs("2026-12-25", 16, 0),
+      end_at: localMs("2026-12-25", 17, 0),
+    });
+
+    // Simulate activeView="calendar" where store.tasks only holds Today's tasks
+    useAppStore.setState({ tasks: [] });
+    mockApi.tasksList.mockResolvedValue([calendarOnlyTask]);
+    mockApi.calendarRange.mockResolvedValue({
+      scheduled_items: [
+        {
+          task_id: "task-cal-only",
+          occurrence_key: "2026-12-25",
+          start_date: "2026-12-25",
+          start_at: localMs("2026-12-25", 11, 0),
+          end_at: localMs("2026-12-25", 12, 0),
+          status: "todo",
+          is_virtual: true,
+        },
+      ],
+      all_day_items: [],
+      focus_sessions: [],
+      habit_strips: {},
+    });
+    mockApi.taskCreate.mockResolvedValue(createdTask);
+
+    render(<CalendarView initialMode="day" initialDate="2026-12-25" />);
+
+    const calOnlyBlock = await screen.findByTestId("planned-block-task-cal-only-2026-12-25");
+    act(() => {
+      calOnlyBlock.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 11 * 48 + 8 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 11 * 48 + 8 }),
+      );
+    });
+
+    expect(useAppStore.getState().selectedTaskId).toBe("task-cal-only");
+    expect(useAppStore.getState().selectedTaskFallback?.title).toBe("远期周会");
+
+    // Drag-to-create a new timeblock and verify fallback is populated even before store.tasks refreshes
+    const dayCol = screen.getByTestId("day-column-2026-12-25");
+    vi.spyOn(dayCol, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 1152,
+      width: 400,
+      height: 1152,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    act(() => {
+      dayCol.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 16 * 48 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 17 * 48 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 17 * 48 }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(useAppStore.getState().selectedTaskId).toBe("task-drag-created");
+      expect(useAppStore.getState().selectedTaskFallback?.id).toBe("task-drag-created");
+    });
+  });
+
+  it("preserves full 3h duration and next-day end_date when moving a cross-midnight planned block", async () => {
+    const crossTask = makeTask({
+      id: "task-cross",
+      title: "夜间发布",
+      start_date: "2026-12-25",
+      end_date: "2026-12-26",
+      start_at: localMs("2026-12-25", 23, 0),
+      end_at: localMs("2026-12-26", 2, 0),
+    });
+
+    mockApi.tasksList.mockResolvedValue([crossTask]);
+    mockApi.calendarRange.mockResolvedValue({
+      scheduled_items: [
+        {
+          task_id: "task-cross",
+          occurrence_key: "2026-12-25",
+          start_date: "2026-12-25",
+          start_at: localMs("2026-12-25", 23, 0),
+          end_at: localMs("2026-12-26", 2, 0),
+          status: "todo",
+          is_virtual: true,
+        },
+      ],
+      all_day_items: [],
+      focus_sessions: [],
+      habit_strips: {},
+    });
+
+    render(<CalendarView initialMode="week" initialDate="2026-12-25" />);
+
+    const day1Col = await screen.findByTestId("day-column-2026-12-25");
+    const day2Col = await screen.findByTestId("day-column-2026-12-26");
+    const day1Block = within(day1Col).getByTestId("planned-block-task-cross-2026-12-25");
+    const day2Block = within(day2Col).getByTestId("planned-block-task-cross-2026-12-25");
+
+    // Clipped Day 1 slice hides resize handle; Day 2 true end slice keeps it
+    expect(within(day1Block).queryByTestId("resize-handle-task-cross-2026-12-25")).toBeNull();
+    expect(within(day2Block).getByTestId("resize-handle-task-cross-2026-12-25")).toBeTruthy();
+
+    vi.spyOn(day1Col, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 400,
+      right: 520,
+      bottom: 1152,
+      width: 120,
+      height: 1152,
+      x: 400,
+      y: 0,
+      toJSON: () => {},
+    });
+    vi.spyOn(day2Col, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 520,
+      right: 640,
+      bottom: 1152,
+      width: 120,
+      height: 1152,
+      x: 520,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    // Move Day 1 slice up by 48px (1 hour): 23:00-02:00 -> 22:00-01:00 (still ends on 2026-12-26)
+    act(() => {
+      day1Block.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 23 * 48 + 8 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 22 * 48 + 8 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 22 * 48 + 8 }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("task-cross", {
+        is_all_day: false,
+        start_date: "2026-12-25",
+        end_date: "2026-12-26",
+        start_at: localMs("2026-12-25", 22, 0),
+        end_at: localMs("2026-12-26", 1, 0),
+      });
+    });
+
+    // Move Day 1 slice up by 96px (2 hours): 23:00-02:00 -> 21:00-00:00 (ends cleanly on 2026-12-25)
+    act(() => {
+      day1Block.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 23 * 48 + 8 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 21 * 48 + 8 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 21 * 48 + 8 }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("task-cross", {
+        is_all_day: false,
+        start_date: "2026-12-25",
+        end_date: "2026-12-25",
+        start_at: localMs("2026-12-25", 21, 0),
+        end_at: localMs("2026-12-26", 0, 0),
+      });
+    });
+  });
+
+  it("closes month-day-popover and re-anchors HabitStrip when navigating to another month", async () => {
+    const decHabit = makeHabitStatus({
+      habit: { ...makeHabitStatus().habit, id: "h-dec", name: "十二月阅读" },
+    });
+    const janHabit = makeHabitStatus({
+      habit: { ...makeHabitStatus().habit, id: "h-jan", name: "一月拉伸" },
+    });
+
+    mockApi.calendarRange.mockImplementation(async (from: string) => {
+      if (from.startsWith("2026-11") || from.startsWith("2026-12-0")) {
+        return {
+          ...baseRangeData,
+          habit_strips: { "2026-12-25": [decHabit] },
+        };
+      }
+      return {
+        scheduled_items: [],
+        all_day_items: [],
+        focus_sessions: [],
+        habit_strips: { "2027-01-25": [janHabit] },
+      };
+    });
+
+    render(<CalendarView initialMode="month" initialDate="2026-12-25" />);
+
+    // Open HabitStrip and December 25 popover
+    fireEvent.click(screen.getByRole("button", { name: /习惯打卡条/ }));
+    fireEvent.click(await screen.findByTestId("month-cell-2026-12-25"));
+    await screen.findByTestId("month-day-popover");
+    expect(within(screen.getByTestId("habit-strip")).getByText("十二月阅读")).toBeTruthy();
+
+    // Navigate to next month (2027年1月)
+    fireEvent.click(screen.getByRole("button", { name: "下一个周期" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("month-day-popover")).toBeNull();
+      const strip = screen.getByTestId("habit-strip");
+      expect(within(strip).getByText("01-25")).toBeTruthy();
+      expect(within(strip).getByText("一月拉伸")).toBeTruthy();
+      expect(within(strip).queryByText("十二月阅读")).toBeNull();
+    });
+  });
 });

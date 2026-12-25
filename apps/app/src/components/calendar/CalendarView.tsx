@@ -20,6 +20,7 @@ import { WeekTimeline } from "./WeekTimeline";
 import {
   addDays,
   addMonths,
+  formatDateStr,
   formatDayShort,
   formatMonthTitle,
   getMonthGridDates,
@@ -143,11 +144,28 @@ export function CalendarView({
     return formatMonthTitle(anchorDate);
   }, [mode, anchorDate, rangeFrom, rangeTo]);
 
+  const activeMonthSelectedDate =
+    mode === "month" &&
+    selectedMonthDate &&
+    selectedMonthDate >= rangeFrom &&
+    selectedMonthDate <= rangeTo
+      ? selectedMonthDate
+      : null;
+
+  useEffect(() => {
+    if (
+      selectedMonthDate &&
+      (selectedMonthDate < rangeFrom || selectedMonthDate > rangeTo)
+    ) {
+      setSelectedMonthDate(null);
+    }
+  }, [selectedMonthDate, rangeFrom, rangeTo]);
+
   const habitStripDate = useMemo(() => {
-    if (mode === "month" && selectedMonthDate) return selectedMonthDate;
+    if (activeMonthSelectedDate) return activeMonthSelectedDate;
     if (todayDate >= rangeFrom && todayDate <= rangeTo) return todayDate;
     return anchorDate;
-  }, [mode, selectedMonthDate, todayDate, rangeFrom, rangeTo, anchorDate]);
+  }, [activeMonthSelectedDate, todayDate, rangeFrom, rangeTo, anchorDate]);
 
   const habitStripItems = calendarData.habit_strips[habitStripDate] ?? [];
 
@@ -157,6 +175,7 @@ export function CalendarView({
     } else if (mode === "week") {
       setAnchorDate((d) => addDays(d, direction * 7));
     } else {
+      setSelectedMonthDate(null);
       setAnchorDate((d) => addMonths(d, direction));
     }
   }
@@ -175,6 +194,13 @@ export function CalendarView({
     }
   }
 
+  const handleSelectTask = useCallback(
+    (taskId: string) => {
+      selectTask(taskId, taskMap[taskId] ?? null);
+    },
+    [selectTask, taskMap],
+  );
+
   const handleCreateTimeblock = useCallback(
     async ({
       startAt,
@@ -186,11 +212,13 @@ export function CalendarView({
       startDate: string;
     }) => {
       try {
+        const endDate =
+          endAt > startAt ? formatDateStr(new Date(endAt - 1)) : startDate;
         const created = await api.taskCreate({
           title: "新时间块",
           is_all_day: false,
           start_date: startDate,
-          end_date: startDate,
+          end_date: endDate,
           start_at: startAt,
           end_at: endAt,
           timezone,
@@ -198,7 +226,7 @@ export function CalendarView({
         setTaskList((prev) =>
           prev.some((t) => t.id === created.id) ? prev : [...prev, created],
         );
-        selectTask(created.id);
+        selectTask(created.id, created);
         await loadRange();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -215,6 +243,7 @@ export function CalendarView({
       newStartAt,
       newEndAt,
       newStartDate,
+      newEndDate,
     }: {
       taskId: string;
       occurrenceKey: string;
@@ -222,6 +251,7 @@ export function CalendarView({
       newStartAt: number;
       newEndAt: number;
       newStartDate: string;
+      newEndDate?: string;
     }) => {
       try {
         if (isRecurring) {
@@ -233,10 +263,15 @@ export function CalendarView({
             newStartDate,
           );
         } else {
+          const derivedEndDate =
+            newEndDate ??
+            (newEndAt > newStartAt
+              ? formatDateStr(new Date(newEndAt - 1))
+              : newStartDate);
           await api.taskUpdate(taskId, {
             is_all_day: false,
             start_date: newStartDate,
-            end_date: newStartDate,
+            end_date: derivedEndDate,
             start_at: newStartAt,
             end_at: newEndAt,
           });
@@ -478,13 +513,13 @@ export function CalendarView({
           <MonthGrid
             anchorDate={anchorDate}
             todayDate={todayDate}
-            selectedDate={selectedMonthDate}
+            selectedDate={activeMonthSelectedDate}
             showLunar={showLunar}
             scheduledItems={calendarData.scheduled_items}
             allDayItems={calendarData.all_day_items}
             taskMap={taskMap}
             onSelectDate={setSelectedMonthDate}
-            onSelectTask={selectTask}
+            onSelectTask={handleSelectTask}
           />
         ) : (
           <WeekTimeline
@@ -496,7 +531,7 @@ export function CalendarView({
             taskMap={taskMap}
             showActual={showActual}
             todayDate={todayDate}
-            onSelectTask={selectTask}
+            onSelectTask={handleSelectTask}
             onCreateTimeblock={handleCreateTimeblock}
             onMoveOrResizeBlock={handleMoveOrResizeBlock}
             onToggleComplete={handleToggleComplete}

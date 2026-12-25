@@ -108,7 +108,7 @@ export interface AppStoreState {
   error: string | null;
 
   setActiveView: (view: ActiveView) => Promise<void>;
-  selectTask: (id: string | null) => void;
+  selectTask: (id: string | null, fallbackTask?: Task | null) => void;
   setUndoDrawerOpen: (open: boolean) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
   refreshAll: () => Promise<void>;
@@ -148,7 +148,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await get().refreshAll();
   },
 
-  selectTask: (id) => {
+  selectTask: (id, fallbackTask = null) => {
     if (!id) {
       subtaskSeq += 1;
       set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
@@ -159,7 +159,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       state.tasks.find((t) => t.id === id) ??
       state.eisenhowerItems.find((i) => i.task.id === id)?.task ??
       state.selectedTaskSubtasks.find((t) => t.id === id) ??
-      null;
+      (fallbackTask && fallbackTask.id === id ? fallbackTask : null) ??
+      (state.selectedTaskFallback?.id === id ? state.selectedTaskFallback : null);
     set({
       selectedTaskId: id,
       selectedTaskFallback: knownTask,

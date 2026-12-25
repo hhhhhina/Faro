@@ -13,11 +13,15 @@ import type {
   Task,
 } from "../../lib/api";
 import {
+  diffDays,
+  formatDateStr,
   formatDurationLabel,
   formatMinutesHHMM,
+  formatTimeHHMM,
   getDayBoundsMs,
   getWeekdayShort,
   layoutOverlappingBlocks,
+  shiftMsByDaysAndMinutes,
   sliceFocusSessionsForDay,
   slicePlannedOccurrencesForDay,
   snapMinutes,
@@ -50,8 +54,14 @@ interface ActiveDragState {
   startClientY: number;
   originStartMinutes: number;
   originEndMinutes: number;
+  originSourceStartMs: number;
+  originSourceEndMs: number;
+  isCrossMidnight: boolean;
+  isClippedStart: boolean;
   previewStartMinutes: number;
   previewEndMinutes: number;
+  previewStartAt: number;
+  previewEndAt: number;
   moved: boolean;
   block?: PositionedBlock;
 }
@@ -78,6 +88,7 @@ export interface WeekTimelineProps {
     newStartAt: number;
     newEndAt: number;
     newStartDate: string;
+    newEndDate?: string;
   }) => Promise<void> | void;
   onToggleComplete?: (params: {
     taskId: string;
@@ -212,15 +223,63 @@ export function WeekTimeline({
       }
 
       if (drag.kind === "move") {
+        const targetDate = resolveTargetDateByX(e.clientX, drag.originDate);
+        const dayDelta = diffDays(drag.originDate, targetDate);
+
+        if (drag.isCrossMidnight) {
+          const newStartAt = shiftMsByDaysAndMinutes(
+            drag.originSourceStartMs,
+            dayDelta,
+            deltaMinutes,
+          );
+          const newEndAt = shiftMsByDaysAndMinutes(
+            drag.originSourceEndMs,
+            dayDelta,
+            deltaMinutes,
+          );
+          const { dayStartMs: targetDayStart, dayEndMs: targetDayEnd } =
+            getDayBoundsMs(targetDate);
+          const clippedStart = clamp((newStartAt - targetDayStart) / 60_000, 0, 1440);
+          const clippedEnd = clamp(
+            (newEndAt - targetDayStart) / 60_000,
+            clippedStart,
+            1440,
+          );
+          const next: ActiveDragState = {
+            ...drag,
+            moved,
+            targetDate,
+            previewStartAt: newStartAt,
+            previewEndAt: newEndAt,
+            previewStartMinutes: newEndAt <= targetDayStart || newStartAt >= targetDayEnd ? 0 : clippedStart,
+            previewEndMinutes: newEndAt <= targetDayStart || newStartAt >= targetDayEnd ? Math.min(60, 1440) : Math.max(clippedStart + 15, clippedEnd),
+          };
+          dragRef.current = next;
+          setDragPreview(next);
+          return;
+        }
+
         const duration = Math.max(15, drag.originEndMinutes - drag.originStartMinutes);
         const newStart = clamp(drag.originStartMinutes + deltaMinutes, 0, 1440 - duration);
-        const targetDate = resolveTargetDateByX(e.clientX, drag.originDate);
+        const effectiveDeltaMinutes = newStart - drag.originStartMinutes;
+        const newStartAt = shiftMsByDaysAndMinutes(
+          drag.originSourceStartMs,
+          dayDelta,
+          effectiveDeltaMinutes,
+        );
+        const newEndAt = shiftMsByDaysAndMinutes(
+          drag.originSourceEndMs,
+          dayDelta,
+          effectiveDeltaMinutes,
+        );
         const next: ActiveDragState = {
           ...drag,
           moved,
           targetDate,
           previewStartMinutes: newStart,
           previewEndMinutes: newStart + duration,
+          previewStartAt: newStartAt,
+          previewEndAt: newEndAt,
         };
         dragRef.current = next;
         setDragPreview(next);
@@ -228,16 +287,24 @@ export function WeekTimeline({
       }
 
       if (drag.kind === "resize") {
-        const newEnd = clamp(
-          drag.originEndMinutes + deltaMinutes,
-          drag.originStartMinutes + 15,
-          1440,
+        const { dayStartMs: originDayStart, dayEndMs: originDayEnd } =
+          getDayBoundsMs(drag.originDate);
+        const minEndAt = drag.isClippedStart
+          ? Math.max(drag.originSourceStartMs + 15 * 60_000, originDayStart + 15 * 60_000)
+          : drag.originSourceStartMs + 15 * 60_000;
+        const newEndAt = clamp(
+          shiftMsByDaysAndMinutes(drag.originSourceEndMs, 0, deltaMinutes),
+          minEndAt,
+          originDayEnd,
         );
+        const newEnd = clamp((newEndAt - originDayStart) / 60_000, drag.originStartMinutes + 15, 1440);
         const next: ActiveDragState = {
           ...drag,
           moved,
           previewStartMinutes: drag.originStartMinutes,
           previewEndMinutes: newEnd,
+          previewStartAt: drag.originSourceStartMs,
+          previewEndAt: newEndAt,
         };
         dragRef.current = next;
         setDragPreview(next);
@@ -273,15 +340,18 @@ export function WeekTimeline({
         return;
       }
 
+      const newStartAt = drag.previewStartAt;
+      const newEndAt = drag.previewEndAt;
       const unchanged =
-        drag.targetDate === drag.originDate &&
-        drag.previewStartMinutes === drag.originStartMinutes &&
-        drag.previewEndMinutes === drag.originEndMinutes;
+        newStartAt === drag.originSourceStartMs &&
+        newEndAt === drag.originSourceEndMs;
       if (unchanged) return;
 
-      const { dayStartMs } = getDayBoundsMs(drag.targetDate);
-      const newStartAt = dayStartMs + drag.previewStartMinutes * 60_000;
-      const newEndAt = dayStartMs + drag.previewEndMinutes * 60_000;
+      const newStartDate = formatDateStr(new Date(newStartAt));
+      const newEndDate =
+        newEndAt > newStartAt
+          ? formatDateStr(new Date(newEndAt - 1))
+          : newStartDate;
       void Promise.resolve(
         callbacksRef.current.onMoveOrResizeBlock({
           taskId: block.taskId,
@@ -289,7 +359,8 @@ export function WeekTimeline({
           isRecurring: Boolean(block.isRecurring),
           newStartAt,
           newEndAt,
-          newStartDate: drag.targetDate,
+          newStartDate,
+          newEndDate,
         }),
       ).catch(() => {});
     }
@@ -308,6 +379,7 @@ export function WeekTimeline({
     const rawMinutes =
       rect.height > 0 ? ((e.clientY - rect.top) / HOUR_HEIGHT_PX) * 60 : 9 * 60;
     const snapped = snapMinutes(clamp(rawMinutes, 0, 1425), 15);
+    const { dayStartMs } = getDayBoundsMs(dateStr);
     const next: ActiveDragState = {
       kind: "create",
       originDate: dateStr,
@@ -316,8 +388,14 @@ export function WeekTimeline({
       startClientY: e.clientY,
       originStartMinutes: snapped,
       originEndMinutes: snapped + 30,
+      originSourceStartMs: dayStartMs + snapped * 60_000,
+      originSourceEndMs: dayStartMs + (snapped + 30) * 60_000,
+      isCrossMidnight: false,
+      isClippedStart: false,
       previewStartMinutes: snapped,
       previewEndMinutes: snapped + 30,
+      previewStartAt: dayStartMs + snapped * 60_000,
+      previewEndAt: dayStartMs + (snapped + 30) * 60_000,
       moved: false,
     };
     dragRef.current = next;
@@ -348,8 +426,15 @@ export function WeekTimeline({
   ) {
     if (e.button !== 0) return;
     e.stopPropagation();
+    const { dayStartMs, dayEndMs } = getDayBoundsMs(dateStr);
     const startMin = block.startMinutes ?? 0;
     const endMin = block.endMinutes ?? startMin + 30;
+    const sourceStartMs = block.sourceStartMs ?? block.startMs;
+    const sourceEndMs = block.sourceEndMs ?? block.endMs;
+    const isClippedStart = sourceStartMs < dayStartMs;
+    const isClippedEnd = sourceEndMs > dayEndMs;
+    if (kind === "resize" && isClippedEnd) return;
+    const isCrossMidnight = isClippedStart || isClippedEnd;
     const next: ActiveDragState = {
       kind,
       originDate: dateStr,
@@ -358,8 +443,14 @@ export function WeekTimeline({
       startClientY: e.clientY,
       originStartMinutes: startMin,
       originEndMinutes: endMin,
+      originSourceStartMs: sourceStartMs,
+      originSourceEndMs: sourceEndMs,
+      isCrossMidnight,
+      isClippedStart,
       previewStartMinutes: startMin,
       previewEndMinutes: endMin,
+      previewStartAt: sourceStartMs,
+      previewEndAt: sourceEndMs,
       moved: false,
       block,
     };
@@ -479,7 +570,7 @@ export function WeekTimeline({
           </div>
 
           {/* Day columns */}
-          {dayColumns.map(({ dateStr, positioned }) => {
+          {dayColumns.map(({ dateStr, dayEndMs, positioned }) => {
             const isToday = dateStr === todayDate;
             const createPreview =
               dragPreview?.kind === "create" &&
@@ -682,16 +773,18 @@ export function WeekTimeline({
                         </div>
                       )}
 
-                      {/* Resize handle */}
-                      <div
-                        data-testid={`resize-handle-${block.taskId}-${block.occurrenceKey}`}
-                        onPointerDown={(e) => startBlockDrag(e, "resize", dateStr, block)}
-                        className="absolute inset-x-0 bottom-0 h-2 cursor-ns-resize opacity-0 group-hover:opacity-100"
-                        style={{
-                          background:
-                            "linear-gradient(to top, rgba(var(--accent-rgb), 0.28), transparent)",
-                        }}
-                      />
+                      {/* Resize handle (disabled on clipped continuation ending on a later day) */}
+                      {(block.sourceEndMs ?? block.endMs) <= dayEndMs && (
+                        <div
+                          data-testid={`resize-handle-${block.taskId}-${block.occurrenceKey}`}
+                          onPointerDown={(e) => startBlockDrag(e, "resize", dateStr, block)}
+                          className="absolute inset-x-0 bottom-0 h-2 cursor-ns-resize opacity-0 group-hover:opacity-100"
+                          style={{
+                            background:
+                              "linear-gradient(to top, rgba(var(--accent-rgb), 0.28), transparent)",
+                          }}
+                        />
+                      )}
                     </div>
                   );
                 })}
@@ -739,8 +832,9 @@ export function WeekTimeline({
                       {moveTargetPreview.block.title}
                     </div>
                     <div className="text-[0.625rem] tabular-nums" style={{ color: "var(--accent)" }}>
-                      {formatMinutesHHMM(moveTargetPreview.previewStartMinutes)} -{" "}
-                      {formatMinutesHHMM(moveTargetPreview.previewEndMinutes)}
+                      {moveTargetPreview.isCrossMidnight
+                        ? `${formatTimeHHMM(moveTargetPreview.previewStartAt)} - ${formatTimeHHMM(moveTargetPreview.previewEndAt)}`
+                        : `${formatMinutesHHMM(moveTargetPreview.previewStartMinutes)} - ${formatMinutesHHMM(moveTargetPreview.previewEndMinutes)}`}
                     </div>
                   </div>
                 )}
