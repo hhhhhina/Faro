@@ -479,6 +479,8 @@ pub fn execute_batch(
                 }
 
                 let mut patch = UpdateTaskInput::default();
+                let only_start_date =
+                    start_date.is_some() && start_at.is_none() && end_at.is_none();
                 if start_at.is_some() {
                     patch.start_at = Some(start_at);
                 }
@@ -490,15 +492,17 @@ pub fn execute_batch(
                     patch.end_at = Some(Some(new_s.saturating_add(old_e.saturating_sub(old_s))));
                 }
 
+                let effective_tz_opt = current.timezone.as_deref().or(Some(tz));
+                let effective_tz = current
+                    .timezone
+                    .as_deref()
+                    .and_then(|s| parse_tz(s).ok())
+                    .unwrap_or(zone);
+
                 let resolved_new_start_date = match start_date {
                     Some(sd) => Some(sd),
                     None => match (start_at, current.start_date.is_some()) {
                         (Some(new_s), true) => {
-                            let effective_tz = current
-                                .timezone
-                                .as_deref()
-                                .and_then(|s| parse_tz(s).ok())
-                                .unwrap_or(zone);
                             Some(ms_to_local_date(new_s, effective_tz).format("%Y-%m-%d").to_string())
                         }
                         _ => None,
@@ -506,19 +510,46 @@ pub fn execute_batch(
                 };
 
                 if let Some(new_sd) = resolved_new_start_date {
-                    if let (Some(old_s_str), Some(old_e_str)) =
-                        (current.start_date.as_deref(), current.end_date.as_deref())
-                    {
-                        if let (Ok(old_s), Ok(old_e), Ok(new_s)) = (
-                            NaiveDate::parse_from_str(old_s_str, "%Y-%m-%d"),
-                            NaiveDate::parse_from_str(old_e_str, "%Y-%m-%d"),
-                            NaiveDate::parse_from_str(&new_sd, "%Y-%m-%d"),
-                        ) {
-                            let delta = (new_s - old_s).num_days();
+                    if let Ok(new_s_date) = NaiveDate::parse_from_str(&new_sd, "%Y-%m-%d") {
+                        let old_anchor = current
+                            .start_date
+                            .as_deref()
+                            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                            .or_else(|| current.start_at.map(|s| ms_to_local_date(s, effective_tz)));
+
+                        if let Some(old_s) = old_anchor {
+                            let delta = (new_s_date - old_s).num_days();
                             if delta != 0 {
-                                patch.end_date = Some(Some(
-                                    (old_e + Duration::days(delta)).format("%Y-%m-%d").to_string(),
-                                ));
+                                if let Some(old_e) = current
+                                    .end_date
+                                    .as_deref()
+                                    .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                                {
+                                    patch.end_date = Some(Some(
+                                        (old_e + Duration::days(delta))
+                                            .format("%Y-%m-%d")
+                                            .to_string(),
+                                    ));
+                                }
+                                if only_start_date
+                                    && !current.is_all_day
+                                    && (current.start_at.is_some() || current.end_at.is_some())
+                                {
+                                    let (shifted_s, shifted_e) =
+                                        crate::recurrence::projector::project_timestamps(
+                                            old_s,
+                                            new_s_date,
+                                            current.start_at,
+                                            current.end_at,
+                                            effective_tz_opt,
+                                        );
+                                    if current.start_at.is_some() {
+                                        patch.start_at = Some(shifted_s);
+                                    }
+                                    if current.end_at.is_some() {
+                                        patch.end_at = Some(shifted_e);
+                                    }
+                                }
                             }
                         }
                     }

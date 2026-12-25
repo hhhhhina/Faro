@@ -140,7 +140,10 @@ pub(crate) fn projected_timed_blocks(
             cal,
         )?;
 
-        if occs.is_empty() && !is_recurring {
+        if occs.is_empty()
+            && !is_recurring
+            && !crate::recurrence::projector::has_stored_occurrence(conn, &task.id)?
+        {
             if let (Some(s), Some(e)) = (task.start_at, task.end_at) {
                 if interval_overlap(s, e, range_start_ms, range_end_ms).is_some() {
                     blocks.push(TimedBlock {

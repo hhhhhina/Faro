@@ -977,7 +977,18 @@ fn resolve_override_timestamps(
     (start_at, end_at)
 }
 
-fn project_timestamps(
+pub(crate) fn has_stored_occurrence(conn: &Connection, task_id: &str) -> Result<bool> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM task_occurrences WHERE task_id = ?1 AND deleted_at IS NULL LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+pub(crate) fn project_timestamps(
     anchor: NaiveDate,
     target: NaiveDate,
     start_at: Option<i64>,

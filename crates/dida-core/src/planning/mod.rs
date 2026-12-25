@@ -83,7 +83,10 @@ impl PlanningEngine {
                     cal,
                 )?;
                 // Also handle non-recurring multi-day timed blocks anchored before padded_from.
-                if occs.is_empty() && !is_recurring {
+                if occs.is_empty()
+                    && !is_recurring
+                    && !crate::recurrence::projector::has_stored_occurrence(&conn, &task.id)?
+                {
                     if let (Some(s), Some(e)) = (task.start_at, task.end_at) {
                         if s < to_ms && e > from_ms {
                             let status = if task.status == TaskStatus::Done {
@@ -1035,5 +1038,232 @@ mod tests {
         let json = serde_json::to_string(&ops).unwrap();
         let decoded: Vec<BatchOp> = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, ops);
+    }
+
+    #[test]
+    fn reschedule_by_start_date_only_shifts_timed_timestamps_dst_aware_and_detects_conflicts() {
+        use chrono_tz::America::New_York;
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+        let tz = "America/New_York";
+        let ny_ms = |y: i32, m: u32, day: u32, hh: u32, mm: u32| -> i64 {
+            New_York
+                .with_ymd_and_hms(y, m, day, hh, mm, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+
+        // 2026-03-08 is US DST spring-forward (EST UTC-5 -> EDT UTC-4).
+        let timed = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "DST Standup".into(),
+                start_date: Some("2026-03-07".into()),
+                end_date: Some("2026-03-07".into()),
+                start_at: Some(ny_ms(2026, 3, 7, 9, 0)),
+                end_at: Some(ny_ms(2026, 3, 7, 10, 0)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Pre-existing conflict on 2026-03-09 09:30-10:30 EDT (same local wall clock!)
+        let blocker = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Monday Sync".into(),
+                start_date: Some("2026-03-09".into()),
+                start_at: Some(ny_ms(2026, 3, 9, 9, 30)),
+                end_at: Some(ny_ms(2026, 3, 9, 10, 30)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res = PlanningEngine::execute_batch(
+            &db,
+            vec![BatchOp::Reschedule {
+                id: timed.id.clone(),
+                start_at: None,
+                end_at: None,
+                start_date: Some("2026-03-09".into()),
+            }],
+            "cli",
+            "Shift by date only across DST",
+            false,
+            false,
+            tz,
+            &cal,
+        )
+        .unwrap();
+
+        // Conflict detected on the new EDT slot!
+        assert_eq!(res.conflicts.len(), 1);
+        assert_eq!(res.conflicts[0].existing_task_id, blocker.id);
+        assert_eq!(res.conflicts[0].overlap_start, ny_ms(2026, 3, 9, 9, 30));
+        assert_eq!(res.conflicts[0].overlap_end, ny_ms(2026, 3, 9, 10, 0));
+
+        // start_date, end_date, start_at, and end_at stay aligned at 09:00-10:00 EDT (wall-clock preserved)
+        let moved = TaskRepo::get(&db, &timed.id).unwrap();
+        assert_eq!(moved.start_date.as_deref(), Some("2026-03-09"));
+        assert_eq!(moved.end_date.as_deref(), Some("2026-03-09"));
+        assert_eq!(moved.start_at, Some(ny_ms(2026, 3, 9, 9, 0)));
+        assert_eq!(moved.end_at, Some(ny_ms(2026, 3, 9, 10, 0)));
+
+        // Undo restores all four fields back to 2026-03-07 EST
+        PlanningEngine::undo_batch(&db, res.batch_id.as_deref()).unwrap();
+        let restored = TaskRepo::get(&db, &timed.id).unwrap();
+        assert_eq!(restored.start_date.as_deref(), Some("2026-03-07"));
+        assert_eq!(restored.end_date.as_deref(), Some("2026-03-07"));
+        assert_eq!(restored.start_at, Some(ny_ms(2026, 3, 7, 9, 0)));
+        assert_eq!(restored.end_at, Some(ny_ms(2026, 3, 7, 10, 0)));
+    }
+
+    #[test]
+    fn skipped_done_and_overridden_non_recurring_multiday_tasks_do_not_resurrect() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+        let tz = "Asia/Shanghai";
+
+        // Three non-recurring multi-day timed tasks anchored on 2026-12-20, spanning through 2026-12-30
+        let skipped_task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Skipped Sprint".into(),
+                start_date: Some("2026-12-20".into()),
+                start_at: Some(sh_ms(2026, 12, 20, 9, 0)),
+                end_at: Some(sh_ms(2026, 12, 30, 12, 0)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::skip_occurrence(&db, &skipped_task.id, "2026-12-20").unwrap();
+
+        let done_occ_task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Done Occ Sprint".into(),
+                start_date: Some("2026-12-20".into()),
+                start_at: Some(sh_ms(2026, 12, 20, 9, 0)),
+                end_at: Some(sh_ms(2026, 12, 30, 12, 0)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::complete_occurrence(
+            &db,
+            &done_occ_task.id,
+            "2026-12-20",
+            sh_ms(2026, 12, 20, 11, 0),
+        )
+        .unwrap();
+
+        let overridden_task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Moved Sprint".into(),
+                start_date: Some("2026-12-20".into()),
+                start_at: Some(sh_ms(2026, 12, 20, 9, 0)),
+                end_at: Some(sh_ms(2026, 12, 30, 12, 0)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::override_occurrence(
+            &db,
+            &overridden_task.id,
+            "2026-12-20",
+            Some(sh_ms(2027, 1, 5, 9, 0)),
+            Some(sh_ms(2027, 1, 5, 11, 0)),
+            Some("2027-01-05".into()),
+        )
+        .unwrap();
+
+        // Active multi-day control task with NO stored occurrence MUST still appear
+        let active_span = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "Active Span".into(),
+                start_date: Some("2026-12-20".into()),
+                start_at: Some(sh_ms(2026, 12, 20, 10, 0)),
+                end_at: Some(sh_ms(2026, 12, 30, 11, 0)),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. detect_conflicts on 2026-12-25 09:00-12:00 sees ONLY Active Span
+        let conflicts = PlanningEngine::detect_conflicts(
+            &db,
+            sh_ms(2026, 12, 25, 9, 0),
+            sh_ms(2026, 12, 25, 12, 0),
+            None,
+            tz,
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].existing_task_id, active_span.id);
+
+        // 2. calendar_range on 2026-12-25 includes ONLY Active Span
+        let cal_dec25 = PlanningEngine::calendar_range(
+            &db,
+            d(2026, 12, 25),
+            d(2026, 12, 25),
+            tz,
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(cal_dec25.scheduled_items.len(), 1);
+        assert_eq!(cal_dec25.scheduled_items[0].task_id, active_span.id);
+
+        // 3. Removing Active Span leaves Dec 25 free in detect_conflicts, find_free_slots, and calendar_range
+        TaskRepo::soft_delete(&db, &active_span.id).unwrap();
+        assert!(PlanningEngine::detect_conflicts(
+            &db,
+            sh_ms(2026, 12, 25, 9, 0),
+            sh_ms(2026, 12, 25, 12, 0),
+            None,
+            tz,
+            &cal,
+        )
+        .unwrap()
+        .is_empty());
+        let free = PlanningEngine::find_free_slots(
+            &db,
+            d(2026, 12, 25),
+            d(2026, 12, 25),
+            "09:00",
+            "12:00",
+            30,
+            tz,
+            &cal,
+        )
+        .unwrap();
+        assert_eq!(
+            free,
+            vec![TimeSlot {
+                start_at: sh_ms(2026, 12, 25, 9, 0),
+                end_at: sh_ms(2026, 12, 25, 12, 0),
+                duration_minutes: 180,
+            }]
+        );
+        let cal_empty = PlanningEngine::calendar_range(
+            &db,
+            d(2026, 12, 25),
+            d(2026, 12, 25),
+            tz,
+            &cal,
+        )
+        .unwrap();
+        assert!(cal_empty.scheduled_items.is_empty());
     }
 }
