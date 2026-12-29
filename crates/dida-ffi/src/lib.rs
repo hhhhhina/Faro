@@ -61,6 +61,11 @@ pub mod api {
         json!({ "ok": false, "error": msg.into() }).to_string()
     }
 
+    /// Wraps an FFI API handler in a JSON envelope (`{"ok":...}`).
+    ///
+    /// Note: workspace `[profile.release]` intentionally keeps `panic = "abort"`
+    /// for minimal APK footprint; `catch_unwind` guards debug/test builds while
+    /// all untrusted inputs return `Result` errors without panicking.
     pub(crate) fn wrap_json<T, F>(f: F) -> String
     where
         T: Serialize,
@@ -585,7 +590,7 @@ pub mod api {
             let start = parse_date_strict("date", date)?;
             let end = start + Duration::days(6);
             let date_str = start.format("%Y-%m-%d").to_string();
-            let _ = parse_tz(tz)?;
+            let zone = parse_tz(tz)?;
             let cal = HolidayCalendar::bundled();
             let db = open_cached_db(db_path)?;
 
@@ -599,8 +604,22 @@ pub mod api {
                     ..Default::default()
                 },
             )?;
-            let title_map: HashMap<String, String> =
-                tasks.into_iter().map(|t| (t.id, t.title)).collect();
+            let task_map: HashMap<String, (String, Option<NaiveDate>, bool, Tz)> = tasks
+                .into_iter()
+                .map(|t| {
+                    let end_date = t
+                        .end_date
+                        .as_deref()
+                        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                    let is_recurring = t.recurrence_rule_json.is_some();
+                    let task_zone = t
+                        .timezone
+                        .as_deref()
+                        .and_then(|s| s.parse::<Tz>().ok())
+                        .unwrap_or(zone);
+                    (t.id, (t.title, end_date, is_recurring, task_zone))
+                })
+                .collect();
 
             let mut day_titles: HashMap<NaiveDate, Vec<String>> = HashMap::new();
             for occ in range
@@ -611,14 +630,32 @@ pub mod api {
                 if occ.status != OccurrenceStatus::Todo {
                     continue;
                 }
-                if occ.start_date < start || occ.start_date > end {
+                let Some((title, task_end_date, is_recurring, task_zone)) =
+                    task_map.get(&occ.task_id)
+                else {
                     continue;
-                }
-                if let Some(title) = title_map.get(&occ.task_id) {
-                    day_titles
-                        .entry(occ.start_date)
-                        .or_default()
-                        .push(title.clone());
+                };
+                let occ_end_date = match (occ.start_at, occ.end_at) {
+                    (Some(sa), Some(ea)) if ea > sa => ms_to_local_dt(ea.saturating_sub(1), *task_zone)
+                        .map(|dt| dt.date_naive())
+                        .unwrap_or(occ.start_date)
+                        .max(occ.start_date),
+                    _ if !*is_recurring => task_end_date
+                        .map(|ed| ed.max(occ.start_date))
+                        .unwrap_or(occ.start_date),
+                    _ => occ.start_date,
+                };
+                let range_start = occ.start_date.max(start);
+                let range_end = occ_end_date.min(end);
+                if range_start <= range_end {
+                    let mut d = range_start;
+                    while d <= range_end {
+                        day_titles.entry(d).or_default().push(title.clone());
+                        match d.succ_opt() {
+                            Some(next) => d = next,
+                            None => break,
+                        }
+                    }
                 }
             }
 
@@ -779,12 +816,22 @@ pub mod android_jni {
             .map_err(|err| format!("failed to read JNI string '{field}': {err}"))
     }
 
+    /// Executes a JNI handler and returns a UTF-8 JSON envelope string.
+    ///
+    /// Clears any pending Java exception (e.g., from `env.get_string`) before
+    /// allocating the return `jstring`. Note: workspace `[profile.release]`
+    /// intentionally keeps `panic = "abort"` for minimal APK footprint;
+    /// `catch_unwind` guards debug/test builds while all untrusted inputs
+    /// return `Result` errors without panicking.
     fn return_json(env: &mut JNIEnv<'_>, f: impl FnOnce(&mut JNIEnv<'_>) -> Result<String, String>) -> jstring {
         let json = match catch_unwind(AssertUnwindSafe(|| f(env))) {
             Ok(Ok(payload)) => payload,
             Ok(Err(msg)) => serde_json::json!({ "ok": false, "error": msg }).to_string(),
             Err(_) => serde_json::json!({ "ok": false, "error": "native JNI panic" }).to_string(),
         };
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
         match env.new_string(json) {
             Ok(jstr) => jstr.into_raw(),
             Err(_) => std::ptr::null_mut(),
@@ -1485,6 +1532,21 @@ mod tests {
         assert_eq!(today_after["today_count"], 1);
         assert_eq!(today_after["done_today_count"], 2);
 
+        // Multi-day all-day task starting before `today_str` must appear across every overlapping day.
+        let end_plus_2 = (today + Duration::days(2)).format("%Y-%m-%d").to_string();
+        TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "跨天出差".into(),
+                is_all_day: true,
+                start_date: Some(yesterday_str.clone()),
+                end_date: Some(end_plus_2),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
         // Calendar snapshot covers 7 days with Chinese month label.
         let cal_snap = parse_ok(&api::widget_calendar_snapshot(&tmp.path, &today_str, tz));
         assert_eq!(cal_snap["date"], today_str);
@@ -1493,12 +1555,32 @@ mod tests {
         let days = cal_snap["days"].as_array().unwrap();
         assert_eq!(days.len(), 7);
         assert_eq!(days[0]["date"], today_str);
-        assert!(days[0]["count"].as_u64().unwrap() >= 1);
+        assert!(days[0]["count"].as_u64().unwrap() >= 2);
         assert!(days[0]["titles"]
             .as_array()
             .unwrap()
             .iter()
             .any(|v| v == "评审需求"));
+        for idx in 0..=2 {
+            assert!(
+                days[idx]["titles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "跨天出差"),
+                "expected multi-day task on day index {idx}: {:?}",
+                days[idx]
+            );
+        }
+        assert!(
+            !days[3]["titles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "跨天出差"),
+            "did not expect multi-day task on day index 3: {:?}",
+            days[3]
+        );
 
         // Habits snapshot & checkin.
         let habit = HabitRepo::create(
