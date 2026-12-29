@@ -32,6 +32,7 @@ class StrongAlarmActivity : AppCompatActivity() {
     private var taskTitle: String = "任务提醒"
     private var mode: String = "strong"
     private var escalatedStrong: Boolean = false
+    private var softOnlyPolicy: Boolean = false
 
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
@@ -97,6 +98,7 @@ class StrongAlarmActivity : AppCompatActivity() {
         taskTitle = sourceIntent?.getStringExtra(AlarmScheduler.EXTRA_TITLE).orEmpty().ifBlank { "任务提醒" }
         mode = sourceIntent?.getStringExtra(AlarmScheduler.EXTRA_MODE).orEmpty().ifBlank { "strong" }
         escalatedStrong = sourceIntent?.getBooleanExtra(AlarmScheduler.EXTRA_ESCALATED_STRONG, false) ?: false
+        softOnlyPolicy = sourceIntent?.getBooleanExtra(AlarmScheduler.EXTRA_SOFT_ONLY, false) ?: false
 
         val isStrong = mode == "strong" || escalatedStrong
         val badgeView = findViewById<TextView>(R.id.tv_alarm_badge)
@@ -116,10 +118,10 @@ class StrongAlarmActivity : AppCompatActivity() {
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         timeView.text = timeFmt.format(Date())
         titleView.text = taskTitle
-        hintView.text = if (isStrong) {
-            "开始专注将立即关闭本次提醒并进入番茄钟"
-        } else {
-            "稍后提醒将在下次自动升级为强提醒"
+        hintView.text = when {
+            isStrong -> "开始专注将立即关闭本次提醒并进入番茄钟"
+            softOnlyPolicy -> "点击开始专注进入番茄钟，或稍后再次提醒"
+            else -> "稍后提醒将在下次自动升级为强提醒"
         }
 
         // Cancel the fallback notification as soon as the overlay is genuinely shown so
@@ -275,9 +277,14 @@ class StrongAlarmActivity : AppCompatActivity() {
                 cancelNotification(appCtx, fk)
             }
         }
+        val toastMsg = when {
+            isTest -> "测试推迟成功（不写入日程）"
+            softOnlyPolicy -> "已推迟 ${minutes} 分钟"
+            else -> "已推迟 ${minutes} 分钟，下次将升级为强提醒"
+        }
         Toast.makeText(
             this,
-            "已推迟 ${minutes} 分钟，下次将升级为强提醒",
+            toastMsg,
             Toast.LENGTH_SHORT,
         ).show()
         finish()

@@ -18,6 +18,7 @@ import {
   type FocusStats,
   type Task,
 } from "../lib/api";
+import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore } from "../stores/appStore";
 import {
   DEFAULT_MIN_PERSIST_SEC,
@@ -72,6 +73,7 @@ export function PomodoroView({
   const storeTasks = useAppStore((s) => s.tasks);
   const storeDataVersion = useAppStore((s) => s.dataVersion);
   const effectiveSignal = refreshSignal ?? storeDataVersion;
+  const androidMode = isAndroidNative();
 
   const phase = useFocusStore((s) => s.phase);
   const mode = useFocusStore((s) => s.mode);
@@ -303,24 +305,26 @@ export function PomodoroView({
 
         {/* Header controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              void api.widgetToggle("capsule", true).catch((err) => {
-                setLoadError(err instanceof Error ? err.message : String(err));
-              });
-            }}
-            className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
-            style={{
-              borderRadius: "var(--radius-control)",
-              borderColor: "var(--border-subtle)",
-              backgroundColor: "var(--bg-elevated)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            <PictureInPicture2 size={13} />
-            悬浮胶囊
-          </button>
+          {!androidMode && (
+            <button
+              type="button"
+              onClick={() => {
+                void api.widgetToggle("capsule", true).catch((err) => {
+                  setLoadError(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--bg-elevated)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <PictureInPicture2 size={13} />
+              悬浮胶囊
+            </button>
+          )}
 
           {/* Mode switcher */}
           <div

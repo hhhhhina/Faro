@@ -60,6 +60,7 @@ export function DeskCalendarCard({
   const lunarCaption = useMemo(() => getSafeLunarCaption(dateObj), [dateObj]);
 
   const isToday = viewDate === todayDate;
+  const progressLabel = isToday ? "已完成" : "今日已完成";
   const safeTotal = Math.max(0, totalCount);
   const safeDone = Math.max(0, Math.min(completedCount, safeTotal || completedCount));
   const progressRatio = safeTotal > 0 ? Math.min(1, safeDone / safeTotal) : 0;
@@ -192,7 +193,7 @@ export function DeskCalendarCard({
               backgroundColor: "var(--bg-hover)",
               border: "1px solid var(--border-subtle)",
             }}
-            aria-label={`已完成 ${safeDone} / ${safeTotal}`}
+            aria-label={`${progressLabel} ${safeDone} / ${safeTotal}`}
           >
             <svg width="36" height="36" viewBox="0 0 36 36" className="-rotate-90">
               <circle
@@ -222,7 +223,7 @@ export function DeskCalendarCard({
                 className="text-[0.625rem]"
                 style={{ color: "var(--text-tertiary)" }}
               >
-                已完成
+                {progressLabel}
               </p>
               <p
                 className="text-xs font-semibold tabular-nums"

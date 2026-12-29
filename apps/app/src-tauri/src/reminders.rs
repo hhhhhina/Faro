@@ -232,10 +232,30 @@ pub fn apply_device_reminder_policy(
     }
 }
 
+pub fn should_skip_soft_over_strong(
+    existing_active: Option<&DueReminder>,
+    alert_window_open: bool,
+    incoming: &DueReminder,
+) -> bool {
+    if !alert_window_open {
+        return false;
+    }
+    let incoming_is_soft = incoming.mode == ReminderMode::Soft && !incoming.escalated_strong;
+    let existing_is_strong = existing_active
+        .is_some_and(|active| active.mode == ReminderMode::Strong || active.escalated_strong);
+    incoming_is_soft && existing_is_strong
+}
+
 #[cfg(desktop)]
 fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut guard) = state.active_alert.lock() {
+            let alert_window_open = app
+                .get_webview_window(windows::ALERT_WINDOW_LABEL)
+                .is_some();
+            if should_skip_soft_over_strong(guard.as_ref(), alert_window_open, due) {
+                return;
+            }
             *guard = Some(due.clone());
         }
     }
@@ -421,5 +441,57 @@ mod tests {
         assert_eq!(soft_only.snooze_count, 1);
 
         assert!(apply_device_reminder_policy(DeviceReminderPolicy::Silent, &strong).is_none());
+    }
+
+    #[test]
+    fn soft_alert_does_not_replace_active_strong_alert() {
+        let strong = DueReminder {
+            fire_key: "t1::2026-12-29::r1".into(),
+            task_id: "t1".into(),
+            occurrence_key: "2026-12-29".into(),
+            reminder_id: "r1".into(),
+            title: "重要强提醒".into(),
+            mode: ReminderMode::Strong,
+            fire_at_ms: 1_700_000_000_000,
+            start_at: Some(1_700_000_000_000),
+            start_date: Some("2026-12-29".into()),
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+        let escalated = DueReminder {
+            mode: ReminderMode::Soft,
+            escalated_strong: true,
+            ..strong.clone()
+        };
+        let soft = DueReminder {
+            fire_key: "t2::2026-12-29::r2".into(),
+            task_id: "t2".into(),
+            occurrence_key: "2026-12-29".into(),
+            reminder_id: "r2".into(),
+            title: "普通轻提醒".into(),
+            mode: ReminderMode::Soft,
+            fire_at_ms: 1_700_000_001_000,
+            start_at: Some(1_700_000_001_000),
+            start_date: Some("2026-12-29".into()),
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+
+        // Incoming soft alert must NOT silence/overwrite an open strong or escalated-strong alert.
+        assert!(should_skip_soft_over_strong(Some(&strong), true, &soft));
+        assert!(should_skip_soft_over_strong(Some(&escalated), true, &soft));
+
+        // If the alert window is already closed, soft alert may open cleanly.
+        assert!(!should_skip_soft_over_strong(Some(&strong), false, &soft));
+
+        // Incoming strong or escalated alert may replace an active strong alert.
+        assert!(!should_skip_soft_over_strong(Some(&strong), true, &strong));
+        assert!(!should_skip_soft_over_strong(Some(&strong), true, &escalated));
+
+        // Incoming soft or strong alert may replace an active soft alert.
+        assert!(!should_skip_soft_over_strong(Some(&soft), true, &soft));
+        assert!(!should_skip_soft_over_strong(Some(&soft), true, &strong));
     }
 }

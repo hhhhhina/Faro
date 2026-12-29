@@ -25,6 +25,11 @@ const mockApi = vi.hoisted(() => ({
   deviceReminderPolicyGet: vi.fn(),
   deviceReminderPolicySet: vi.fn(),
   reminderTest: vi.fn(),
+  syncStatus: vi.fn(),
+  syncLanClientStatus: vi.fn(),
+  syncLanPairWithHost: vi.fn(),
+  syncLanUnpair: vi.fn(),
+  syncLanSyncNow: vi.fn(),
 }));
 
 const dataChangedCallbacks = vi.hoisted(() => ({
@@ -49,7 +54,10 @@ vi.mock("../../lib/api", async () => {
 });
 
 import { App } from "../../App";
+import { PomodoroView } from "../PomodoroView";
 import { SettingsDesktopTab } from "../SettingsDesktopTab";
+import { SettingsSyncTab } from "../SettingsSyncTab";
+import { Sidebar } from "../Sidebar";
 import { useAppStore } from "../../stores/appStore";
 import { useFocusStore } from "../../stores/focusStore";
 import {
@@ -116,6 +124,50 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     mockApi.deviceReminderPolicyGet.mockResolvedValue("all");
     mockApi.deviceReminderPolicySet.mockImplementation(async (policy) => policy);
     mockApi.reminderTest.mockResolvedValue(undefined);
+    mockApi.syncStatus.mockResolvedValue({
+      device_id: "dev-android-01",
+      vault_fingerprint: "FP-ANDROID-01",
+      latest_seq: 1,
+      lan: {
+        running: false,
+        port: 0,
+        host_addresses: [],
+        mdns_service: "_didalike._tcp.local.",
+        mdns_active: false,
+        connected_ws_devices: [],
+        active_pairing: null,
+      },
+      paired_devices: [],
+      webdav: {
+        enabled: false,
+        base_url: "",
+        username: "",
+        has_password: false,
+        remote_root: "/DidaLike/sync",
+        auto_sync_interval_sec: 300,
+        last_sync_at: null,
+        last_error: null,
+      },
+    });
+    mockApi.syncLanClientStatus.mockResolvedValue({
+      paired: false,
+      host_device_id: null,
+      host_addr: null,
+    });
+    mockApi.syncLanPairWithHost.mockResolvedValue({
+      paired: true,
+      host_device_id: "dev-win-host",
+      host_addr: "192.168.1.100:47821",
+      applied_ops: 2,
+    });
+    mockApi.syncLanUnpair.mockResolvedValue(true);
+    mockApi.syncLanSyncNow.mockResolvedValue({
+      paired: true,
+      pushed_ops: 1,
+      pulled_ops: 2,
+      applied_ops: 2,
+      latest_host_seq: 10,
+    });
 
     useFocusStore.getState().reset();
     useThemeStore.setState({
@@ -143,6 +195,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
       dataVersion: 0,
+      todayCompletedCount: 0,
       todayDate: "2026-12-29",
       timezone: "Asia/Shanghai",
       loading: false,
@@ -196,7 +249,25 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     fireEvent.click(screen.getByRole("button", { name: "测试强提醒" }));
     await waitFor(() => {
       expect(bridge.triggerTestAlarm).toHaveBeenCalledWith("strong");
+      expect(
+        screen.getByText("当前策略为「仅轻提醒」，强提醒测试已自动降级为轻提醒"),
+      ).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByRole("radio", { name: /仅同步不响铃/ }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("silent");
+    });
+
+    vi.mocked(bridge.triggerTestAlarm).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("当前策略为「仅同步不响铃」，提醒测试已静默跳过"),
+      ).toBeTruthy();
+    });
+    expect(bridge.triggerTestAlarm).not.toHaveBeenCalled();
+
     expect(mockApi.reminderTest).not.toHaveBeenCalled();
     expect(mockApi.widgetListState).not.toHaveBeenCalled();
     expect(mockApi.autostartGet).not.toHaveBeenCalled();
@@ -264,5 +335,93 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("SettingsSyncTab renders Android LAN client pairing card, parses QR payload, pairs, syncs, unpairs, and calls rescheduleAlarms", async () => {
+    const bridge = createMockBridge();
+    window.DidaAndroidBridge = bridge;
+
+    render(<SettingsSyncTab />);
+
+    const card = await screen.findByTestId("android-lan-client-card");
+    expect(card).toBeTruthy();
+    expect(within(card).getByText("连接 Windows 局域网同步主机")).toBeTruthy();
+    expect(screen.queryByTestId("lan-sync-section")).toBeNull();
+
+    fireEvent.change(within(card).getByLabelText("粘贴配对二维码内容"), {
+      target: {
+        value: JSON.stringify({
+          host: "192.168.1.100",
+          port: 47821,
+          code_6: "482913",
+        }),
+      },
+    });
+    expect((within(card).getByLabelText("主机地址") as HTMLInputElement).value).toBe(
+      "192.168.1.100:47821",
+    );
+    expect((within(card).getByLabelText("6 位配对码") as HTMLInputElement).value).toBe(
+      "482913",
+    );
+
+    fireEvent.click(within(card).getByRole("button", { name: "配对并同步" }));
+    await waitFor(() => {
+      expect(mockApi.syncLanPairWithHost).toHaveBeenCalledWith(
+        "192.168.1.100:47821",
+        "482913",
+        null,
+        null,
+      );
+      expect(bridge.rescheduleAlarms).toHaveBeenCalledTimes(1);
+      expect(within(card).getByText(/已配对主机: 192\.168\.1\.100:47821/)).toBeTruthy();
+    });
+
+    fireEvent.click(within(card).getByRole("button", { name: "立即同步" }));
+    await waitFor(() => {
+      expect(mockApi.syncLanSyncNow).toHaveBeenCalledTimes(1);
+      expect(bridge.rescheduleAlarms).toHaveBeenCalledTimes(2);
+    });
+
+    fireEvent.click(within(card).getByRole("button", { name: "解除配对" }));
+    await waitFor(() => {
+      expect(mockApi.syncLanUnpair).toHaveBeenCalledTimes(1);
+      expect(bridge.rescheduleAlarms).toHaveBeenCalledTimes(3);
+      expect(within(card).getByRole("button", { name: "配对并同步" })).toBeTruthy();
+    });
+  });
+
+  it("hides desktop window controls in Sidebar and floating capsule button in PomodoroView on Android", () => {
+    window.DidaAndroidBridge = createMockBridge();
+
+    const { unmount } = render(<Sidebar />);
+    expect(screen.queryByRole("button", { name: "最小化窗口" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "最大化或还原窗口" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
+    unmount();
+
+    render(<PomodoroView />);
+    expect(screen.queryByRole("button", { name: /悬浮胶囊/ })).toBeNull();
+  });
+
+  it("App refreshes store and appearance when receiving dida:android-resume event", async () => {
+    window.DidaAndroidBridge = createMockBridge();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockApi.tasksList).toHaveBeenCalled();
+    });
+    const beforeVersion = useAppStore.getState().dataVersion;
+    mockApi.tasksList.mockClear();
+    mockApi.themeGet.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("dida:android-resume"));
+    });
+
+    await waitFor(() => {
+      expect(useAppStore.getState().dataVersion).toBeGreaterThan(beforeVersion);
+      expect(mockApi.tasksList).toHaveBeenCalled();
+      expect(mockApi.themeGet).toHaveBeenCalled();
+    });
   });
 });

@@ -40,11 +40,6 @@ class TodayWidgetProvider : AppWidgetProvider() {
                     try {
                         DidaNativeBridge.completeTaskOrOccurrence(appCtx, taskId, occKey)
                         AlarmScheduler.rescheduleAll(appCtx)
-                        val mgr = AppWidgetManager.getInstance(appCtx)
-                        val ids = mgr.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
-                        if (ids.isNotEmpty()) {
-                            updateWidgetsSync(appCtx, mgr, ids)
-                        }
                         WidgetRefresh.refreshAll(appCtx)
                     } finally {
                         pendingResult.finish()

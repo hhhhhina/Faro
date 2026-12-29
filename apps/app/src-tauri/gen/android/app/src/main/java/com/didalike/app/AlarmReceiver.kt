@@ -14,6 +14,19 @@ import androidx.core.content.ContextCompat
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == AlarmScheduler.ACTION_RESCHEDULE_ALARMS) {
+            val appCtx = context.applicationContext
+            val pendingResult = goAsync()
+            DidaExecutors.io.execute {
+                try {
+                    AlarmScheduler.rescheduleAll(appCtx)
+                    WidgetRefresh.refreshAll(appCtx)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
         if (intent.action != ACTION_FIRE_REMINDER) return
         val appCtx = context.applicationContext
         val pendingResult = goAsync()
@@ -53,9 +66,15 @@ class AlarmReceiver : BroadcastReceiver() {
                     )
                 }
 
-                val effectiveStrong = (rawMode == "strong" || rawEscalated) && policy != "soft_only"
-                val effectiveMode = if (effectiveStrong) "strong" else "soft"
+                val isOngoing = rawMode == "ongoing" && !rawEscalated
+                val effectiveStrong = !isOngoing && (rawMode == "strong" || rawEscalated) && policy != "soft_only"
+                val effectiveMode = when {
+                    effectiveStrong -> "strong"
+                    isOngoing -> "ongoing"
+                    else -> "soft"
+                }
                 val effectiveEscalated = effectiveStrong && rawEscalated
+                val isSoftOnly = policy == "soft_only"
 
                 val alarmIntent = Intent(appCtx, StrongAlarmActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -69,6 +88,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     putExtra(AlarmScheduler.EXTRA_MODE, effectiveMode)
                     putExtra(AlarmScheduler.EXTRA_SNOOZE_COUNT, snoozeCount)
                     putExtra(AlarmScheduler.EXTRA_ESCALATED_STRONG, effectiveEscalated)
+                    putExtra(AlarmScheduler.EXTRA_SOFT_ONLY, isSoftOnly)
                 }
 
                 val reqBase = AlarmScheduler.requestCodeFor(fireKey)
@@ -121,6 +141,16 @@ class AlarmReceiver : BroadcastReceiver() {
                     reminderId = reminderId,
                     title = title,
                 )
+                val dismissAction = buildActionPendingIntent(
+                    context = appCtx,
+                    action = NotificationActionReceiver.ACTION_DISMISS,
+                    requestOffset = 4,
+                    fireKey = fireKey,
+                    taskId = taskId,
+                    occKey = occKey,
+                    reminderId = reminderId,
+                    title = title,
+                )
 
                 // Always post the CHANNEL_STRONG notification with sound enabled: Android 10–15 / HyperOS 4
                 // may silently drop background startActivity() without throwing. StrongAlarmActivity cancels
@@ -148,18 +178,44 @@ class AlarmReceiver : BroadcastReceiver() {
                             .addAction(0, "推迟10分", snoozeAction)
                             .addAction(0, "完成", completeAction)
                             .build()
+                    } else if (isOngoing) {
+                        NotificationCompat.Builder(appCtx, AlarmScheduler.CHANNEL_SYNC_ONGOING)
+                            .setSmallIcon(R.mipmap.ic_launcher)
+                            .setContentTitle(title)
+                            .setContentText("持续提醒 · 点击开始专注或完成")
+                            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                            .setPriority(NotificationCompat.PRIORITY_LOW)
+                            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                            .setOngoing(true)
+                            .setSilent(true)
+                            .setAutoCancel(false)
+                            .setContentIntent(fullScreenPending)
+                            .addAction(0, "开始专注", focusAction)
+                            .addAction(0, "完成", completeAction)
+                            .addAction(0, "关闭", dismissAction)
+                            .build()
                     } else {
+                        val softContent = if (isSoftOnly) {
+                            "轻提醒 · 点击开始专注或稍后提醒"
+                        } else {
+                            "轻提醒 · 推迟后下次将升级为强提醒"
+                        }
+                        val snoozeLabel = if (isSoftOnly) {
+                            "稍后 10 分"
+                        } else {
+                            "稍后 10 分（下次强提醒）"
+                        }
                         NotificationCompat.Builder(appCtx, AlarmScheduler.CHANNEL_SOFT)
                             .setSmallIcon(R.mipmap.ic_launcher)
                             .setContentTitle(title)
-                            .setContentText("轻提醒 · 推迟后下次将升级为强提醒")
+                            .setContentText(softContent)
                             .setCategory(NotificationCompat.CATEGORY_REMINDER)
                             .setPriority(NotificationCompat.PRIORITY_HIGH)
                             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                             .setAutoCancel(true)
                             .setContentIntent(fullScreenPending)
                             .addAction(0, "开始专注", focusAction)
-                            .addAction(0, "稍后 10 分（下次强提醒）", snoozeAction)
+                            .addAction(0, snoozeLabel, snoozeAction)
                             .addAction(0, "完成", completeAction)
                             .build()
                     }

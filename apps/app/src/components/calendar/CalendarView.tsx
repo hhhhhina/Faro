@@ -70,6 +70,12 @@ export function CalendarView({
   const [mode, setMode] = useState<CalendarMode>(initialMode);
   const [anchorDate, setAnchorDate] = useState<string>(initialDate ?? todayDate);
   const [flipDirection, setFlipDirection] = useState<-1 | 1>(1);
+
+  useEffect(() => {
+    if (initialDate) {
+      setAnchorDate(initialDate);
+    }
+  }, [initialDate]);
   const [selectedMonthDate, setSelectedMonthDate] = useState<string | null>(null);
   const [showActual, setShowActual] = useState(false);
   const [showHabitStrip, setShowHabitStrip] = useState(false);

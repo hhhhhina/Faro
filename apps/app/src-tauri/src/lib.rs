@@ -5,7 +5,9 @@ use tauri::{Emitter, Manager};
 #[cfg(desktop)]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use dida_core::{DidaDb, HolidayCalendar};
+#[cfg(not(target_os = "android"))]
+use dida_core::DidaDb;
+use dida_core::HolidayCalendar;
 
 #[cfg(target_os = "android")]
 pub use dida_ffi::android_jni::*;
@@ -117,8 +119,19 @@ pub fn run() {
             #[cfg(mobile)]
             let db_path = resolve_db_path(app)?;
 
+            #[cfg(target_os = "android")]
+            let db = dida_ffi::api::open_shared_db(&db_path)?;
+            #[cfg(not(target_os = "android"))]
             let db = Arc::new(DidaDb::open(&db_path)?);
             let cal = Arc::new(HolidayCalendar::bundled());
+
+            #[cfg(target_os = "android")]
+            {
+                let app_handle_for_ffi = app.handle().clone();
+                dida_ffi::api::register_mutation_listener(Arc::new(move || {
+                    let _ = app_handle_for_ffi.emit("dida://data-changed", ());
+                }));
+            }
 
             #[cfg(desktop)]
             let enable_daemons = reminders::should_spawn_background_daemons();
@@ -281,6 +294,10 @@ pub fn run() {
             commands::sync_webdav_save,
             commands::sync_webdav_test,
             commands::sync_webdav_sync_now,
+            commands::sync_lan_client_status,
+            commands::sync_lan_pair_with_host,
+            commands::sync_lan_unpair,
+            commands::sync_lan_sync_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DidaLike Tauri application");

@@ -78,6 +78,7 @@ import {
 import { AmbientBackdrop } from "../AmbientBackdrop";
 import { DeskCalendarCard } from "../DeskCalendarCard";
 import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
+import { TaskListView } from "../TaskListView";
 
 describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 responsive shell", () => {
   beforeEach(() => {
@@ -142,6 +143,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       undoDrawerOpen: false,
       settingsDrawerOpen: false,
       dataVersion: 0,
+      todayCompletedCount: 0,
       todayDate: "2026-12-29",
       timezone: "Asia/Shanghai",
       loading: false,
@@ -174,11 +176,13 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
   });
 
   it("DeskCalendarCard displays today date, completion progress, and flips forward/backward with reset to today", async () => {
+    const onOpenCalendar = vi.fn();
     render(
       <DeskCalendarCard
         todayDate="2026-12-29"
         completedCount={3}
         totalCount={5}
+        onOpenCalendar={onOpenCalendar}
       />,
     );
 
@@ -186,16 +190,21 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     expect(card.getAttribute("data-view-date")).toBe("2026-12-29");
     expect(card.textContent).toContain("29");
     expect(card.textContent).toContain("12月");
+    expect(card.textContent).toContain("已完成");
+    expect(card.textContent).not.toContain("今日已完成");
     expect(card.textContent).toContain("3 / 5");
     expect(screen.queryByRole("button", { name: "回今天" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "翻到后一天" }));
     await waitFor(() => {
-      expect(screen.getByTestId("desk-calendar-card").getAttribute("data-view-date")).toBe(
-        "2026-12-30",
-      );
-      expect(screen.getByTestId("desk-calendar-card").textContent).toContain("30");
+      const updated = screen.getByTestId("desk-calendar-card");
+      expect(updated.getAttribute("data-view-date")).toBe("2026-12-30");
+      expect(updated.textContent).toContain("30");
+      expect(updated.textContent).toContain("今日已完成");
     });
+
+    fireEvent.click(screen.getByRole("button", { name: "查看日程" }));
+    expect(onOpenCalendar).toHaveBeenCalledWith("2026-12-30");
 
     const resetBtn = screen.getByRole("button", { name: "回今天" });
     fireEvent.click(resetBtn);
@@ -210,6 +219,60 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       expect(screen.getByTestId("desk-calendar-card").getAttribute("data-view-date")).toBe(
         "2026-12-28",
       );
+    });
+  });
+
+  it("TaskListView wires todayCompletedCount and flipped DeskCalendarCard dateStr into calendar activeView", async () => {
+    const todoTask = {
+      id: "todo-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: null,
+      title: "待完成事项",
+      notes_md: "",
+      priority: "none" as const,
+      status: "todo" as const,
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: "2026-12-29",
+      end_date: "2026-12-29",
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: [],
+      reminders: [],
+    };
+    useAppStore.setState({
+      activeView: { key: "today" },
+      todayDate: "2026-12-29",
+      tasks: [todoTask],
+      todayCompletedCount: 2,
+    });
+
+    render(<TaskListView />);
+    const card = screen.getByTestId("desk-calendar-card");
+    expect(card.textContent).toContain("2 / 3");
+
+    fireEvent.click(screen.getByRole("button", { name: "翻到后一天" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("desk-calendar-card").getAttribute("data-view-date")).toBe(
+        "2026-12-30",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "查看日程" }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "calendar",
+        initialDate: "2026-12-30",
+      });
     });
   });
 

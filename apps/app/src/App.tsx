@@ -87,6 +87,13 @@ export function App() {
           void useAppStore.getState().setActiveView({ key: "habits" });
           break;
         case "quick_add":
+          void useAppStore.getState().setActiveView({ key: "today" });
+          window.requestAnimationFrame(() => {
+            document
+              .querySelector<HTMLInputElement>('[data-testid="quick-add-input"]')
+              ?.focus();
+          });
+          break;
         case "today":
           void useAppStore.getState().setActiveView({ key: "today" });
           break;
@@ -100,7 +107,27 @@ export function App() {
       const detail = (event as CustomEvent<{ view?: string }>).detail;
       applyDeepLinkView(detail?.view);
     };
+    const handleAndroidResume = () => {
+      if (!active) return;
+      useAppStore.getState().bumpDataVersion();
+      void useAppStore.getState().refreshAll();
+      void useThemeStore.getState().loadAppearance();
+      if (
+        useAppStore.getState().activeView.key === "pomodoro" &&
+        hasTauriRuntime()
+      ) {
+        void api
+          .focusRuntimeGet()
+          .then((snapshot) => {
+            if (active && snapshot) {
+              useFocusStore.getState().applyRemoteSnapshot(snapshot);
+            }
+          })
+          .catch(() => {});
+      }
+    };
     window.addEventListener("dida:open-view", handleOpenViewEvent);
+    window.addEventListener("dida:android-resume", handleAndroidResume);
 
     void onDataChanged(() => {
       if (!active) return;
@@ -134,6 +161,7 @@ export function App() {
     return () => {
       active = false;
       window.removeEventListener("dida:open-view", handleOpenViewEvent);
+      window.removeEventListener("dida:android-resume", handleAndroidResume);
       if (rescheduleTimer !== undefined) {
         window.clearTimeout(rescheduleTimer);
       }
@@ -162,7 +190,12 @@ export function App() {
   function renderActiveView() {
     switch (activeView.key) {
       case "calendar":
-        return <CalendarView refreshSignal={dataVersion} />;
+        return (
+          <CalendarView
+            refreshSignal={dataVersion}
+            initialDate={activeView.initialDate}
+          />
+        );
       case "eisenhower":
         return <EisenhowerView />;
       case "habits":

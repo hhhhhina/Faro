@@ -12,7 +12,8 @@ use dida_core::{
     CreateTaskInput, DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb,
     DidaError, DueReminder, FocusMode, FocusRepo,
     FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
-    HolidayCalendar, ImportPreview, ImportResult, List, ListRepo, ListTree,
+    HolidayCalendar, ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, List,
+    ListRepo, ListTree,
     LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
     PlanningEngine, Priority, Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode,
     ReminderScheduler, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
@@ -1283,6 +1284,149 @@ pub async fn sync_webdav_test(
     .map_err(|err| format!("WebDAV connection test task failed: {err}"))?
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanClientStatusResponse {
+    pub paired: bool,
+    pub host_device_id: Option<String>,
+    pub host_addr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanPairResult {
+    pub paired: bool,
+    pub host_device_id: String,
+    pub host_addr: String,
+    pub applied_ops: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanClientSyncResult {
+    pub paired: bool,
+    pub pushed_ops: usize,
+    pub pulled_ops: usize,
+    pub applied_ops: usize,
+    pub latest_host_seq: i64,
+}
+
+pub(crate) fn load_lan_client_status(db: &DidaDb) -> Result<LanClientStatusResponse, String> {
+    let cfg = LanClientConfigRepo::load(db).map_err(err_to_string)?;
+    // Never expose device_token over IPC.
+    Ok(LanClientStatusResponse {
+        paired: cfg.is_some(),
+        host_device_id: cfg.as_ref().map(|c| c.host_device_id.clone()),
+        host_addr: cfg.as_ref().map(|c| c.host_addr.clone()),
+    })
+}
+
+#[tauri::command]
+pub fn sync_lan_client_status(
+    state: State<'_, AppState>,
+) -> Result<LanClientStatusResponse, String> {
+    load_lan_client_status(&state.db)
+}
+
+#[tauri::command]
+pub async fn sync_lan_pair_with_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_addr: String,
+    code_6: String,
+    device_name: Option<String>,
+    secret: Option<String>,
+) -> Result<LanPairResult, String> {
+    let trimmed_addr = host_addr.trim().to_string();
+    if trimmed_addr.is_empty() {
+        return Err("主机地址不能为空".to_string());
+    }
+    let trimmed_code = code_6.trim().to_string();
+    if trimmed_code.len() != 6 || !trimmed_code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("请输入 6 位数字配对码".to_string());
+    }
+    let resolved_name = device_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android Device".to_string()
+            } else {
+                "DidaLike Client".to_string()
+            }
+        });
+    let resolved_secret = secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let platform = if cfg!(target_os = "android") {
+        "android"
+    } else {
+        std::env::consts::OS
+    };
+
+    let db = Arc::clone(&state.db);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let paired = LanSyncClient::pair_with_host(
+            &db,
+            &trimmed_addr,
+            &trimmed_code,
+            resolved_secret.as_deref(),
+            &resolved_name,
+            platform,
+        )
+        .map_err(err_to_string)?;
+        let applied_ops = LanSyncClient::sync_once(&db, &paired.host_addr, &paired.device_token)
+            .map(|summary| summary.applied_ops)
+            .unwrap_or(0);
+        // Never leak device_token in IPC response.
+        Ok::<LanPairResult, String>(LanPairResult {
+            paired: true,
+            host_device_id: paired.host_device_id,
+            host_addr: paired.host_addr,
+            applied_ops,
+        })
+    })
+    .await
+    .map_err(|err| format!("LAN pairing task failed: {err}"))??;
+
+    if result.applied_ops > 0 {
+        emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn sync_lan_unpair(state: State<'_, AppState>) -> Result<bool, String> {
+    LanClientConfigRepo::clear(&state.db).map_err(err_to_string)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn sync_lan_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LanClientSyncResult, String> {
+    let cfg = LanClientConfigRepo::load(&state.db)
+        .map_err(err_to_string)?
+        .ok_or_else(|| "尚未配对局域网同步主机".to_string())?;
+    let db = Arc::clone(&state.db);
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        LanSyncClient::sync_once(&db, &cfg.host_addr, &cfg.device_token).map_err(err_to_string)
+    })
+    .await
+    .map_err(|err| format!("LAN sync task failed: {err}"))??;
+
+    if summary.applied_ops > 0 {
+        emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
+    }
+    Ok(LanClientSyncResult {
+        paired: true,
+        pushed_ops: summary.pushed_ops,
+        pulled_ops: summary.pulled_ops,
+        applied_ops: summary.applied_ops,
+        latest_host_seq: summary.latest_host_seq,
+    })
+}
+
 #[tauri::command]
 pub async fn sync_webdav_sync_now(
     app: AppHandle,
@@ -1843,5 +1987,41 @@ mod tests {
         assert!(cleared.updated_at_ms > hydrated.updated_at_ms);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_lan_client_status_redacts_device_token() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let unpaired = load_lan_client_status(&db).unwrap();
+        assert!(!unpaired.paired);
+        assert_eq!(unpaired.host_device_id, None);
+        assert_eq!(unpaired.host_addr, None);
+
+        let secret_token = "super-secret-lan-bearer-token-99999";
+        dida_core::LanClientConfigRepo::save(
+            &db,
+            &dida_core::LanClientConfig {
+                host_device_id: "win-host-device-01".to_string(),
+                host_addr: "192.168.1.88:47821".to_string(),
+                device_token: secret_token.to_string(),
+            },
+        )
+        .unwrap();
+
+        let status = load_lan_client_status(&db).unwrap();
+        assert!(status.paired);
+        assert_eq!(status.host_device_id.as_deref(), Some("win-host-device-01"));
+        assert_eq!(status.host_addr.as_deref(), Some("192.168.1.88:47821"));
+
+        let serialized = serde_json::to_string(&status).unwrap();
+        assert!(
+            !serialized.contains(secret_token),
+            "device_token leaked in serialized LanClientStatusResponse: {serialized}"
+        );
+        assert!(!serialized.contains("device_token"));
+
+        dida_core::LanClientConfigRepo::clear(&db).unwrap();
+        let after_clear = load_lan_client_status(&db).unwrap();
+        assert!(!after_clear.paired);
     }
 }

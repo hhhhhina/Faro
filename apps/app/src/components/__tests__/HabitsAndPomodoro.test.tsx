@@ -1091,6 +1091,21 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("silent");
     });
 
+    // Under silent policy, reminder test is cleanly skipped without claiming it rang
+    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/当前策略为「仅同步不响铃」，提醒测试已静默跳过/),
+      ).toBeTruthy();
+    });
+    expect(mockApi.reminderTest).not.toHaveBeenCalled();
+
+    // Switch back to all reminders to verify soft & strong test triggers
+    fireEvent.click(within(policyGroup).getByRole("radio", { name: /全部提醒/ }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("all");
+    });
+
     // Soft & strong reminder tests
     fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
     await waitFor(() => {

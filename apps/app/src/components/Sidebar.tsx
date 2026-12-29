@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { windowControls } from "../lib/api";
+import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 import { SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
@@ -84,6 +85,7 @@ export function Sidebar({
   const setUndoDrawerOpen = useAppStore((s) => s.setUndoDrawerOpen);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const visibleModules = useThemeStore((s) => s.theme.visible_modules);
+  const androidMode = isAndroidNative();
 
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [tagsExpanded, setTagsExpanded] = useState(true);
@@ -545,12 +547,15 @@ export function Sidebar({
         data-testid="app-sidebar"
         className="glass-surface relative z-10 hidden h-full w-60 shrink-0 flex-col border-y-0 border-l-0 select-none md:flex"
       >
-        {/* Frameless window drag bar & controls */}
+        {/* Frameless window drag bar & controls (desktop only) */}
         <div
-          data-tauri-drag-region
+          data-tauri-drag-region={androidMode ? undefined : true}
           className="flex h-11 shrink-0 items-center justify-between px-3.5"
         >
-          <div data-tauri-drag-region className="flex items-center gap-2">
+          <div
+            data-tauri-drag-region={androidMode ? undefined : true}
+            className="flex items-center gap-2"
+          >
             <span
               className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
               style={{ backgroundColor: "var(--accent)" }}
@@ -565,35 +570,37 @@ export function Sidebar({
             </span>
           </div>
 
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              aria-label="最小化窗口"
-              onClick={() => void windowControls.minimize()}
-              className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <Minus size={12} />
-            </button>
-            <button
-              type="button"
-              aria-label="最大化或还原窗口"
-              onClick={() => void windowControls.toggleMaximize()}
-              className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <Square size={10} />
-            </button>
-            <button
-              type="button"
-              aria-label="关闭窗口"
-              onClick={() => void windowControls.close()}
-              className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-rose-500/15 hover:text-rose-500"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <X size={12} />
-            </button>
-          </div>
+          {!androidMode && (
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-label="最小化窗口"
+                onClick={() => void windowControls.minimize()}
+                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Minus size={12} />
+              </button>
+              <button
+                type="button"
+                aria-label="最大化或还原窗口"
+                onClick={() => void windowControls.toggleMaximize()}
+                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Square size={10} />
+              </button>
+              <button
+                type="button"
+                aria-label="关闭窗口"
+                onClick={() => void windowControls.close()}
+                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-rose-500/15 hover:text-rose-500"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
         </div>
 
         {renderSidebarBody(false)}

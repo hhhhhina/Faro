@@ -214,7 +214,7 @@ object DidaNativeBridge {
 
     fun listUpcomingReminders(
         context: Context,
-        horizonMs: Long = 24L * 3600_000L,
+        horizonMs: Long = 14L * 24L * 3600_000L,
         tz: String = systemTz(),
     ): UpcomingResult? {
         val dbPath = resolveDbPath(context)

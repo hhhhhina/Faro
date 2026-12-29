@@ -528,6 +528,27 @@ export interface DesktopSyncStatus {
   webdav: WebDavPublicConfig;
 }
 
+export interface LanClientStatus {
+  paired: boolean;
+  host_device_id: string | null;
+  host_addr: string | null;
+}
+
+export interface LanPairResult {
+  paired: boolean;
+  host_device_id: string;
+  host_addr: string;
+  applied_ops: number;
+}
+
+export interface LanClientSyncResult {
+  paired: boolean;
+  pushed_ops: number;
+  pulled_ops: number;
+  applied_ops: number;
+  latest_host_seq: number;
+}
+
 export type MonthlyMode =
   | { day_of_month: number }
   | { nth_weekday: { nth: number; weekday: number } };
@@ -1006,4 +1027,21 @@ export const api = {
     }),
   syncWebdavSyncNow: (): Promise<WebDavSyncSummary> =>
     invoke<WebDavSyncSummary>("sync_webdav_sync_now"),
+  syncLanClientStatus: (): Promise<LanClientStatus> =>
+    invoke<LanClientStatus>("sync_lan_client_status"),
+  syncLanPairWithHost: (
+    hostAddr: string,
+    code6: string,
+    deviceName?: string | null,
+    secret?: string | null,
+  ): Promise<LanPairResult> =>
+    invoke<LanPairResult>("sync_lan_pair_with_host", {
+      hostAddr,
+      code6,
+      deviceName: deviceName ?? null,
+      secret: secret ?? null,
+    }),
+  syncLanUnpair: (): Promise<boolean> => invoke<boolean>("sync_lan_unpair"),
+  syncLanSyncNow: (): Promise<LanClientSyncResult> =>
+    invoke<LanClientSyncResult>("sync_lan_sync_now"),
 };

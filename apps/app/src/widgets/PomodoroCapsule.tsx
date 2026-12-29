@@ -110,7 +110,7 @@ export function PomodoroCapsule() {
         )}
         <span
           aria-hidden="true"
-          className={`relative h-2 w-2 rounded-full ${isTicking ? "animate-pulse" : ""}`}
+          className={`relative h-2 w-2 rounded-full ${isTicking ? "animate-pulse motion-reduce:animate-none" : ""}`}
           style={{ backgroundColor: dotColor }}
         />
       </span>

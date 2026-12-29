@@ -264,6 +264,10 @@ export function SettingsDesktopTab() {
     setError(null);
     setStatusMessage(null);
     try {
+      if (policy === "silent") {
+        setStatusMessage("当前策略为「仅同步不响铃」，提醒测试已静默跳过");
+        return;
+      }
       if (androidMode) {
         const ok = triggerAndroidTestAlarm(mode);
         if (!ok) {
@@ -273,7 +277,11 @@ export function SettingsDesktopTab() {
       } else {
         await api.reminderTest(mode);
       }
-      setStatusMessage(mode === "strong" ? "已触发强提醒测试" : "已触发轻提醒测试");
+      if (policy === "soft_only" && mode === "strong") {
+        setStatusMessage("当前策略为「仅轻提醒」，强提醒测试已自动降级为轻提醒");
+      } else {
+        setStatusMessage(mode === "strong" ? "已触发强提醒测试" : "已触发轻提醒测试");
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {

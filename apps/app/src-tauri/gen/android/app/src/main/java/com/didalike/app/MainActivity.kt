@@ -7,25 +7,48 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
     private val deepLinkLock = Any()
     private var pendingOpenView: String? = null
     private var webViewRef: WebView? = null
+    private var lastResumeDispatchMs: Long = 0L
 
     @Volatile
     private var webViewReady: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
-        handleIncomingIntent(intent, fromNewIntent = false)
+        val launchedFromHistory =
+            ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !launchedFromHistory) {
+            handleIncomingIntent(intent, fromNewIntent = false)
+        }
         super.onCreate(savedInstanceState)
+        applyEdgeToEdgeInsets()
         requestNotificationPermissionOnce()
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        val contentView: View = findViewById(android.R.id.content) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
+            val sys = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(contentView)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -60,6 +83,22 @@ class MainActivity : TauriActivity() {
             AlarmScheduler.rescheduleAll(appCtx)
             WidgetRefresh.refreshAll(appCtx)
             SyncForegroundService.syncServiceStateForCurrentNetwork(appCtx)
+        }
+
+        val targetWebView = synchronized(deepLinkLock) {
+            val now = System.currentTimeMillis()
+            if (webViewReady && webViewRef != null && now - lastResumeDispatchMs >= RESUME_THROTTLE_MS) {
+                lastResumeDispatchMs = now
+                webViewRef
+            } else {
+                null
+            }
+        }
+        targetWebView?.post {
+            targetWebView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('dida:android-resume'));",
+                null,
+            )
         }
     }
 
@@ -178,6 +217,7 @@ class MainActivity : TauriActivity() {
         private const val PREFS_APP = "dida_app_prefs"
         private const val KEY_ASKED_NOTIF_PERMISSION = "asked_post_notifications"
         private const val REQ_POST_NOTIFICATIONS = 1001
+        private const val RESUME_THROTTLE_MS = 400L
         private val ALLOWED_OPEN_VIEWS = setOf("pomodoro", "calendar", "habits", "quick_add", "today")
     }
 }
@@ -207,8 +247,13 @@ class AndroidHyperOsJsBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun triggerTestAlarm(mode: String): Boolean {
-        val normalized = if (mode == "strong") "strong" else "soft"
         val appCtx = activity.applicationContext
+        val policy = DidaNativeBridge.getDeviceReminderPolicy(appCtx)
+        if (policy == "silent") {
+            return false
+        }
+        val requestedStrong = mode == "strong"
+        val normalized = if (requestedStrong && policy != "soft_only") "strong" else "soft"
         val intent = Intent(appCtx, StrongAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -223,6 +268,7 @@ class AndroidHyperOsJsBridge(private val activity: MainActivity) {
             )
             putExtra(AlarmScheduler.EXTRA_MODE, normalized)
             putExtra(AlarmScheduler.EXTRA_ESCALATED_STRONG, false)
+            putExtra(AlarmScheduler.EXTRA_SOFT_ONLY, policy == "soft_only")
         }
         return try {
             appCtx.startActivity(intent)

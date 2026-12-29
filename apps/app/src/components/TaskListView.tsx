@@ -106,6 +106,7 @@ export function TaskListView() {
   const tasks = useAppStore((s) => s.tasks);
   const lists = useAppStore((s) => s.lists);
   const todayDate = useAppStore((s) => s.todayDate);
+  const todayCompletedCount = useAppStore((s) => s.todayCompletedCount);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const loading = useAppStore((s) => s.loading);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -171,10 +172,20 @@ export function TaskListView() {
   }, [activeView, lists, todayDate]);
 
   const tree = useMemo(() => buildTaskTree(tasks), [tasks]);
-  const completedTodayCount = useMemo(
-    () => tasks.filter((item) => item.status === "done").length,
-    [tasks],
-  );
+  const { pendingTodayCount, doneInTasksCount } = useMemo(() => {
+    let pending = 0;
+    let done = 0;
+    for (const item of tasks) {
+      if (item.status === "done") {
+        done += 1;
+      } else {
+        pending += 1;
+      }
+    }
+    return { pendingTodayCount: pending, doneInTasksCount: done };
+  }, [tasks]);
+  const completedTodayCount = Math.max(todayCompletedCount, doneInTasksCount);
+  const totalTodayCount = pendingTodayCount + completedTodayCount;
 
   function toggleCollapse(id: string) {
     setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -279,7 +290,7 @@ export function TaskListView() {
             backgroundColor: isSelected ? "var(--accent-soft)" : "var(--bg-glass)",
             border: isSelected
               ? "1px solid var(--accent)"
-              : "1px solid var(--border-subtle)",
+              : "1px solid var(--glass-border-rim)",
           }}
         >
           {/* Expand/collapse */}
@@ -639,10 +650,11 @@ export function TaskListView() {
         <DeskCalendarCard
           todayDate={todayDate}
           completedCount={completedTodayCount}
-          totalCount={tasks.length}
+          totalCount={totalTodayCount}
           onOpenCalendar={
             visibleModules.calendar
-              ? () => void setActiveView({ key: "calendar" })
+              ? (dateStr) =>
+                  void setActiveView({ key: "calendar", initialDate: dateStr })
               : undefined
           }
         />
@@ -668,6 +680,7 @@ export function TaskListView() {
               </span>
             )}
             <input
+              data-testid="quick-add-input"
               type="text"
               value={quickTitle}
               onChange={(e) => setQuickTitle(e.target.value)}

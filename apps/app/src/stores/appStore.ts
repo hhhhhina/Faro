@@ -29,7 +29,8 @@ export type AppViewKey =
   | "tag";
 
 export type ActiveView =
-  | { key: Exclude<AppViewKey, "list" | "tag"> }
+  | { key: Exclude<AppViewKey, "list" | "tag" | "calendar"> }
+  | { key: "calendar"; initialDate?: string }
   | { key: "list"; listId: string }
   | { key: "tag"; tag: string };
 
@@ -96,6 +97,38 @@ function isTaskDeleted(task: Task | undefined | null): boolean {
   return Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
 }
 
+function getLocalDayBoundsMs(dateStr: string): [number, number] {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return [start, start + 86_400_000];
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const start = new Date(year, month, day).getTime();
+  const end = new Date(year, month, day + 1).getTime();
+  return [start, end];
+}
+
+function countCompletedToday(completedTasks: Task[], todayDate: string): number {
+  const [startMs, endMs] = getLocalDayBoundsMs(todayDate);
+  let count = 0;
+  for (const task of completedTasks) {
+    if (
+      task.status === "done" &&
+      task.deleted_at === null &&
+      task.completed_at !== null &&
+      task.completed_at >= startMs &&
+      task.completed_at < endMs
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export interface AppStoreState {
   activeView: ActiveView;
   tasks: Task[];
@@ -110,6 +143,7 @@ export interface AppStoreState {
   undoDrawerOpen: boolean;
   settingsDrawerOpen: boolean;
   dataVersion: number;
+  todayCompletedCount: number;
   todayDate: string;
   timezone: string;
   loading: boolean;
@@ -150,6 +184,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   undoDrawerOpen: false,
   settingsDrawerOpen: false,
   dataVersion: 0,
+  todayCompletedCount: 0,
   todayDate: getLocalDateString(),
   timezone: detectLocalTimezone(),
   loading: false,
@@ -217,7 +252,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             prevMatrix.find((i) => i.task.id === selectedTaskId)?.task ??
             selectedTaskFallback
           : null;
-      const [listTree, tags, tasks, undoHistory, eisenhowerItems, selectedTaskSubtasks] = await Promise.all([
+      const [
+        listTree,
+        tags,
+        tasks,
+        undoHistory,
+        eisenhowerItems,
+        selectedTaskSubtasks,
+        completedForToday,
+      ] = await Promise.all([
         api.listsAll(),
         api.tagsList(),
         api.tasksList(listFilter),
@@ -233,8 +276,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               timezone,
             })
           : Promise.resolve([]),
+        activeView.key === "today"
+          ? api.tasksList(createTaskFilter.completed(timezone)).catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return;
+      const nextTodayCompletedCount =
+        activeView.key === "completed"
+          ? countCompletedToday(tasks, todayDate)
+          : Array.isArray(completedForToday)
+            ? countCompletedToday(completedForToday, todayDate)
+            : get().todayCompletedCount;
       const stillSelectedId = get().selectedTaskId;
       let nextSelectedTaskId = stillSelectedId;
       let refreshedFallback = get().selectedTaskFallback;
@@ -275,6 +327,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         tasks,
         undoHistory,
         eisenhowerItems,
+        todayCompletedCount: nextTodayCompletedCount,
         selectedTaskId: nextSelectedTaskId,
         selectedTaskFallback: refreshedFallback,
         selectedTaskSubtasks: nextSelectedSubtasks,

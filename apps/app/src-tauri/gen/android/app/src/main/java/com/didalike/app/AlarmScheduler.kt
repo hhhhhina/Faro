@@ -16,8 +16,14 @@ object AlarmScheduler {
     private const val TAG = "AlarmScheduler"
     private const val PREFS_NAME = "dida_alarm_prefs"
     private const val KEY_SCHEDULED_KEYS = "scheduled_fire_keys"
-    private const val HORIZON_MS = 24L * 3600_000L
+    private const val HORIZON_MS = 14L * 24L * 3600_000L
     private const val MAX_SCHEDULED_ALARMS = 32
+    private const val REARM_REQUEST_CODE = 900_001
+    private const val REARM_MIN_DELAY_MS = 5L * 60_000L
+    private const val REARM_FULL_QUEUE_DELAY_MS = 12L * 3600_000L
+    private const val REARM_IDLE_DELAY_MS = 24L * 3600_000L
+
+    const val ACTION_RESCHEDULE_ALARMS = "com.didalike.app.ACTION_RESCHEDULE_ALARMS"
 
     const val CHANNEL_SOFT = "dida_reminder_soft"
     const val CHANNEL_STRONG = "dida_reminder_strong"
@@ -33,10 +39,14 @@ object AlarmScheduler {
     const val EXTRA_FIRE_AT_MS = "fire_at_ms"
     const val EXTRA_SNOOZE_COUNT = "snooze_count"
     const val EXTRA_ESCALATED_STRONG = "escalated_strong"
+    const val EXTRA_SOFT_ONLY = "soft_only"
 
     fun requestCodeFor(fireKey: String): Int {
         val code = fireKey.hashCode() and 0x7fffffff
-        return if (code == 0) 1 else code
+        return when (code) {
+            0, REARM_REQUEST_CODE -> 1
+            else -> code
+        }
     }
 
     fun notificationIdFor(fireKey: String): Int {
@@ -128,11 +138,22 @@ object AlarmScheduler {
             Log.w(TAG, "Skipping alarm reschedule due to native bridge error; keeping existing alarms")
             return
         }
-        if (upcoming.policy == "silent" || upcoming.reminders.isEmpty()) {
+        if (upcoming.policy == "silent") {
+            for (oldKey in previousKeys) {
+                cancelAlarmInternal(appCtx, alarmManager, oldKey)
+            }
+            cancelRearmAlarmInternal(appCtx, alarmManager)
+            prefs.edit().putStringSet(KEY_SCHEDULED_KEYS, emptySet()).apply()
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        if (upcoming.reminders.isEmpty()) {
             for (oldKey in previousKeys) {
                 cancelAlarmInternal(appCtx, alarmManager, oldKey)
             }
             prefs.edit().putStringSet(KEY_SCHEDULED_KEYS, emptySet()).apply()
+            scheduleRearmAlarmInternal(appCtx, alarmManager, nowMs + REARM_IDLE_DELAY_MS)
             return
         }
 
@@ -148,7 +169,6 @@ object AlarmScheduler {
             }
         }
 
-        val nowMs = System.currentTimeMillis()
         val showIntent = PendingIntent.getActivity(
             appCtx,
             0,
@@ -227,6 +247,61 @@ object AlarmScheduler {
         }
 
         prefs.edit().putStringSet(KEY_SCHEDULED_KEYS, scheduledKeys).apply()
+
+        val rearmAtMs = if (upcoming.reminders.size >= MAX_SCHEDULED_ALARMS) {
+            val lastScheduledFireAtMs = selected.last().fireAtMs
+            maxOf(
+                nowMs + REARM_MIN_DELAY_MS,
+                minOf(nowMs + REARM_FULL_QUEUE_DELAY_MS, lastScheduledFireAtMs),
+            )
+        } else {
+            nowMs + REARM_IDLE_DELAY_MS
+        }
+        scheduleRearmAlarmInternal(appCtx, alarmManager, rearmAtMs)
+    }
+
+    private fun scheduleRearmAlarmInternal(
+        context: Context,
+        alarmManager: AlarmManager,
+        rearmAtMs: Long,
+    ) {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_RESCHEDULE_ALARMS
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            REARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        try {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                rearmAtMs,
+                pending,
+            )
+        } catch (err: Throwable) {
+            Log.w(TAG, "Failed to schedule self-renewing alarm re-arm", err)
+        }
+    }
+
+    private fun cancelRearmAlarmInternal(
+        context: Context,
+        alarmManager: AlarmManager,
+    ) {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_RESCHEDULE_ALARMS
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            REARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (pending != null) {
+            alarmManager.cancel(pending)
+            pending.cancel()
+        }
     }
 
     fun cancelAlarm(context: Context, fireKey: String) {

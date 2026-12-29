@@ -14,6 +14,26 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val keystoreProperties = Properties().apply {
+    val propFile = file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningValue(envKey: String, propKey: String): String? {
+    val fromEnv = System.getenv(envKey)?.trim()
+    if (!fromEnv.isNullOrEmpty()) return fromEnv
+    val fromProp = keystoreProperties.getProperty(propKey)?.trim()
+    return if (fromProp.isNullOrEmpty()) null else fromProp
+}
+
+val releaseKeystorePath = resolveSigningValue("DIDA_KEYSTORE_PATH", "storeFile")
+val releaseKeystorePass = resolveSigningValue("DIDA_KEYSTORE_PASS", "storePassword")
+val releaseKeyAlias = resolveSigningValue("DIDA_KEY_ALIAS", "keyAlias")
+val releaseKeyPass = resolveSigningValue("DIDA_KEY_PASS", "keyPassword")
+val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }?.takeIf { it.exists() }
+
 android {
     compileSdk = 36
     namespace = "com.didalike.app"
@@ -26,6 +46,21 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+    signingConfigs {
+        if (
+            releaseKeystoreFile != null &&
+            !releaseKeystorePass.isNullOrEmpty() &&
+            !releaseKeyAlias.isNullOrEmpty() &&
+            !releaseKeyPass.isNullOrEmpty()
+        ) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
         }
     }
     buildTypes {
@@ -42,6 +77,9 @@ android {
             }
         }
         getByName("release") {
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

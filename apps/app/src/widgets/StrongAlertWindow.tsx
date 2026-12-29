@@ -263,7 +263,7 @@ export function StrongAlertWindow() {
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${
-              isStrong ? "animate-pulse" : ""
+              isStrong ? "animate-pulse motion-reduce:animate-none" : ""
             }`}
             style={{ backgroundColor: isStrong ? "#ef4444" : "var(--accent)" }}
           >

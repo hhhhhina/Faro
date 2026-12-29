@@ -17,6 +17,7 @@ use crate::{desktop_win, tray};
 
 #[cfg(desktop)]
 pub const MAIN_WINDOW_LABEL: &str = "main";
+pub const ALERT_WINDOW_LABEL: &str = "strong-alert";
 pub const TOGGLEABLE_WIDGET_KINDS: [&str; 1] = ["capsule"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

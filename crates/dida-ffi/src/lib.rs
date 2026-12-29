@@ -1,8 +1,8 @@
 pub mod api {
     use std::collections::HashMap;
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
     use chrono_tz::Tz;
@@ -20,7 +20,77 @@ pub mod api {
     const MAX_WIDGET_TODAY_ITEMS: usize = 12;
     const MAX_CALENDAR_DAY_TITLES: usize = 3;
 
-    static DB_CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<DidaDb>)>>> = OnceLock::new();
+    struct DbCache {
+        last: Option<(PathBuf, Arc<DidaDb>)>,
+        active: HashMap<PathBuf, Weak<DidaDb>>,
+    }
+
+    static DB_CACHE: OnceLock<Mutex<DbCache>> = OnceLock::new();
+    static MUTATION_LISTENER: OnceLock<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> =
+        OnceLock::new();
+
+    pub fn register_mutation_listener(cb: Arc<dyn Fn() + Send + Sync>) {
+        let slot = MUTATION_LISTENER.get_or_init(|| Mutex::new(None));
+        let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(cb);
+    }
+
+    fn notify_mutation() {
+        let cb = MUTATION_LISTENER.get().and_then(|slot| {
+            slot.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        });
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    fn normalize_db_path(path: &Path) -> PathBuf {
+        if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+            let parent_dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Ok(canon_parent) = std::fs::canonicalize(parent_dir) {
+                return canon_parent.join(file_name);
+            }
+        }
+        path.to_path_buf()
+    }
+
+    pub fn open_shared_db(path: &Path) -> Result<Arc<DidaDb>> {
+        if path.as_os_str().is_empty() {
+            return Err(DidaError::Validation("db_path cannot be empty".into()));
+        }
+        let normalized = normalize_db_path(path);
+        let cache = DB_CACHE.get_or_init(|| {
+            Mutex::new(DbCache {
+                last: None,
+                active: HashMap::new(),
+            })
+        });
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_path, cached_db)) = guard.last.as_ref() {
+            if cached_path == &normalized {
+                return Ok(Arc::clone(cached_db));
+            }
+        }
+        if let Some(existing) = guard.active.get(&normalized).and_then(Weak::upgrade) {
+            guard.last = Some((normalized, Arc::clone(&existing)));
+            return Ok(existing);
+        }
+        guard.active.retain(|_, weak| weak.strong_count() > 0);
+        let db = Arc::new(DidaDb::open(&normalized)?);
+        guard
+            .active
+            .insert(normalized.clone(), Arc::downgrade(&db));
+        guard.last = Some((normalized, Arc::clone(&db)));
+        Ok(db)
+    }
 
     #[derive(Debug, Clone, Serialize)]
     struct WidgetTaskItem {
@@ -92,19 +162,7 @@ pub mod api {
         if trimmed.is_empty() {
             return Err(DidaError::Validation("db_path cannot be empty".into()));
         }
-        let path = PathBuf::from(trimmed);
-        let cache = DB_CACHE.get_or_init(|| Mutex::new(None));
-        let mut guard = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((cached_path, cached_db)) = guard.as_ref() {
-            if cached_path == &path {
-                return Ok(Arc::clone(cached_db));
-            }
-        }
-        let db = Arc::new(DidaDb::open(&path)?);
-        *guard = Some((path, Arc::clone(&db)));
-        Ok(db)
+        open_shared_db(Path::new(trimmed))
     }
 
     fn parse_tz(tz: &str) -> Result<Tz> {
@@ -281,6 +339,7 @@ pub mod api {
                 reminder_id,
                 snooze_until_ms,
             )?;
+            notify_mutation();
             Ok(json!({
                 "snooze_until_ms": snooze_until_ms,
                 "next_escalated_strong": true,
@@ -306,6 +365,7 @@ pub mod api {
                 reminder_id,
                 dismissed_at_ms,
             )?;
+            notify_mutation();
             Ok(json!({
                 "fire_key": fire_key,
                 "dismissed_at_ms": dismissed_at_ms,
@@ -332,6 +392,7 @@ pub mod api {
                 };
                 let result =
                     RecurrenceEngine::complete_occurrence(&db, task_id, &resolved_occ_key, now_ms)?;
+                notify_mutation();
                 Ok(json!({
                     "kind": "occurrence",
                     "task_id": task_id,
@@ -340,6 +401,7 @@ pub mod api {
                 }))
             } else {
                 let completed = TaskRepo::complete(&db, task_id)?;
+                notify_mutation();
                 Ok(json!({
                     "kind": "task",
                     "task_id": task_id,
@@ -434,6 +496,7 @@ pub mod api {
                 Ok(new_session)
             })?;
 
+            notify_mutation();
             Ok(json!({ "session": session }))
         })
     }
@@ -493,8 +556,9 @@ pub mod api {
                         (overdue, None, task.start_at)
                     }
                 } else {
-                    let overdue = if let Some(sd) = task.start_date.as_deref() {
-                        sd < date_str.as_str()
+                    let due_anchor = task.end_date.as_deref().or(task.start_date.as_deref());
+                    let overdue = if let Some(anchor) = due_anchor {
+                        anchor < date_str.as_str()
                     } else if let Some(sa) = task.start_at {
                         ms_to_local_dt(sa, task_zone)
                             .map(|dt| dt.date_naive() < target_date)
@@ -719,7 +783,9 @@ pub mod api {
     pub fn habit_checkin(db_path: &str, habit_id: &str, date: &str, delta: i32) -> String {
         wrap_json(|| {
             let db = open_cached_db(db_path)?;
-            HabitRepo::checkin(&db, habit_id, date, delta)
+            let status = HabitRepo::checkin(&db, habit_id, date, delta)?;
+            notify_mutation();
+            Ok(status)
         })
     }
 
@@ -728,7 +794,7 @@ pub mod api {
             let db = open_cached_db(db_path)?;
             let now_ms = Utc::now().timestamp_millis();
             let draft = parse_quick_capture(raw, now_ms, tz)?;
-            TaskRepo::create(
+            let created = TaskRepo::create(
                 &db,
                 CreateTaskInput {
                     title: draft.title,
@@ -742,7 +808,9 @@ pub mod api {
                     timezone: Some(tz.to_string()),
                     ..Default::default()
                 },
-            )
+            )?;
+            notify_mutation();
+            Ok(created)
         })
     }
 
@@ -759,6 +827,7 @@ pub mod api {
             let parsed = parse_policy(policy)?;
             let db = open_cached_db(db_path)?;
             let saved = DeviceReminderPolicyRepo::save(&db, parsed)?;
+            notify_mutation();
             Ok(json!({ "policy": policy_str(saved) }))
         })
     }
@@ -773,6 +842,9 @@ pub mod api {
                 }));
             };
             let summary = LanSyncClient::sync_once(&db, &cfg.host_addr, &cfg.device_token)?;
+            if summary.applied_ops > 0 {
+                notify_mutation();
+            }
             Ok(json!({
                 "paired": true,
                 "pushed_ops": summary.pushed_ops,
@@ -1686,5 +1758,96 @@ mod tests {
         assert!(local_tasks
             .iter()
             .any(|t| t.id == remote_task.id && t.title == "来自桌面端"));
+    }
+
+    #[test]
+    fn ffi_open_shared_db_returns_same_arc_and_mutation_listener_fires() {
+        let tmp = TempDb::new();
+        let path_direct = std::path::Path::new(&tmp.path);
+        let path_alias = tmp.dir.join(".").join("dida.db");
+
+        let shared_a = api::open_shared_db(path_direct).unwrap();
+        let shared_b = api::open_shared_db(&path_alias).unwrap();
+        assert!(
+            Arc::ptr_eq(&shared_a, &shared_b),
+            "normalized alias paths must share the exact same Arc<DidaDb>"
+        );
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        api::register_mutation_listener(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // Subsequent FFI API call uses the exact same DB handle and fires mutation listener.
+        let before_quick_add = hits.load(Ordering::SeqCst);
+        let created = parse_ok(&api::quick_add_task(
+            path_alias.to_str().unwrap(),
+            "测试共享句柄",
+            "Asia/Shanghai",
+        ));
+        let created_id = created["id"].as_str().unwrap().to_string();
+        assert!(
+            hits.load(Ordering::SeqCst) > before_quick_add,
+            "quick_add_task must invoke registered mutation listener"
+        );
+
+        // Verify shared_a immediately sees the task created via FFI and stays pointer-identical.
+        let fetched = TaskRepo::get(&shared_a, &created_id).unwrap();
+        assert_eq!(fetched.title, "测试共享句柄");
+        let shared_c = api::open_shared_db(path_direct).unwrap();
+        assert!(Arc::ptr_eq(&shared_a, &shared_c));
+
+        let before_complete = hits.load(Ordering::SeqCst);
+        parse_ok(&api::complete_task_or_occurrence(
+            &tmp.path,
+            &created_id,
+            "",
+            "Asia/Shanghai",
+        ));
+        assert!(
+            hits.load(Ordering::SeqCst) > before_complete,
+            "complete_task_or_occurrence must invoke registered mutation listener"
+        );
+
+        let before_policy = hits.load(Ordering::SeqCst);
+        parse_ok(&api::set_device_reminder_policy(&tmp.path, "soft_only"));
+        assert!(
+            hits.load(Ordering::SeqCst) > before_policy,
+            "set_device_reminder_policy must invoke registered mutation listener"
+        );
+    }
+
+    #[test]
+    fn ffi_widget_today_snapshot_does_not_flag_active_multi_day_all_day_task_as_overdue() {
+        let tmp = TempDb::new();
+        let db = api::open_shared_db(std::path::Path::new(&tmp.path)).unwrap();
+        let tz = "Asia/Shanghai";
+
+        let today = Utc::now().with_timezone(&Shanghai).date_naive();
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let yesterday_str = (today - Duration::days(1)).format("%Y-%m-%d").to_string();
+        let tomorrow_str = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+
+        let active_multi = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "跨天研发冲刺".into(),
+                is_all_day: true,
+                start_date: Some(yesterday_str),
+                end_date: Some(tomorrow_str),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let snap = parse_ok(&api::widget_today_snapshot(&tmp.path, &today_str, tz));
+        assert_eq!(snap["overdue_count"], 0);
+        assert_eq!(snap["today_count"], 1);
+        let items = snap["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], active_multi.id);
+        assert_eq!(items[0]["is_overdue"], false);
     }
 }
