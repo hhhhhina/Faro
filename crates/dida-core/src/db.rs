@@ -11,10 +11,11 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_m2_indexes_and_reminders.sql");
 const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_m3_sync_engine.sql");
+const MIGRATION_0004_SQL: &str = include_str!("migrations/0004_m4_reminder_escalation.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -94,6 +95,9 @@ impl DidaDb {
             if current_version < 3 {
                 tx.execute_batch(MIGRATION_0003_SQL)?;
                 backfill_sync_field_clocks(&tx)?;
+            }
+            if current_version < 4 {
+                tx.execute_batch(MIGRATION_0004_SQL)?;
             }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
@@ -365,7 +369,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "3");
+        assert_eq!(schema_version, "4");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -591,7 +595,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "3");
+        assert_eq!(ver, "4");
         for table in [
             "sync_field_clocks",
             "sync_paired_devices",
@@ -674,7 +678,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "3");
+        assert_eq!(ver, "4");
 
         let read_clock = |field: &str| -> (i64, String) {
             db.conn()
@@ -698,6 +702,77 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sync_field_clocks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(clock_count, 3);
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_v3_database_to_v4_with_snooze_count_idempotently() {
+        let dir = std::env::temp_dir().join(format!("dida-v3-upgrade-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("dida.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(BOOTSTRAP_META_SQL).unwrap();
+            conn.execute_batch(INIT_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0002_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0003_SQL).unwrap();
+            let now = 1_700_000_000_000_i64;
+            conn.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('schema_version', '3', ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO reminder_fires (
+                    fire_key, task_id, occurrence_key, reminder_id,
+                    fired_at, snooze_until, dismissed_at, updated_at
+                 ) VALUES ('t1::2026-12-25::r1', 't1', '2026-12-25', 'r1', ?1, NULL, NULL, ?1)",
+                [now],
+            )
+            .unwrap();
+        }
+
+        let db = DidaDb::open(&db_path).unwrap();
+        let ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, "4");
+        let snooze_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT snooze_count FROM reminder_fires WHERE fire_key = 't1::2026-12-25::r1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snooze_count, 0);
+        db.conn()
+            .execute(
+                "UPDATE reminder_fires SET snooze_count = 2 WHERE fire_key = 't1::2026-12-25::r1'",
+                [],
+            )
+            .unwrap();
+        drop(db);
+
+        // Re-opening must be idempotent and preserve existing snooze_count values.
+        let db2 = DidaDb::open(&db_path).unwrap();
+        let snooze_count_after: i64 = db2
+            .conn()
+            .query_row(
+                "SELECT snooze_count FROM reminder_fires WHERE fire_key = 't1::2026-12-25::r1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snooze_count_after, 2);
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }

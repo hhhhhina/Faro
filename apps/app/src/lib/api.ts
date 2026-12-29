@@ -405,13 +405,9 @@ export interface ImportResult {
   warnings: string[];
 }
 
-export type WidgetKind =
-  | "today"
-  | "calendar"
-  | "habits"
-  | "capsule"
-  | "quick-capture"
-  | "strong-alert";
+export type WidgetKind = "capsule" | "quick-capture" | "strong-alert";
+
+export type DeviceReminderPolicy = "all" | "soft_only" | "silent";
 
 export interface WidgetRuntimeInfo {
   kind: string;
@@ -438,6 +434,8 @@ export interface DueReminder {
   start_at: number | null;
   start_date: string | null;
   is_all_day: boolean;
+  snooze_count: number;
+  escalated_strong: boolean;
 }
 
 export interface FocusRuntimeSnapshot {
@@ -953,6 +951,28 @@ export const api = {
     invoke<void>("reminder_test", { mode }),
   reminderActiveAlert: (): Promise<DueReminder | null> =>
     invoke<DueReminder | null>("reminder_active_alert"),
+  reminderStartFocus: (
+    fireKey: string,
+    taskId: string,
+    occurrenceKey: string,
+    reminderId: string,
+    title: string,
+    targetMinutes?: number,
+  ): Promise<FocusSession> =>
+    invoke<FocusSession>("reminder_start_focus", {
+      fireKey,
+      taskId,
+      occurrenceKey,
+      reminderId,
+      title,
+      targetMinutes: targetMinutes ?? null,
+    }),
+  deviceReminderPolicyGet: (): Promise<DeviceReminderPolicy> =>
+    invoke<DeviceReminderPolicy>("device_reminder_policy_get"),
+  deviceReminderPolicySet: (
+    policy: DeviceReminderPolicy,
+  ): Promise<DeviceReminderPolicy> =>
+    invoke<DeviceReminderPolicy>("device_reminder_policy_set", { policy }),
 
   focusRuntimeGet: (): Promise<FocusRuntimeSnapshot> =>
     invoke<FocusRuntimeSnapshot>("focus_runtime_get"),

@@ -9,7 +9,8 @@ use dida_core::{
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
     BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DeviceRegistry, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo,
+    CreateTaskInput, DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb,
+    DidaError, DueReminder, FocusMode, FocusRepo,
     FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
     HolidayCalendar, ImportPreview, ImportResult, List, ListRepo, ListTree,
     LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
@@ -896,6 +897,131 @@ pub fn reminder_active_alert(state: State<'_, AppState>) -> Result<Option<DueRem
         .map_err(|_| "failed to lock active_alert state".to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn start_focus_for_reminder_in_db(
+    db: &DidaDb,
+    focus_runtime: &Mutex<FocusRuntimeSnapshot>,
+    fire_key: &str,
+    task_id: &str,
+    occurrence_key: &str,
+    reminder_id: &str,
+    title: &str,
+    target_minutes: Option<u32>,
+) -> Result<(FocusSession, FocusRuntimeSnapshot), String> {
+    let is_test = fire_key.starts_with("test::");
+    if !is_test
+        && (fire_key.trim().is_empty()
+            || task_id.trim().is_empty()
+            || occurrence_key.trim().is_empty()
+            || reminder_id.trim().is_empty())
+    {
+        return Err("reminder fire identity fields cannot be empty".into());
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    let resolved_task_id = if is_test || task_id.trim().is_empty() {
+        None
+    } else {
+        Some(task_id.trim())
+    };
+    let resolved_title = {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            trimmed
+        } else if is_test {
+            "专注测试"
+        } else {
+            "专注任务"
+        }
+    };
+    let safe_target_minutes = target_minutes.unwrap_or(25).clamp(1, 180);
+
+    let session = FocusRepo::start(
+        db,
+        resolved_task_id,
+        resolved_title,
+        FocusMode::Countdown,
+        now_ms,
+    )
+    .map_err(err_to_string)?;
+
+    if !is_test {
+        ReminderScheduler::dismiss(db, fire_key, task_id, occurrence_key, reminder_id, now_ms)
+            .map_err(err_to_string)?;
+    }
+
+    let snapshot = {
+        let mut guard = focus_runtime
+            .lock()
+            .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+        let next_ts = now_ms.max(guard.updated_at_ms.saturating_add(1));
+        let snap = FocusRuntimeSnapshot {
+            active_session_id: Some(session.id.clone()),
+            task_id: session.task_id.clone(),
+            title: session.title.clone(),
+            mode: FocusMode::Countdown,
+            phase: "focus".to_string(),
+            target_minutes: safe_target_minutes,
+            started_at_ms: Some(now_ms),
+            is_running: true,
+            updated_at_ms: next_ts,
+            break_kind: None,
+            break_target_minutes: None,
+        };
+        *guard = snap.clone();
+        snap
+    };
+
+    Ok((session, snapshot))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn reminder_start_focus(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fire_key: String,
+    task_id: String,
+    occurrence_key: String,
+    reminder_id: String,
+    title: String,
+    target_minutes: Option<u32>,
+) -> Result<FocusSession, String> {
+    let (session, snapshot) = start_focus_for_reminder_in_db(
+        &state.db,
+        &state.focus_runtime,
+        &fire_key,
+        &task_id,
+        &occurrence_key,
+        &reminder_id,
+        &title,
+        target_minutes,
+    )?;
+    clear_active_alert_if_match(&state, &fire_key);
+    reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
+    let _ = app.emit("dida://focus-sync", &snapshot);
+    emit_data_changed(&app);
+    if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
+        eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
+    }
+    Ok(session)
+}
+
+#[tauri::command]
+pub fn device_reminder_policy_get(
+    state: State<'_, AppState>,
+) -> Result<DeviceReminderPolicy, String> {
+    DeviceReminderPolicyRepo::load(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn device_reminder_policy_set(
+    state: State<'_, AppState>,
+    policy: DeviceReminderPolicy,
+) -> Result<DeviceReminderPolicy, String> {
+    DeviceReminderPolicyRepo::save(&state.db, policy).map_err(err_to_string)
+}
+
 #[tauri::command]
 pub fn focus_runtime_get(state: State<'_, AppState>) -> Result<FocusRuntimeSnapshot, String> {
     state
@@ -1171,5 +1297,90 @@ mod tests {
         let decoded: FocusRuntimeSnapshot = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.break_kind.as_deref(), Some("long"));
         assert_eq!(decoded.break_target_minutes, Some(15));
+    }
+
+    #[test]
+    fn start_focus_for_reminder_in_db_binds_task_updates_runtime_and_dismisses() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "写周报".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("09:00".into()),
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rem_id = task.reminders[0].id.clone();
+        let fire_key = format!("{}::2026-12-25::{}", task.id, rem_id);
+        let focus_runtime = Mutex::new(FocusRuntimeSnapshot::default());
+
+        let (session, snapshot) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            &fire_key,
+            &task.id,
+            "2026-12-25",
+            &rem_id,
+            "写周报",
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(session.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(session.title, "写周报");
+        assert_eq!(session.mode, FocusMode::Countdown);
+        assert_eq!(snapshot.active_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(snapshot.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(snapshot.phase, "focus");
+        assert_eq!(snapshot.target_minutes, 25);
+        assert!(snapshot.is_running);
+
+        let dismissed: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT dismissed_at FROM reminder_fires WHERE fire_key = ?1",
+                [&fire_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(dismissed.is_some());
+
+        // Synthetic test:: reminder starts a free-focus session with task_id = None.
+        let (test_session, test_snapshot) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            "test::soft::123",
+            "test-task-soft",
+            "test",
+            "test-reminder-soft",
+            "",
+            Some(15),
+        )
+        .unwrap();
+        assert_eq!(test_session.task_id, None);
+        assert_eq!(test_session.title, "专注测试");
+        assert_eq!(test_snapshot.task_id, None);
+        assert_eq!(test_snapshot.target_minutes, 15);
+        assert!(test_snapshot.updated_at_ms > snapshot.updated_at_ms);
+
+        // Dismissed real reminder no longer appears in upcoming.
+        let upcoming = ReminderScheduler::list_upcoming(
+            &db,
+            &cal,
+            Utc::now().timestamp_millis(),
+            3_600_000,
+            "Asia/Shanghai",
+        )
+        .unwrap();
+        assert!(upcoming.is_empty());
     }
 }

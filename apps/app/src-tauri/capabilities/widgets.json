@@ -2,9 +2,6 @@
   "identifier": "widgets",
   "description": "Capability for secondary DidaLike widget, quick-capture, and alert windows",
   "windows": [
-    "widget-today",
-    "widget-calendar",
-    "widget-habits",
     "widget-capsule",
     "quick-capture",
     "strong-alert"

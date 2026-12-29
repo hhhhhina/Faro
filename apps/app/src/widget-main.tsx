@@ -4,16 +4,13 @@ import { MotionConfig } from "motion/react";
 import "./index.css";
 import { onWidgetStyleChanged } from "./lib/api";
 import { useThemeStore } from "./stores/themeStore";
-import { CalendarWidget } from "./widgets/CalendarWidget";
-import { HabitsWidget } from "./widgets/HabitsWidget";
 import { PomodoroCapsule } from "./widgets/PomodoroCapsule";
 import { QuickCaptureBar } from "./widgets/QuickCaptureBar";
 import { StrongAlertWindow } from "./widgets/StrongAlertWindow";
-import { TodayWidget } from "./widgets/TodayWidget";
 
 function resolveWidgetKind(): string {
   const params = new URLSearchParams(window.location.search);
-  return params.get("kind")?.trim().toLowerCase() || "today";
+  return params.get("kind")?.trim().toLowerCase() || "capsule";
 }
 
 function WidgetRoot() {
@@ -63,12 +60,6 @@ function WidgetRoot() {
 
   function renderWidget() {
     switch (kind) {
-      case "today":
-        return <TodayWidget />;
-      case "calendar":
-        return <CalendarWidget />;
-      case "habits":
-        return <HabitsWidget />;
       case "capsule":
         return <PomodoroCapsule />;
       case "quick-capture":
@@ -77,7 +68,7 @@ function WidgetRoot() {
       case "strong-alert":
         return <StrongAlertWindow />;
       default:
-        return <TodayWidget />;
+        return <PomodoroCapsule />;
     }
   }
 

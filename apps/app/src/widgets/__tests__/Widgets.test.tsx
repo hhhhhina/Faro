@@ -20,6 +20,7 @@ const mockApi = vi.hoisted(() => ({
   widgetSetLocked: vi.fn(),
   widgetSaveGeometry: vi.fn(),
   reminderActiveAlert: vi.fn(),
+  reminderStartFocus: vi.fn(),
   reminderSnooze: vi.fn(),
   reminderDismiss: vi.fn(),
   themeGet: vi.fn(),
@@ -92,19 +93,15 @@ import type {
   QuickCaptureDraft,
   Task,
 } from "../../lib/api";
-import { getLocalDateString } from "../../stores/appStore";
 import { useFocusStore } from "../../stores/focusStore";
 import {
   DEFAULT_LOCAL_APPEARANCE,
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
-import { CalendarWidget } from "../CalendarWidget";
-import { HabitsWidget } from "../HabitsWidget";
 import { PomodoroCapsule } from "../PomodoroCapsule";
 import { QuickCaptureBar } from "../QuickCaptureBar";
 import { StrongAlertWindow } from "../StrongAlertWindow";
-import { TodayWidget } from "../TodayWidget";
 import { persistWidgetGeometry, WidgetShell } from "../WidgetShell";
 
 function makeTask(id: string, title: string, overrides: Partial<Task> = {}): Task {
@@ -178,6 +175,8 @@ function makeAlert(overrides: Partial<DueReminder> = {}): DueReminder {
     start_at: 1766678400000,
     start_date: "2026-12-25",
     is_all_day: false,
+    snooze_count: 0,
+    escalated_strong: false,
     ...overrides,
   };
 }
@@ -302,6 +301,19 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     }));
     mockApi.widgetSaveGeometry.mockResolvedValue(undefined);
     mockApi.reminderActiveAlert.mockResolvedValue(null);
+    mockApi.reminderStartFocus.mockResolvedValue({
+      id: "sess-alert-1",
+      task_id: "task-alert-1",
+      title: "提交季度总结报告",
+      mode: "countdown",
+      started_at: Date.now(),
+      ended_at: null,
+      duration_sec: null,
+      note: null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      deleted_at: null,
+    } satisfies FocusSession);
     mockApi.reminderSnooze.mockResolvedValue(undefined);
     mockApi.reminderDismiss.mockResolvedValue(undefined);
     mockApi.themeGet.mockResolvedValue({ ...DEFAULT_THEME_CONFIG, color_mode: "light" });
@@ -311,38 +323,6 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
-  });
-
-  it("TodayWidget renders today tasks, checks off directly, and quick-adds via Chinese NLP", async () => {
-    const task1 = makeTask("t-1", "撰写周报", { priority: "high" });
-    const task2 = makeTask("t-2", "整理收件箱", { priority: "low" });
-    mockApi.tasksList
-      .mockResolvedValueOnce([task1, task2])
-      .mockResolvedValueOnce([task2])
-      .mockResolvedValueOnce([task2, makeTask("t-3", "团队周会")]);
-
-    render(<TodayWidget />);
-
-    expect(await screen.findByText("撰写周报")).toBeTruthy();
-    expect(screen.getByText("整理收件箱")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "完成 撰写周报" }));
-    await waitFor(() => {
-      expect(mockApi.taskComplete).toHaveBeenCalledWith("t-1");
-    });
-
-    const input = screen.getByPlaceholderText(/快速添加/);
-    fireEvent.change(input, { target: { value: "明天下午3点团队周会 高 #工作" } });
-    fireEvent.submit(input.closest("form")!);
-
-    await waitFor(() => {
-      expect(mockApi.quickCaptureSubmit).toHaveBeenCalledWith(
-        "明天下午3点团队周会 高 #工作",
-        null,
-        expect.any(String),
-      );
-    });
-    expect(await screen.findByText("团队周会")).toBeTruthy();
   });
 
   it("QuickCaptureBar live-parses Chinese phrase into preview chips and submits on Enter", async () => {
@@ -464,73 +444,169 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     });
   });
 
-  it("StrongAlertWindow displays reminder details and triggers complete, snooze 10m, and dismiss actions", async () => {
-    const alert = makeAlert();
-    mockApi.reminderActiveAlert.mockResolvedValueOnce(alert);
-
-    const { unmount } = render(<StrongAlertWindow />);
-
-    expect(await screen.findByText("提交季度总结报告")).toBeTruthy();
-    expect(screen.getByText(/强提醒/)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "推迟 10 分钟" }));
-    await waitFor(() => {
-      expect(mockApi.reminderSnooze).toHaveBeenCalledWith(
-        "fire-1",
-        "task-alert-1",
-        "2026-12-25",
-        "rem-1",
-        10,
-      );
-      expect(mockWindow.close).toHaveBeenCalled();
+  it("StrongAlertWindow supports Soft single chime, escalated Strong badge, startFocus, 10/20/30/60m snooze presets, complete, and dismiss", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const oscStarts: number[] = [];
+    const origAudio = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    class MockAudioContext {
+      state = "running";
+      currentTime = 0;
+      destination = {};
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {});
+      createGain = () => ({
+        gain: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+      });
+      createOscillator = () => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start: (t: number) => oscStarts.push(t),
+        stop: vi.fn(),
+      });
+    }
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      value: MockAudioContext,
     });
-    unmount();
 
-    // Re-render and test Complete action hydrated via live onStrongAlert event
-    mockWindow.close.mockClear();
-    mockApi.reminderDismiss.mockClear();
-    mockApi.reminderActiveAlert.mockResolvedValueOnce(null);
-    mockApi.taskGet.mockResolvedValueOnce(makeTask("task-2", "站会提醒"));
-    const view2 = render(<StrongAlertWindow />);
-    await act(async () => {
-      for (const cb of listeners.strongAlert) {
-        cb(makeAlert({ fire_key: "fire-2", task_id: "task-2", title: "站会提醒" }));
+    try {
+      // 1. Soft reminder: blue/teal badge "日程提醒", single gentle chime (no 3.5s alarm loop)
+      mockApi.reminderActiveAlert.mockResolvedValueOnce(
+        makeAlert({
+          fire_key: "fire-soft-1",
+          mode: "soft",
+          title: "下午饮水提醒",
+          snooze_count: 0,
+          escalated_strong: false,
+        }),
+      );
+      const softView = render(<StrongAlertWindow />);
+      expect(await screen.findByText("下午饮水提醒")).toBeTruthy();
+      expect(screen.getByText("日程提醒")).toBeTruthy();
+      expect(screen.queryByText("强提醒")).toBeNull();
+      expect(screen.queryByText("二次提醒 · 已自动升级强提醒")).toBeNull();
+      expect(screen.getByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeTruthy();
+      expect(oscStarts.length).toBeGreaterThan(0);
+      expect(setIntervalSpy).not.toHaveBeenCalledWith(expect.any(Function), 3500);
+      softView.unmount();
+
+      // 2. Escalated strong reminder: red badge + escalation pill + looping alarm + startFocus
+      setIntervalSpy.mockClear();
+      mockWindow.close.mockClear();
+      mockApi.reminderActiveAlert.mockResolvedValueOnce(
+        makeAlert({
+          fire_key: "fire-esc-1",
+          task_id: "task-esc-1",
+          mode: "strong",
+          title: "提交季度总结报告",
+          snooze_count: 1,
+          escalated_strong: true,
+        }),
+      );
+      const escView = render(<StrongAlertWindow />);
+      expect(await screen.findByText("提交季度总结报告")).toBeTruthy();
+      expect(screen.getByText("强提醒")).toBeTruthy();
+      expect(screen.getByText("二次提醒 · 已自动升级强提醒")).toBeTruthy();
+      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 3500);
+
+      fireEvent.click(screen.getByRole("button", { name: "开始专注" }));
+      await waitFor(() => {
+        expect(mockApi.reminderStartFocus).toHaveBeenCalledWith(
+          "fire-esc-1",
+          "task-esc-1",
+          "2026-12-25",
+          "rem-1",
+          "提交季度总结报告",
+          25,
+        );
+        expect(mockWindow.close).toHaveBeenCalled();
+      });
+      escView.unmount();
+
+      // 3. All 4 snooze presets: 10 / 20 / 30 / 60 分钟
+      for (const minutes of [10, 20, 30, 60]) {
+        mockApi.reminderSnooze.mockClear();
+        mockWindow.close.mockClear();
+        mockApi.reminderActiveAlert.mockResolvedValueOnce(
+          makeAlert({ fire_key: `fire-snooze-${minutes}`, title: `推迟测试 ${minutes}` }),
+        );
+        const view = render(<StrongAlertWindow />);
+        expect(await screen.findByText(`推迟测试 ${minutes}`)).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: `${minutes} 分钟` }));
+        await waitFor(() => {
+          expect(mockApi.reminderSnooze).toHaveBeenCalledWith(
+            `fire-snooze-${minutes}`,
+            "task-alert-1",
+            "2026-12-25",
+            "rem-1",
+            minutes,
+          );
+          expect(mockWindow.close).toHaveBeenCalled();
+        });
+        view.unmount();
       }
-    });
-    expect(await screen.findByText("站会提醒")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "完成任务" }));
-    await waitFor(() => {
-      expect(mockApi.taskComplete).toHaveBeenCalledWith("task-2");
-      expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
-        "fire-2",
-        "task-2",
-        "2026-12-25",
-        "rem-1",
+      // 4. Complete action hydrated via live onStrongAlert event
+      mockWindow.close.mockClear();
+      mockApi.reminderDismiss.mockClear();
+      mockApi.reminderActiveAlert.mockResolvedValueOnce(null);
+      mockApi.taskGet.mockResolvedValueOnce(makeTask("task-2", "站会提醒"));
+      const view2 = render(<StrongAlertWindow />);
+      await act(async () => {
+        for (const cb of listeners.strongAlert) {
+          cb(makeAlert({ fire_key: "fire-2", task_id: "task-2", title: "站会提醒" }));
+        }
+      });
+      expect(await screen.findByText("站会提醒")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "完成任务" }));
+      await waitFor(() => {
+        expect(mockApi.taskComplete).toHaveBeenCalledWith("task-2");
+        expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
+          "fire-2",
+          "task-2",
+          "2026-12-25",
+          "rem-1",
+        );
+        expect(mockWindow.close).toHaveBeenCalled();
+      });
+      view2.unmount();
+
+      // 5. Dismiss action
+      mockWindow.close.mockClear();
+      mockApi.reminderDismiss.mockClear();
+      mockApi.reminderActiveAlert.mockResolvedValueOnce(
+        makeAlert({ fire_key: "fire-3", task_id: "task-3", title: "喝水提醒" }),
       );
-      expect(mockWindow.close).toHaveBeenCalled();
-    });
-    view2.unmount();
+      render(<StrongAlertWindow />);
+      expect(await screen.findByText("喝水提醒")).toBeTruthy();
 
-    // Re-render and test Dismiss action
-    mockWindow.close.mockClear();
-    mockApi.reminderDismiss.mockClear();
-    mockApi.reminderActiveAlert.mockResolvedValueOnce(
-      makeAlert({ fire_key: "fire-3", task_id: "task-3", title: "喝水提醒" }),
-    );
-    render(<StrongAlertWindow />);
-    expect(await screen.findByText("喝水提醒")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "关闭提醒" }));
-    await waitFor(() => {
-      expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
-        "fire-3",
-        "task-3",
-        "2026-12-25",
-        "rem-1",
-      );
-      expect(mockWindow.close).toHaveBeenCalled();
-    });
+      fireEvent.click(screen.getByRole("button", { name: "关闭提醒" }));
+      await waitFor(() => {
+        expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
+          "fire-3",
+          "task-3",
+          "2026-12-25",
+          "rem-1",
+        );
+        expect(mockWindow.close).toHaveBeenCalled();
+      });
+    } finally {
+      setIntervalSpy.mockRestore();
+      if (origAudio === undefined) {
+        delete (window as unknown as { AudioContext?: unknown }).AudioContext;
+      } else {
+        Object.defineProperty(window, "AudioContext", {
+          configurable: true,
+          value: origAudio,
+        });
+      }
+    }
   });
 
   it("WidgetShell divides physical outerPosition and innerSize by scaleFactor before saving geometry", async () => {
@@ -538,122 +614,27 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     mockWindow.innerSize.mockResolvedValueOnce({ width: 510, height: 720 });
     mockWindow.scaleFactor.mockResolvedValueOnce(1.5);
 
-    await persistWidgetGeometry("today");
+    await persistWidgetGeometry("capsule");
 
-    expect(mockApi.widgetSaveGeometry).toHaveBeenCalledWith("today", 200, 100, 340, 480);
+    expect(mockApi.widgetSaveGeometry).toHaveBeenCalledWith("capsule", 200, 100, 340, 480);
 
     // Guards against invalid/zero scale or tiny minimized dimensions
     mockApi.widgetSaveGeometry.mockClear();
     mockWindow.outerPosition.mockResolvedValueOnce({ x: 0, y: 0 });
     mockWindow.innerSize.mockResolvedValueOnce({ width: 80, height: 40 });
     mockWindow.scaleFactor.mockResolvedValueOnce(1);
-    await persistWidgetGeometry("today");
+    await persistWidgetGeometry("capsule");
     expect(mockApi.widgetSaveGeometry).not.toHaveBeenCalled();
 
     render(
-      <WidgetShell kind="today" title="今日待办">
+      <WidgetShell kind="capsule" title="番茄胶囊">
         <div>内容</div>
       </WidgetShell>,
     );
     fireEvent.click(screen.getByRole("button", { name: "锁定到桌面" }));
     await waitFor(() => {
-      expect(mockApi.widgetSetLocked).toHaveBeenCalledWith("today", true);
+      expect(mockApi.widgetSetLocked).toHaveBeenCalledWith("capsule", true);
     });
-  });
-
-  it("CalendarWidget toggles between month grid and week strip", async () => {
-    mockApi.tasksList.mockResolvedValue([makeTask("c-1", "年度复盘")]);
-    mockApi.calendarRange.mockResolvedValue({
-      scheduled_items: [],
-      all_day_items: [
-        {
-          task_id: "c-1",
-          occurrence_key: "2026-12-25",
-          start_date: "2026-12-25",
-          start_at: null,
-          end_at: null,
-          status: "todo",
-          is_virtual: false,
-        },
-      ],
-      focus_sessions: [],
-      habit_strips: {},
-    });
-
-    render(<CalendarWidget />);
-    expect(await screen.findByTestId("widget-calendar-month")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "周" }));
-    expect(await screen.findByTestId("widget-calendar-week")).toBeTruthy();
-  });
-
-  it("HabitsWidget renders progress ring and checks in habits", async () => {
-    mockApi.habitsStatus.mockResolvedValue([
-      makeHabitStatus("h-1", "晨间喝水", "morning", { today_count: 0, completed: false }),
-      makeHabitStatus("h-2", "晚间阅读", "evening", { today_count: 1, completed: true }),
-    ]);
-
-    render(<HabitsWidget />);
-    expect(await screen.findByText("晨间喝水")).toBeTruthy();
-    expect(screen.getByText("1 / 2")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /晨间喝水/ }));
-    await waitFor(() => {
-      expect(mockApi.habitCheckin).toHaveBeenCalledWith("h-1", expect.any(String), 1);
-    });
-  });
-
-  it("TodayWidget marks only past multi-day tasks overdue and sorts mixed timed/untimed tasks deterministically", async () => {
-    const today = getLocalDateString();
-    const shiftDate = (days: number) => {
-      const [y, m, d] = today.split("-").map(Number);
-      const dt = new Date(y, m - 1, d + days);
-      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-    };
-
-    const ongoingMulti = makeTask("ongoing-multi", "进行中跨天任务", {
-      priority: "medium",
-      start_date: shiftDate(-2),
-      end_date: shiftDate(2),
-      start_at: null,
-      sort_order: 1,
-    });
-    const pastMulti = makeTask("past-multi", "过期跨天任务", {
-      priority: "low",
-      start_date: shiftDate(-5),
-      end_date: shiftDate(-1),
-      start_at: null,
-      sort_order: 2,
-    });
-    const lateTimed = makeTask("timed-late", "晚间评审", {
-      priority: "medium",
-      start_date: today,
-      end_date: today,
-      start_at: new Date(2026, 11, 25, 16, 0, 0).getTime(),
-      sort_order: 0,
-    });
-    const earlyTimed = makeTask("timed-early", "晨间对齐", {
-      priority: "medium",
-      start_date: today,
-      end_date: today,
-      start_at: new Date(2026, 11, 25, 9, 0, 0).getTime(),
-      sort_order: 3,
-    });
-
-    mockApi.tasksList.mockResolvedValueOnce([ongoingMulti, lateTimed, pastMulti, earlyTimed]);
-    render(<TodayWidget />);
-
-    await screen.findByText("进行中跨天任务");
-    const rows = screen.getAllByTestId(/^today-widget-row-/);
-    expect(rows.map((el) => el.getAttribute("data-testid"))).toEqual([
-      "today-widget-row-past-multi",
-      "today-widget-row-timed-early",
-      "today-widget-row-timed-late",
-      "today-widget-row-ongoing-multi",
-    ]);
-
-    expect(rows[0].textContent).toContain(`逾期 · ${shiftDate(-1)}`);
-    expect(rows[3].textContent).not.toContain("逾期");
   });
 
   it("PomodoroCapsule syncs remotely started 15-min long break kind and target duration", async () => {

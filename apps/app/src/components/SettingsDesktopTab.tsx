@@ -1,50 +1,56 @@
 import { useEffect, useState } from "react";
 import {
   BellRing,
-  Calendar,
   CheckCircle2,
-  CheckSquare,
   Lock,
   Power,
-  Repeat2,
   Sparkles,
   Timer,
   Unlock,
   X,
 } from "lucide-react";
-import { api, type ReminderMode, type WidgetRuntimeInfo } from "../lib/api";
+import {
+  api,
+  type DeviceReminderPolicy,
+  type ReminderMode,
+  type WidgetRuntimeInfo,
+} from "../lib/api";
 
 interface WidgetMeta {
-  kind: "today" | "calendar" | "habits" | "capsule";
+  kind: "capsule";
   label: string;
   description: string;
-  icon: typeof CheckSquare;
+  icon: typeof Timer;
 }
 
 const WIDGET_ITEMS: WidgetMeta[] = [
-  {
-    kind: "today",
-    label: "今日待办小部件",
-    description: "桌面置顶浏览今日待办并快速完成勾选",
-    icon: CheckSquare,
-  },
-  {
-    kind: "calendar",
-    label: "日历小部件",
-    description: "随时查看近期日程与全天任务安排",
-    icon: Calendar,
-  },
-  {
-    kind: "habits",
-    label: "习惯打卡小部件",
-    description: "在桌面温和完成每日习惯节律打卡",
-    icon: Repeat2,
-  },
   {
     kind: "capsule",
     label: "番茄悬浮胶囊",
     description: "跨窗口常驻显示当前专注计时与状态",
     icon: Timer,
+  },
+];
+
+const POLICY_OPTIONS: Array<{
+  value: DeviceReminderPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "all",
+    label: "全部提醒",
+    description: "轻提醒弹窗与强提醒/升级闹钟均正常生效",
+  },
+  {
+    value: "soft_only",
+    label: "仅轻提醒",
+    description: "将强提醒自动降级为单次轻提醒，不循环响铃",
+  },
+  {
+    value: "silent",
+    label: "仅同步不响铃",
+    description: "本机仅同步数据，不弹窗、不发通知、不响铃",
   },
 ];
 
@@ -55,12 +61,12 @@ function createDefaultWidgetState(kind: WidgetMeta["kind"]): WidgetRuntimeInfo {
     title: kind,
     open: false,
     locked: false,
-    opacity: 0.9,
-    blur_px: 16,
+    opacity: 0.92,
+    blur_px: 18,
     x: null,
     y: null,
-    width: 320,
-    height: 360,
+    width: 260,
+    height: 64,
   };
 }
 
@@ -71,6 +77,7 @@ function errorMessage(err: unknown): string {
 export function SettingsDesktopTab() {
   const [widgetMap, setWidgetMap] = useState<Record<string, WidgetRuntimeInfo>>({});
   const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [policy, setPolicy] = useState<DeviceReminderPolicy>("all");
   const [loading, setLoading] = useState(true);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -97,8 +104,12 @@ export function SettingsDesktopTab() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void Promise.all([api.widgetListState(), api.autostartGet()])
-      .then(([widgets, autostart]) => {
+    void Promise.all([
+      api.widgetListState(),
+      api.autostartGet(),
+      api.deviceReminderPolicyGet(),
+    ])
+      .then(([widgets, autostart, loadedPolicy]) => {
         if (cancelled) return;
         const nextMap: Record<string, WidgetRuntimeInfo> = {};
         for (const info of widgets) {
@@ -106,6 +117,7 @@ export function SettingsDesktopTab() {
         }
         setWidgetMap(nextMap);
         setAutostartEnabled(Boolean(autostart));
+        setPolicy(loadedPolicy);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -187,6 +199,22 @@ export function SettingsDesktopTab() {
     }
   }
 
+  async function handleSelectPolicy(next: DeviceReminderPolicy, label: string) {
+    const busyId = "policy";
+    addBusy(busyId);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const saved = await api.deviceReminderPolicySet(next);
+      setPolicy(saved);
+      setStatusMessage(`本机提醒策略已切换为「${label}」`);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      removeBusy(busyId);
+    }
+  }
+
   async function handleTestReminder(mode: ReminderMode) {
     const busyId = `remind:${mode}`;
     addBusy(busyId);
@@ -249,14 +277,14 @@ export function SettingsDesktopTab() {
         </div>
       )}
 
-      {/* Desktop widgets & floating capsule */}
+      {/* Floating Pomodoro capsule */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3
             className="text-xs font-semibold"
             style={{ color: "var(--text-primary)" }}
           >
-            桌面小部件与悬浮胶囊
+            桌面悬浮胶囊
           </h3>
           {loading && (
             <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
@@ -265,7 +293,7 @@ export function SettingsDesktopTab() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5">
           {WIDGET_ITEMS.map((item) => {
             const Icon = item.icon;
             const info = widgetMap[item.kind] ?? createDefaultWidgetState(item.kind);
@@ -450,6 +478,65 @@ export function SettingsDesktopTab() {
         </div>
       </section>
 
+      {/* Device-local Reminder Policy */}
+      <section
+        className="space-y-2.5 pt-4"
+        style={{ borderTop: "1px solid var(--border-subtle)" }}
+      >
+        <div>
+          <h3
+            className="text-xs font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            本机提醒策略
+          </h3>
+          <p
+            className="mt-0.5 text-[0.6875rem]"
+            style={{ color: "var(--text-tertiary)" }}
+          >
+            仅影响当前设备，不会同步到其他设备
+          </p>
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="本机提醒策略"
+          className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+        >
+          {POLICY_OPTIONS.map((opt) => {
+            const active = policy === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={loading || busyKeys.has("policy")}
+                onClick={() => void handleSelectPolicy(opt.value, opt.label)}
+                className="dida-transition flex flex-col items-start gap-1 border p-3 text-left disabled:opacity-50"
+                style={{
+                  borderRadius: "var(--radius-control)",
+                  borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                  backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                }}
+              >
+                <span
+                  className="text-xs font-semibold"
+                  style={{ color: active ? "var(--accent)" : "var(--text-primary)" }}
+                >
+                  {opt.label}
+                </span>
+                <span
+                  className="text-[0.6875rem] leading-snug"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  {opt.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Reminder Test */}
       <section
         className="space-y-2.5 pt-4"
@@ -468,7 +555,7 @@ export function SettingsDesktopTab() {
               className="mt-0.5 text-[0.6875rem]"
               style={{ color: "var(--text-tertiary)" }}
             >
-              立即测试系统通知（轻提醒）与置顶闹钟弹窗（强提醒）
+              轻提醒与强提醒均会弹出交互式提醒卡片（支持一键开始专注与 10/20/30/60 分钟推迟）
             </p>
           </div>
           <div className="flex items-center gap-2">
