@@ -106,6 +106,18 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
 - `dida backup export [--out <PATH>] --json` — Export all synced domain data to lossless JSON. Prints raw JSON (inside `data.json` when `--json` is set) to stdout, or writes directly to `--out <PATH>` (creating parent directories as needed; JSON envelope `data` returns `{ "path", "bytes" }`).
 - `dida backup restore --file <PATH> [--mode merge|replace] --json` — Restore a lossless JSON backup into the database (`merge` by default; `replace` overwrites existing data). Returns counts for `folders`, `lists`, `tasks`, `habits`, `habit_logs`, `focus_sessions`, and `theme_restored`.
 
+## Sync Commands (`dida sync`)
+
+- `dida sync status --json` — Show local `device_id`, `vault_fingerprint`, `latest_seq`, LAN server/pairing status, paired devices, and sanitized WebDAV config.
+- `dida sync recovery-code [--show | --import <CODE>] --json` — Inspect the vault fingerprint, reveal the `DIDA1-...` recovery code (`--show`), or replace the vault key from an existing recovery code (`--import <CODE>`).
+- `dida sync devices [--all | --revoke <DEVICE_ID>] --json` — List paired LAN devices (`--all` includes revoked entries) or revoke authorization for `<DEVICE_ID>`.
+- `dida sync lan discover [--timeout-ms <MS>] --json` — Discover DidaLike LAN sync hosts advertising `_didalike._tcp.local.` via mDNS (default timeout `1500` ms).
+- `dida sync lan pair --host <HOST:PORT> --code <6DIGIT> [--secret <SECRET>] [--name <NAME>] [--platform <PLATFORM>] --json` — Pair with a LAN sync host using a 6-digit pairing code (and optional shared pairing secret).
+- `dida sync lan sync [--host <HOST:PORT>] --json` — Run an immediate bidirectional encrypted sync with the paired LAN host.
+- `dida sync webdav config [--enable|--disable] [--url <URL>] [--username <U>] [--password <P>|--clear-password] [--root <PATH>] [--interval <SEC>] --json` — Configure WebDAV encrypted fallback sync (preserves the stored password unless replaced with `--password` or removed with `--clear-password`).
+- `dida sync webdav test --json` — Verify WebDAV connectivity and credentials against the configured endpoint.
+- `dida sync now --json` — Run enabled LAN and/or WebDAV sync immediately.
+
 ## Atomic Batch Format (`dida batch --file <PATH> | --stdin`)
 
 Provide either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. Fields omitted on `add` default cleanly (`notes_md: ""`, `priority: "none"`, `is_all_day: false`, `sort_order: 0`, `tags: []`, `reminders: []`). Timestamps (`start_at`, `end_at`) in `add`, `update.patch`, and `reschedule` accept either integer epoch milliseconds or RFC3339 / local datetime strings resolved with `--tz`. In `update.patch`, omitting a nullable field leaves it unchanged while passing explicit `null` clears it (`parent_task_id`, `list_id`, `quadrant_override`, `start_date`, `end_date`, `start_at`, `end_at`, `timezone`, `recurrence_rule_json`), and `recurrence_rule_json` is validated as a `RecurrenceRule` in both `add` and `update`.
