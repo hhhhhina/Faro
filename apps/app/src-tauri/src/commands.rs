@@ -575,13 +575,23 @@ pub fn theme_get(state: State<'_, AppState>) -> Result<ThemeConfig, String> {
     ThemeRepo::load_theme(&state.db).map_err(err_to_string)
 }
 
+fn persist_theme_and_notify(
+    db: &DidaDb,
+    sync_service: &SyncService,
+    config: &ThemeConfig,
+) -> Result<ThemeConfig, String> {
+    let saved = ThemeRepo::save_theme(db, config).map_err(err_to_string)?;
+    sync_service.notify_local_change();
+    Ok(saved)
+}
+
 #[tauri::command]
 pub fn theme_save(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ThemeConfig,
 ) -> Result<ThemeConfig, String> {
-    let saved = ThemeRepo::save_theme(&state.db, &config).map_err(err_to_string)?;
+    let saved = persist_theme_and_notify(&state.db, &state.sync_service, &config)?;
     let _ = app.emit("dida://widget-style-changed", ());
     Ok(saved)
 }
@@ -600,7 +610,7 @@ pub fn theme_import_json(
     raw: String,
 ) -> Result<ThemeConfig, String> {
     let cfg = ThemeConfig::import_json(&raw).map_err(err_to_string)?;
-    let saved = ThemeRepo::save_theme(&state.db, &cfg).map_err(err_to_string)?;
+    let saved = persist_theme_and_notify(&state.db, &state.sync_service, &cfg)?;
     let _ = app.emit("dida://widget-style-changed", ());
     Ok(saved)
 }
@@ -1000,12 +1010,11 @@ pub async fn sync_webdav_sync_now(
     state: State<'_, AppState>,
 ) -> Result<WebDavSyncSummary, String> {
     let db = Arc::clone(&state.db);
-    let cfg = WebDavConfigRepo::load(&db).map_err(err_to_string)?;
-    let summary = tauri::async_runtime::spawn_blocking(move || {
-        WebDavSyncAdapter::sync_now(&db, &cfg).map_err(err_to_string)
-    })
-    .await
-    .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
+    let sync_service = Arc::clone(&state.sync_service);
+    let summary =
+        tauri::async_runtime::spawn_blocking(move || sync_service.webdav_sync_now(&db))
+            .await
+            .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
     if summary.applied_ops > 0 {
         emit_data_changed(&app);
     }
@@ -1015,7 +1024,86 @@ pub async fn sync_webdav_sync_now(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dida_core::TaskView;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use dida_core::{LanSyncClient, TaskView};
+
+    #[test]
+    fn persist_theme_and_notify_pushes_theme_change_live_over_ws() {
+        let host_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let service = SyncService::start_with_bind_addr(
+            Arc::clone(&host_db),
+            "127.0.0.1:0",
+            false,
+            false,
+            Arc::new(|| {}),
+        );
+
+        let port = service.lan_port().expect("LAN server must bind loopback");
+        let host_addr = format!("127.0.0.1:{port}");
+        let pairing = service.start_pairing().expect("start_pairing must succeed");
+        let paired = LanSyncClient::pair_with_host(
+            &client_db,
+            &host_addr,
+            &pairing.code_6,
+            None,
+            "Theme Test Client",
+            "android",
+        )
+        .expect("pair_with_host must succeed");
+
+        let client_applied = Arc::new(AtomicUsize::new(0));
+        let client_cb = Arc::clone(&client_applied);
+        let mut ws = LanSyncClient::connect_ws(
+            Arc::clone(&client_db),
+            &host_addr,
+            &paired.device_token,
+            Arc::new(move || {
+                client_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .expect("connect_ws must succeed");
+
+        let reg_deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < reg_deadline {
+            if service
+                .status(&host_db)
+                .unwrap()
+                .lan
+                .connected_ws_devices
+                .iter()
+                .any(|id| id == client_db.device_id())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let mut updated = ThemeRepo::load_theme(&host_db).unwrap();
+        updated.accent_color = "#123456".to_string();
+        persist_theme_and_notify(&host_db, &service, &updated).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut received = false;
+        while Instant::now() < deadline {
+            if client_applied.load(Ordering::SeqCst) > 0
+                && ThemeRepo::load_theme(&client_db).unwrap().accent_color == "#123456"
+            {
+                received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            received,
+            "WS client must receive live theme_config sync op within 1s"
+        );
+
+        ws.close();
+        service.shutdown();
+    }
 
     #[test]
     fn update_patches_distinguish_omitted_from_explicit_null() {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use dida_core::{
     DeviceRegistry, DidaDb, DidaError, LanSyncServer, LanSyncServerConfig, LanSyncStatus,
     PairedDevice, PairingSessionPublic, SyncEngine, VaultCrypto, WebDavConfig, WebDavConfigRepo,
-    WebDavPublicConfig, WebDavSyncAdapter, MDNS_SERVICE_TYPE,
+    WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary, MDNS_SERVICE_TYPE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,26 @@ pub fn resolve_webdav_config(
     })
 }
 
+fn run_webdav_serialized<F, R>(sync_lock: &Mutex<()>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let _guard = sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+fn try_run_webdav_tick<F, R>(sync_lock: &Mutex<()>, f: F) -> Option<R>
+where
+    F: FnOnce() -> R,
+{
+    let _guard = match sync_lock.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    Some(f())
+}
+
 struct WebDavWorker {
     stop_state: Arc<(Mutex<bool>, Condvar)>,
     handle: Option<JoinHandle<()>>,
@@ -91,6 +111,7 @@ impl WebDavWorker {
     fn start(
         db: Arc<DidaDb>,
         lan: Arc<Mutex<Option<LanSyncServer>>>,
+        webdav_sync_lock: Arc<Mutex<()>>,
         on_remote_applied: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Self> {
         let stop_state = Arc::new((Mutex::new(false), Condvar::new()));
@@ -133,7 +154,12 @@ impl WebDavWorker {
                     }
 
                     last_attempt = Instant::now();
-                    match WebDavSyncAdapter::sync_now(&db, &cfg) {
+                    let Some(sync_result) = try_run_webdav_tick(&webdav_sync_lock, || {
+                        WebDavSyncAdapter::sync_now(&db, &cfg)
+                    }) else {
+                        continue;
+                    };
+                    match sync_result {
                         Ok(summary) => {
                             if summary.applied_ops > 0 {
                                 (on_remote_applied)();
@@ -172,6 +198,7 @@ impl WebDavWorker {
 
 pub struct SyncService {
     lan: Arc<Mutex<Option<LanSyncServer>>>,
+    webdav_sync_lock: Arc<Mutex<()>>,
     webdav_worker: Mutex<Option<WebDavWorker>>,
 }
 
@@ -184,6 +211,7 @@ impl SyncService {
         if !enable_daemons {
             return Self {
                 lan: Arc::new(Mutex::new(None)),
+                webdav_sync_lock: Arc::new(Mutex::new(())),
                 webdav_worker: Mutex::new(None),
             };
         }
@@ -213,17 +241,31 @@ impl SyncService {
             Arc::clone(&on_remote_applied),
         );
         let lan = Arc::new(Mutex::new(lan_server));
+        let webdav_sync_lock = Arc::new(Mutex::new(()));
 
         let worker = if enable_webdav_loop {
-            WebDavWorker::start(db, Arc::clone(&lan), on_remote_applied)
+            WebDavWorker::start(
+                db,
+                Arc::clone(&lan),
+                Arc::clone(&webdav_sync_lock),
+                on_remote_applied,
+            )
         } else {
             None
         };
 
         Self {
             lan,
+            webdav_sync_lock,
             webdav_worker: Mutex::new(worker),
         }
+    }
+
+    pub fn webdav_sync_now(&self, db: &DidaDb) -> Result<WebDavSyncSummary, String> {
+        run_webdav_serialized(&self.webdav_sync_lock, || {
+            let cfg = WebDavConfigRepo::load(db).map_err(err_to_string)?;
+            WebDavSyncAdapter::sync_now(db, &cfg).map_err(err_to_string)
+        })
     }
 
     pub fn lan_port(&self) -> Option<u16> {
@@ -693,5 +735,60 @@ mod tests {
         assert!(service.status(&db).unwrap().lan.running);
         service.shutdown();
         drop(blocker);
+    }
+
+    #[test]
+    fn webdav_sync_lock_serializes_concurrent_runs_and_skips_worker_tick_when_held() {
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let service = SyncService::start_with_bind_addr(
+            Arc::clone(&db),
+            "127.0.0.1:0",
+            false,
+            true,
+            Arc::new(|| {}),
+        );
+
+        // When a manual sync holds webdav_sync_lock, worker try_lock skips the tick.
+        let held = service.webdav_sync_lock.lock().unwrap();
+        let skipped = try_run_webdav_tick(&service.webdav_sync_lock, || 42usize);
+        assert_eq!(skipped, None);
+        drop(held);
+
+        let ran = try_run_webdav_tick(&service.webdav_sync_lock, || 42usize);
+        assert_eq!(ran, Some(42));
+
+        // Concurrent serialized runs must never overlap (max_active == 1).
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let total_runs = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let lock = Arc::clone(&service.webdav_sync_lock);
+            let active = Arc::clone(&active);
+            let max_active = Arc::clone(&max_active);
+            let total_runs = Arc::clone(&total_runs);
+            handles.push(thread::spawn(move || {
+                run_webdav_serialized(&lock, || {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(40));
+                    total_runs.fetch_add(1, Ordering::SeqCst);
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(total_runs.load(Ordering::SeqCst), 2);
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+        let shutdown_start = Instant::now();
+        service.shutdown();
+        assert!(
+            shutdown_start.elapsed() < Duration::from_secs(1),
+            "WebDAV worker shutdown must return promptly"
+        );
+        assert!(!service.status(&db).unwrap().lan.running);
     }
 }
