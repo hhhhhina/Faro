@@ -695,4 +695,163 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
       expect(syncBtn.disabled).toBe(false);
     });
   });
+
+  it("SettingsSyncTab polls every 2s during active pairing, dismisses QR on completion, and supports manual refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.setSystemTime(new Date("2026-12-25T10:00:00+08:00"));
+
+    const activeSession = makePairingSession({
+      session_id: "pair-live-1",
+      code_6: "774411",
+      expires_at_ms: Date.now() + 180_000,
+    });
+    const newPhone = makePairedDevice({
+      device_id: "dev-android-new",
+      device_name: "OnePlus 13",
+      platform: "android",
+    });
+
+    mockApi.syncStatus
+      // Initial mount
+      .mockResolvedValueOnce(makeSyncStatus({ paired_devices: [] }))
+      // 1st poll (2s): pairing still active
+      .mockResolvedValueOnce(
+        makeSyncStatus({
+          paired_devices: [],
+          lan: {
+            running: true,
+            port: 19456,
+            host_addresses: ["192.168.1.24"],
+            mdns_service: "_didalike._tcp.local.",
+            mdns_active: true,
+            connected_ws_devices: [],
+            active_pairing: activeSession,
+          },
+        }),
+      )
+      // 2nd poll (4s): host consumed pairing -> active_pairing is null & new device paired!
+      .mockResolvedValueOnce(
+        makeSyncStatus({
+          paired_devices: [newPhone],
+          lan: {
+            running: true,
+            port: 19456,
+            host_addresses: ["192.168.1.24"],
+            mdns_service: "_didalike._tcp.local.",
+            mdns_active: true,
+            connected_ws_devices: ["dev-android-new"],
+            active_pairing: null,
+          },
+        }),
+      )
+      // Manual refresh button click
+      .mockResolvedValueOnce(
+        makeSyncStatus({
+          paired_devices: [
+            newPhone,
+            makePairedDevice({
+              device_id: "dev-ipad-manual",
+              device_name: "iPad Air",
+              platform: "ios",
+            }),
+          ],
+        }),
+      );
+    mockApi.syncPairingStart.mockResolvedValueOnce(activeSession);
+
+    render(<SettingsSyncTab />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const lanSection = screen.getByTestId("lan-sync-section");
+    const devicesSection = screen.getByTestId("paired-devices-section");
+    expect(devicesSection.textContent).toContain("暂无已配对设备");
+
+    // Start pairing -> QR & code appear
+    await act(async () => {
+      fireEvent.click(within(lanSection).getByRole("button", { name: /生成配对二维码/ }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(lanSection).getByRole("img", { name: "设备配对二维码" })).toBeTruthy();
+    expect(lanSection.textContent).toContain("774411");
+
+    // After 2s: 1st poll runs, pairing still active so QR stays visible
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(2);
+    expect(within(lanSection).getByRole("img", { name: "设备配对二维码" })).toBeTruthy();
+
+    // After another 2s: 2nd poll picks up completed pairing -> QR auto-dismisses & new device appears!
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(3);
+    expect(within(lanSection).queryByRole("img", { name: "设备配对二维码" })).toBeNull();
+    expect(devicesSection.textContent).toContain("OnePlus 13");
+
+    // Polling stops once pairing is dismissed
+    await act(async () => {
+      vi.advanceTimersByTime(6_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(3);
+
+    // Clicking manual 刷新 button refreshes sync status immediately
+    await act(async () => {
+      fireEvent.click(within(lanSection).getByRole("button", { name: "刷新同步状态" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(4);
+    expect(devicesSection.textContent).toContain("iPad Air");
+  });
+
+  it("SettingsSyncTab keeps interval draft editable without snapping to 0 and refreshes last_error on Sync Now failure", async () => {
+    mockApi.syncStatus
+      .mockResolvedValueOnce(makeSyncStatus())
+      .mockResolvedValueOnce(
+        makeSyncStatus({
+          webdav: makeWebDavConfig({
+            last_error: "WebDAV 401 Unauthorized",
+          }),
+        }),
+      );
+    mockApi.syncWebdavSyncNow.mockRejectedValueOnce(new Error("WebDAV 401 Unauthorized"));
+
+    render(<SettingsSyncTab />);
+    const webdavSection = await screen.findByTestId("webdav-sync-section");
+    await waitFor(() => {
+      expect(mockApi.syncStatus).toHaveBeenCalledTimes(1);
+    });
+
+    // Clearing the interval input keeps draft empty until blur (never snaps to 0)
+    const intervalInput = within(webdavSection).getByLabelText("自动同步间隔") as HTMLInputElement;
+    fireEvent.change(intervalInput, { target: { value: "" } });
+    expect(intervalInput.value).toBe("");
+
+    // Blurring empty draft restores default 300; blurring below min clamps to 30
+    fireEvent.blur(intervalInput);
+    expect(intervalInput.value).toBe("300");
+
+    fireEvent.change(intervalInput, { target: { value: "10" } });
+    expect(intervalInput.value).toBe("10");
+    fireEvent.blur(intervalInput);
+    expect(intervalInput.value).toBe("30");
+
+    // Failing Sync Now refreshes status so webdav.last_error displays immediately
+    fireEvent.click(within(webdavSection).getByRole("button", { name: "立即同步" }));
+    await waitFor(() => {
+      expect(mockApi.syncStatus).toHaveBeenCalledTimes(2);
+      expect(webdavSection.textContent).toContain("上次错误：WebDAV 401 Unauthorized");
+    });
+  });
 });

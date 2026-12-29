@@ -2,17 +2,19 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use dida_core::{execute_ipc_command, CliEnvelope, DidaDb, HolidayCalendar, IpcExecRequest};
+use dida_core::{
+    execute_ipc_command, CliEnvelope, DidaDb, HolidayCalendar, IpcCommand, IpcExecRequest,
+};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-const CONN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const CONN_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ impl IpcServer {
         ipc_file_path: PathBuf,
         db: Arc<DidaDb>,
         cal: Arc<HolidayCalendar>,
+        webdav_sync_lock: Arc<Mutex<()>>,
         on_mutated: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -80,10 +83,18 @@ impl IpcServer {
                     let expected = token_worker.clone();
                     let db_ref = Arc::clone(&db);
                     let cal_ref = Arc::clone(&cal);
+                    let sync_lock_ref = Arc::clone(&webdav_sync_lock);
                     let cb_ref = Arc::clone(&on_mutated);
 
                     thread::spawn(move || {
-                        let _ = handle_connection(stream, &expected, &db_ref, &cal_ref, &cb_ref);
+                        let _ = handle_connection(
+                            stream,
+                            &expected,
+                            &db_ref,
+                            &cal_ref,
+                            &sync_lock_ref,
+                            &cb_ref,
+                        );
                     });
                 }
             });
@@ -204,6 +215,7 @@ fn handle_connection(
     expected_token: &str,
     db: &Arc<DidaDb>,
     cal: &Arc<HolidayCalendar>,
+    webdav_sync_lock: &Arc<Mutex<()>>,
     on_mutated: &Arc<dyn Fn() + Send + Sync>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(CONN_IO_TIMEOUT))?;
@@ -253,7 +265,12 @@ fn handle_connection(
                 }
             };
 
-            let outcome = execute_ipc_command(db, cal, exec_req.command);
+            let outcome = if matches!(exec_req.command, IpcCommand::SyncNow) {
+                let _guard = webdav_sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+                execute_ipc_command(db, cal, exec_req.command)
+            } else {
+                execute_ipc_command(db, cal, exec_req.command)
+            };
 
             if outcome.mutated {
                 on_mutated();
@@ -569,6 +586,7 @@ mod tests {
             ipc_path.clone(),
             Arc::clone(&db),
             Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
             Arc::new(move || {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -730,6 +748,7 @@ mod tests {
             ipc_path.clone(),
             Arc::clone(&db),
             Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
             Arc::new(move || {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -821,6 +840,7 @@ mod tests {
             ipc_path.clone(),
             Arc::clone(&db),
             Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
             Arc::new(move || {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -861,6 +881,53 @@ mod tests {
             "expected recurrence_rule_json cleared to None"
         );
         assert_eq!(updated.notes_md, "keep notes");
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_server_serializes_sync_now_with_webdav_sync_lock() {
+        let ipc_path = temp_ipc_path("sync-now-lock");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let sync_lock = Arc::new(Mutex::new(()));
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::clone(&sync_lock),
+            Arc::new(|| {}),
+        )
+        .unwrap();
+
+        let held = sync_lock.lock().unwrap();
+        let port = server.port();
+        let token = server.token().to_string();
+        let start = std::time::Instant::now();
+
+        let handle = std::thread::spawn(move || {
+            let req = IpcExecRequest {
+                command: IpcCommand::SyncNow,
+            };
+            let bytes = serde_json::to_vec(&req).unwrap();
+            let (status, body) = send_raw_http(port, "POST", "/v1/exec", Some(&token), Some(&bytes));
+            (status, body, start.elapsed())
+        });
+
+        // Hold lock for 120ms so SyncNow must block until release.
+        std::thread::sleep(Duration::from_millis(120));
+        drop(held);
+
+        let (status, body, elapsed) = handle.join().unwrap();
+        assert_eq!(status, 200);
+        let env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert!(!env.ok, "unconfigured SyncNow returns validation error envelope");
+        assert!(
+            elapsed >= Duration::from_millis(100),
+            "SyncNow must wait for webdav_sync_lock before executing, elapsed={elapsed:?}"
+        );
 
         drop(server);
         let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());

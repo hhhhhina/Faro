@@ -27,6 +27,57 @@ pub struct SyncApplyReport {
     pub rejected_ops: usize,
     pub max_hlc_seen: i64,
     pub affected_entities: usize,
+    #[serde(default)]
+    pub inserted_seq_range: Option<(i64, i64)>,
+}
+
+pub(crate) fn seq_in_ranges(seq: i64, ranges: &[(i64, i64)]) -> bool {
+    ranges.iter().any(|&(lo, hi)| seq >= lo && seq <= hi)
+}
+
+pub(crate) fn merge_excluded_ranges(ranges: &mut Vec<(i64, i64)>, new_range: Option<(i64, i64)>) {
+    if let Some((lo, hi)) = new_range {
+        if lo <= hi {
+            ranges.push((lo, hi));
+        }
+    }
+    ranges.retain(|&(lo, hi)| lo <= hi);
+    ranges.sort_unstable();
+
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
+    for (lo, hi) in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if lo <= last.1.saturating_add(1) {
+                last.1 = last.1.max(hi);
+                continue;
+            }
+        }
+        merged.push((lo, hi));
+    }
+    *ranges = merged;
+}
+
+pub(crate) fn compact_excluded_ranges(
+    cursor: &mut i64,
+    ranges: &mut Vec<(i64, i64)>,
+    new_range: Option<(i64, i64)>,
+) {
+    merge_excluded_ranges(ranges, new_range);
+    let mut idx = 0;
+    while idx < ranges.len() {
+        let (lo, hi) = ranges[idx];
+        if hi <= *cursor {
+            idx += 1;
+        } else if lo <= cursor.saturating_add(1) {
+            *cursor = (*cursor).max(hi);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if idx > 0 {
+        ranges.drain(..idx);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -373,6 +424,12 @@ impl SyncEngine {
         let report = db.with_immediate_tx(|tx| {
             tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
 
+            let seq_before: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(rowid), 0) FROM sync_ops",
+                [],
+                |r| r.get(0),
+            )?;
+
             let mut report = SyncApplyReport::default();
             let mut affected_set: HashSet<(String, String)> = HashSet::new();
 
@@ -403,6 +460,14 @@ impl SyncEngine {
 
             if report.applied > 0 {
                 null_dangling_optional_fks(tx)?;
+                let seq_after: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM sync_ops",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if seq_after > seq_before {
+                    report.inserted_seq_range = Some((seq_before + 1, seq_after));
+                }
             }
 
             report.affected_entities = affected_set.len();
@@ -498,7 +563,11 @@ fn apply_single_op_with_savepoint(tx: &Transaction<'_>, op: &SyncOpRecord) -> Re
 }
 
 fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome> {
-    if op.op_id.trim().is_empty() || op.device_id.trim().is_empty() || op.entity_id.is_empty() {
+    if op.op_id.trim().is_empty()
+        || op.device_id.trim().is_empty()
+        || op.entity_id.is_empty()
+        || op.hlc_ts == i64::MAX
+    {
         return Ok(OpOutcome::Rejected);
     }
 
@@ -679,20 +748,16 @@ fn resolve_pk_and_validate_parents(
             )))
         }
         "task_reminder" => {
-            let task_id = patch
-                .get("task_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| {
-                    tx.query_row(
+            let task_id = match patch.get("task_id").and_then(Value::as_str) {
+                Some(id) => Some(id.to_string()),
+                None => tx
+                    .query_row(
                         "SELECT task_id FROM task_reminders WHERE id = ?1",
                         [op.entity_id.as_str()],
                         |r| r.get::<_, String>(0),
                     )
-                    .optional()
-                    .ok()
-                    .flatten()
-                });
+                    .optional()?,
+            };
             let Some(task_id) = task_id else {
                 return Ok(None);
             };
@@ -1203,7 +1268,7 @@ fn null_dangling_optional_fks(tx: &Transaction<'_>) -> Result<()> {
          WHERE folder_id IS NOT NULL AND folder_id NOT IN (SELECT id FROM list_folders);
          UPDATE tasks SET list_id = NULL
          WHERE list_id IS NOT NULL AND list_id NOT IN (SELECT id FROM lists);
-         UPDATE tasks SET parent_task_id = NULL
+         UPDATE tasks SET parent_task_id = NULL, root_task_id = NULL, depth = 0
          WHERE parent_task_id IS NOT NULL AND parent_task_id NOT IN (SELECT id FROM tasks);
          UPDATE tasks SET root_task_id = NULL
          WHERE root_task_id IS NOT NULL AND root_task_id NOT IN (SELECT id FROM tasks);
@@ -2312,5 +2377,171 @@ mod tests {
             )
             .unwrap();
         assert_eq!(still_active, None);
+    }
+
+    #[test]
+    fn theme_config_revives_cleanly_after_replace_backup_tombstone_on_synced_peer() {
+        use crate::io::{import_full_backup_json, BackupRestoreMode};
+
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+
+        // 1. Device A sets an initial theme and syncs to Device B.
+        let initial_theme = ThemeConfig::from_preset("obsidian-dark").unwrap();
+        ThemeRepo::save_theme(&db_a, &initial_theme).unwrap();
+        let (ops1, cur1) = SyncEngine::list_ops_since(&db_a, 0, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops1).unwrap();
+        assert_eq!(ThemeRepo::load_theme(&db_b).unwrap(), initial_theme);
+
+        // 2. Device A performs Replace restore with theme_config: null -> emits tombstone.
+        let empty_backup = json!({
+            "schema_version": 1,
+            "exported_at_ms": 1_700_000_000_000i64,
+            "folders": [],
+            "lists": [],
+            "tasks": [],
+            "tags": [],
+            "task_tags": [],
+            "task_reminders": [],
+            "task_occurrences": [],
+            "habits": [],
+            "habit_logs": [],
+            "focus_sessions": [],
+            "theme_config": null
+        })
+        .to_string();
+        import_full_backup_json(&db_a, &empty_backup, BackupRestoreMode::Replace).unwrap();
+        let (ops2, cur2) = SyncEngine::list_ops_since(&db_a, cur1, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops2).unwrap();
+
+        // Device B's theme_config row is tombstoned -> load_theme falls back to default.
+        let deleted_at_b: Option<i64> = db_b
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM app_meta WHERE key = ?1",
+                [THEME_CONFIG_META_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(deleted_at_b.is_some());
+        assert_eq!(ThemeRepo::load_theme(&db_b).unwrap(), ThemeConfig::default());
+
+        // 3. Device A saves a new theme -> sync op MUST include deleted_at: null to revive row on B!
+        let revived_theme = ThemeConfig::from_preset("sage-glass").unwrap();
+        ThemeRepo::save_theme(&db_a, &revived_theme).unwrap();
+        let (ops3, cur3) = SyncEngine::list_ops_since(&db_a, cur2, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops3).unwrap();
+
+        let deleted_at_after: Option<i64> = db_b
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM app_meta WHERE key = ?1",
+                [THEME_CONFIG_META_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted_at_after, None);
+        assert_eq!(ThemeRepo::load_theme(&db_b).unwrap(), revived_theme);
+
+        // 4. Also verify backup Replace with theme_config: Some revives after another tombstone.
+        import_full_backup_json(&db_a, &empty_backup, BackupRestoreMode::Replace).unwrap();
+        let (ops4, cur4) = SyncEngine::list_ops_since(&db_a, cur3, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops4).unwrap();
+        assert_eq!(ThemeRepo::load_theme(&db_b).unwrap(), ThemeConfig::default());
+
+        let warm_theme = ThemeConfig::from_preset("warm-paper").unwrap();
+        let themed_backup = json!({
+            "schema_version": 1,
+            "exported_at_ms": 1_700_000_000_100i64,
+            "folders": [],
+            "lists": [],
+            "tasks": [],
+            "tags": [],
+            "task_tags": [],
+            "task_reminders": [],
+            "task_occurrences": [],
+            "habits": [],
+            "habit_logs": [],
+            "focus_sessions": [],
+            "theme_config": warm_theme
+        })
+        .to_string();
+        import_full_backup_json(&db_a, &themed_backup, BackupRestoreMode::Replace).unwrap();
+        let (ops5, _) = SyncEngine::list_ops_since(&db_a, cur4, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops5).unwrap();
+        assert_eq!(ThemeRepo::load_theme(&db_b).unwrap(), warm_theme);
+    }
+
+    #[test]
+    fn rejects_i64_max_hlc_and_resets_root_and_depth_when_nulling_dangling_parent() {
+        let db = DidaDb::open_in_memory().unwrap();
+
+        // 1. hlc_ts == i64::MAX must be rejected so HLC can never overflow.
+        let max_hlc_op = mk_op(
+            "op-max-hlc",
+            "dev-a",
+            "task",
+            "task-max-hlc",
+            json!({
+                "id": "task-max-hlc",
+                "title": "Overflow attempt",
+                "notes_md": "",
+                "priority": 0,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 100,
+                "updated_at": 100,
+                "deleted_at": null
+            }),
+            i64::MAX,
+        );
+        let rep = SyncEngine::apply_remote_ops(&db, &[max_hlc_op]).unwrap();
+        assert_eq!(rep.applied, 0);
+        assert_eq!(rep.rejected_ops, 1);
+        assert_eq!(rep.inserted_seq_range, None);
+        assert!(TaskRepo::get(&db, "task-max-hlc").is_err());
+
+        // 2. Dangling parent_task_id nulls parent_task_id, root_task_id, AND resets depth = 0.
+        let orphan_subtask = mk_op(
+            "op-orphan-sub",
+            "dev-a",
+            "task",
+            "task-orphan-sub",
+            json!({
+                "id": "task-orphan-sub",
+                "parent_task_id": "missing-parent",
+                "root_task_id": "missing-root",
+                "depth": 2,
+                "title": "Orphan child",
+                "notes_md": "",
+                "priority": 0,
+                "status": "todo",
+                "is_all_day": false,
+                "sort_order": 0,
+                "created_at": 100,
+                "updated_at": 100,
+                "deleted_at": null
+            }),
+            100,
+        );
+        let rep2 = SyncEngine::apply_remote_ops(&db, &[orphan_subtask]).unwrap();
+        assert_eq!(rep2.applied, 1);
+        assert_eq!(rep2.inserted_seq_range, Some((1, 1)));
+        let task = TaskRepo::get(&db, "task-orphan-sub").unwrap();
+        assert_eq!(task.parent_task_id, None);
+        assert_eq!(task.root_task_id, None);
+        assert_eq!(task.depth, 0);
+
+        // 3. Excluded range compaction sanity.
+        let mut cursor = 10;
+        let mut ranges = Vec::new();
+        compact_excluded_ranges(&mut cursor, &mut ranges, Some((12, 14)));
+        assert_eq!(cursor, 10);
+        assert_eq!(ranges, vec![(12, 14)]);
+        compact_excluded_ranges(&mut cursor, &mut ranges, Some((11, 11)));
+        assert_eq!(cursor, 14);
+        assert!(ranges.is_empty());
     }
 }

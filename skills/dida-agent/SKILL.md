@@ -108,7 +108,7 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
 
 ## Sync Commands (`dida sync`)
 
-- `dida sync status --json` — Show local `device_id`, `vault_fingerprint`, `latest_seq`, LAN server/pairing status, paired devices, and sanitized WebDAV config.
+- `dida sync status --json` — Show local `device_id`, `vault_fingerprint`, `latest_seq`, `paired_devices_count`, `lan_client` pairing status, and sanitized `webdav` config (use `dida sync devices --json` to list individual paired devices).
 - `dida sync recovery-code [--show | --import <CODE>] --json` — Inspect the vault fingerprint, reveal the `DIDA1-...` recovery code (`--show`), or replace the vault key from an existing recovery code (`--import <CODE>`).
 - `dida sync devices [--all | --revoke <DEVICE_ID>] --json` — List paired LAN devices (`--all` includes revoked entries) or revoke authorization for `<DEVICE_ID>`.
 - `dida sync lan discover [--timeout-ms <MS>] --json` — Discover DidaLike LAN sync hosts advertising `_didalike._tcp.local.` via mDNS (default timeout `1500` ms).

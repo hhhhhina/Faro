@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
+use crate::sync::webdav::{
+    WEBDAV_EXCLUDED_SEQS_META_KEY, WEBDAV_INGESTED_CHUNKS_META_KEY, WEBDAV_PEER_ID,
+};
 
 pub const SYNC_VAULT_KEY_META_KEY: &str = "sync_vault_key";
 const ENVELOPE_VERSION: u8 = 1;
@@ -22,6 +25,18 @@ const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct VaultKey([u8; KEY_LEN]);
+
+impl Drop for VaultKey {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: `byte` is a valid, aligned, mutable reference to an element of `self.0`.
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl std::fmt::Debug for VaultKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -166,6 +181,14 @@ impl VaultCrypto {
         let now = Utc::now().timestamp_millis();
         let encoded = key.to_base64();
         db.with_immediate_tx(|tx| {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+                    [SYNC_VAULT_KEY_META_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
             // Device-local secret: never emit sync_ops or allocate HLC timestamps.
             tx.execute(
                 "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
@@ -176,6 +199,20 @@ impl VaultCrypto {
                      deleted_at = NULL",
                 params![SYNC_VAULT_KEY_META_KEY, encoded, now],
             )?;
+
+            if existing.as_deref() != Some(encoded.as_str()) {
+                // Switching to a different vault key invalidates previous WebDAV chunk/cursor state.
+                tx.execute(
+                    "DELETE FROM app_meta WHERE key IN (?1, ?2)",
+                    params![WEBDAV_INGESTED_CHUNKS_META_KEY, WEBDAV_EXCLUDED_SEQS_META_KEY],
+                )?;
+                tx.execute(
+                    "UPDATE sync_peers
+                     SET last_pushed_seq = 0, last_error = NULL
+                     WHERE peer_id = ?1",
+                    [WEBDAV_PEER_ID],
+                )?;
+            }
             Ok(())
         })
     }
@@ -279,9 +316,9 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 pub fn generate_random_hex(bytes: usize) -> Result<String> {

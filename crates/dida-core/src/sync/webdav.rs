@@ -17,14 +17,17 @@ use uuid::Uuid;
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
 use crate::sync::crypto::{EncryptedEnvelope, VaultCrypto};
-use crate::sync::engine::{SyncEngine, SyncOpRecord};
+use crate::sync::engine::{
+    compact_excluded_ranges, merge_excluded_ranges, seq_in_ranges, SyncEngine, SyncOpRecord,
+};
 
 pub const WEBDAV_CONFIG_META_KEY: &str = "sync_webdav_config";
 pub const WEBDAV_INGESTED_CHUNKS_META_KEY: &str = "sync_webdav_ingested_chunks";
+pub const WEBDAV_EXCLUDED_SEQS_META_KEY: &str = "sync_webdav_excluded_seqs";
 pub const DEFAULT_WEBDAV_REMOTE_ROOT: &str = "/DidaLike/sync";
 pub const DEFAULT_WEBDAV_SYNC_INTERVAL_SEC: u64 = 300;
 
-const WEBDAV_PEER_ID: &str = "webdav";
+pub(crate) const WEBDAV_PEER_ID: &str = "webdav";
 const WEBDAV_MANIFEST_FILENAME: &str = "manifest.didaenc";
 const WEBDAV_MANIFEST_AAD: &str = "webdav:manifest";
 const WEBDAV_PAYLOAD_VERSION: u8 = 1;
@@ -572,6 +575,7 @@ fn sync_with_transport_inner(
     let vault_key = VaultCrypto::ensure_vault_key(db)?;
     let local_device_id = db.device_id();
     let (last_pushed_seq, _, _) = load_webdav_peer_state(db)?;
+    let mut excluded_ranges = load_excluded_seqs(db)?;
 
     let devices_dir = format!("{root}/devices");
     let local_dir = format!("{devices_dir}/{local_device_id}");
@@ -582,8 +586,10 @@ fn sync_with_transport_inner(
     transport.mkcol(&devices_dir)?;
     transport.mkcol(&local_dir)?;
 
-    // Snapshot pending local ops authored by this device before pulling remote ops.
-    let pending_ops = collect_pending_local_ops(db, local_device_id, last_pushed_seq)?;
+    // Snapshot ALL pending local + LAN-relayed ops (excluding WebDAV-pulled seq ranges)
+    // BEFORE pulling remote WebDAV chunks in this cycle.
+    let (pending_ops, snapshot_max_seq) =
+        collect_pending_relay_ops(db, last_pushed_seq, &excluded_ranges)?;
 
     let mut summary = WebDavSyncSummary::default();
 
@@ -642,8 +648,10 @@ fn sync_with_transport_inner(
         }
     }
 
-    // Download, decrypt, and apply every un-ingested remote chunk deterministically.
+    // Download and decrypt ALL un-ingested remote chunks across ALL remote devices first,
+    // failing before modifying the DB if any chunk fails decryption or validation.
     let mut ingested = load_ingested_chunks(db)?;
+    let mut downloaded_chunks: Vec<(String, Vec<SyncOpRecord>)> = Vec::new();
     for (dev_id, filenames) in &remote_chunks {
         for filename in filenames {
             let chunk_key = format!("{dev_id}/{filename}");
@@ -672,23 +680,41 @@ fn sync_with_transport_inner(
                     payload.version
                 )));
             }
+            // Validate uploader folder matches payload.device_id; individual ops inside
+            // payload.ops retain their original authoring device_id for LAN->WebDAV relay.
             if payload.device_id != *dev_id {
                 return Err(DidaError::Sync(format!(
                     "WebDAV chunk device_id mismatch in {chunk_key}"
                 )));
             }
-            let report = SyncEngine::apply_remote_ops(db, &payload.ops)?;
-            ingested.insert(chunk_key);
-            save_ingested_chunks(db, &ingested)?;
-            summary.downloaded_chunks += 1;
-            summary.applied_ops += report.applied;
-            summary.skipped_duplicates += report.skipped_duplicates;
+            downloaded_chunks.push((chunk_key, payload.ops));
         }
     }
 
-    // Batch all pending local ops into ONE immutable encrypted chunk PUT per sync cycle.
+    // Apply ALL downloaded remote ops together in ONE global topological transaction so
+    // cross-device parent-child FKs resolve regardless of lexicographic device_id order.
+    if !downloaded_chunks.is_empty() {
+        let chunk_count = downloaded_chunks.len();
+        let mut all_remote_ops = Vec::new();
+        let mut new_chunk_keys = Vec::with_capacity(chunk_count);
+        for (chunk_key, ops) in downloaded_chunks {
+            new_chunk_keys.push(chunk_key);
+            all_remote_ops.extend(ops);
+        }
+        let report = SyncEngine::apply_remote_ops(db, &all_remote_ops)?;
+        for key in new_chunk_keys {
+            ingested.insert(key);
+        }
+        merge_excluded_ranges(&mut excluded_ranges, report.inserted_seq_range);
+        save_ingested_and_excluded(db, &ingested, &excluded_ranges)?;
+        summary.downloaded_chunks += chunk_count;
+        summary.applied_ops += report.applied;
+        summary.skipped_duplicates += report.skipped_duplicates;
+    }
+
+    // Batch all pending local + LAN-relayed ops into ONE immutable encrypted chunk PUT per sync cycle.
     let mut uploaded_filename: Option<String> = None;
-    let mut new_pushed_seq = last_pushed_seq;
+    let mut new_pushed_seq = last_pushed_seq.max(snapshot_max_seq);
     if !pending_ops.is_empty() {
         let from_seq = pending_ops.first().map(|o| o.seq).unwrap_or(0);
         let to_seq = pending_ops.last().map(|o| o.seq).unwrap_or(0);
@@ -712,7 +738,7 @@ fn sync_with_transport_inner(
         match transport.put(&chunk_path, &chunk_bytes, None)? {
             WebDavPutOutcome::Saved { .. } => {
                 summary.uploaded_ops = payload.ops.len();
-                new_pushed_seq = to_seq;
+                new_pushed_seq = new_pushed_seq.max(to_seq);
                 uploaded_filename = Some(filename);
             }
             WebDavPutOutcome::PreconditionFailed => {
@@ -777,7 +803,8 @@ fn sync_with_transport_inner(
     }
 
     let now = Utc::now().timestamp_millis();
-    record_webdav_success(db, endpoint, new_pushed_seq, now)?;
+    compact_excluded_ranges(&mut new_pushed_seq, &mut excluded_ranges, None);
+    record_webdav_success_and_excluded(db, endpoint, new_pushed_seq, now, &excluded_ranges)?;
     summary.synced_at_ms = now;
     Ok(summary)
 }
@@ -950,24 +977,28 @@ fn merge_manifest_chunks(
         .collect();
 }
 
-fn collect_pending_local_ops(
+fn collect_pending_relay_ops(
     db: &DidaDb,
-    device_id: &str,
     since_seq: i64,
-) -> Result<Vec<SyncOpRecord>> {
+    excluded_ranges: &[(i64, i64)],
+) -> Result<(Vec<SyncOpRecord>, i64)> {
     let mut all_ops = Vec::new();
     let mut cursor = since_seq;
     loop {
         let (batch, next_cursor) =
-            SyncEngine::list_device_ops_since(db, device_id, cursor, OP_FETCH_BATCH_SIZE)?;
+            SyncEngine::list_ops_since(db, cursor, OP_FETCH_BATCH_SIZE)?;
         let count = batch.len();
-        all_ops.extend(batch);
+        for op in batch {
+            if !seq_in_ranges(op.seq, excluded_ranges) {
+                all_ops.push(op);
+            }
+        }
         cursor = next_cursor;
         if count < OP_FETCH_BATCH_SIZE {
             break;
         }
     }
-    Ok(all_ops)
+    Ok((all_ops, cursor))
 }
 
 fn ensure_dir_hierarchy(transport: &dyn WebDavTransport, remote_root: &str) -> Result<()> {
@@ -1187,9 +1218,33 @@ fn load_ingested_chunks(db: &DidaDb) -> Result<BTreeSet<String>> {
     }
 }
 
-fn save_ingested_chunks(db: &DidaDb, ingested: &BTreeSet<String>) -> Result<()> {
-    let encoded = serde_json::to_string(ingested).map_err(|e| {
+fn load_excluded_seqs(db: &DidaDb) -> Result<Vec<(i64, i64)>> {
+    let raw: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+            [WEBDAV_EXCLUDED_SEQS_META_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(Vec::new()),
+        Some(s) => serde_json::from_str(&s).map_err(|e| {
+            DidaError::Sync(format!("invalid WebDAV excluded seqs metadata: {e}"))
+        }),
+    }
+}
+
+fn save_ingested_and_excluded(
+    db: &DidaDb,
+    ingested: &BTreeSet<String>,
+    excluded_ranges: &[(i64, i64)],
+) -> Result<()> {
+    let encoded_ingested = serde_json::to_string(ingested).map_err(|e| {
         DidaError::Sync(format!("failed to encode ingested WebDAV chunks: {e}"))
+    })?;
+    let encoded_excluded = serde_json::to_string(excluded_ranges).map_err(|e| {
+        DidaError::Sync(format!("failed to encode WebDAV excluded seqs: {e}"))
     })?;
     let now = Utc::now().timestamp_millis();
     // Device-local sync state: never emits sync_ops or advances HLC.
@@ -1201,7 +1256,16 @@ fn save_ingested_chunks(db: &DidaDb, ingested: &BTreeSet<String>) -> Result<()> 
                  value = excluded.value,
                  updated_at = excluded.updated_at,
                  deleted_at = NULL",
-            params![WEBDAV_INGESTED_CHUNKS_META_KEY, encoded, now],
+            params![WEBDAV_INGESTED_CHUNKS_META_KEY, encoded_ingested, now],
+        )?;
+        tx.execute(
+            "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?3, NULL)
+             ON CONFLICT(key) DO UPDATE SET
+                 value = excluded.value,
+                 updated_at = excluded.updated_at,
+                 deleted_at = NULL",
+            params![WEBDAV_EXCLUDED_SEQS_META_KEY, encoded_excluded, now],
         )?;
         Ok(())
     })
@@ -1219,26 +1283,41 @@ fn load_webdav_peer_state(db: &DidaDb) -> Result<(i64, Option<i64>, Option<Strin
     Ok(row.unwrap_or((0, None, None)))
 }
 
-fn record_webdav_success(
+fn record_webdav_success_and_excluded(
     db: &DidaDb,
     endpoint: &str,
     new_pushed_seq: i64,
     synced_at_ms: i64,
+    excluded_ranges: &[(i64, i64)],
 ) -> Result<()> {
-    // Device-local table: never emits sync_ops or advances HLC.
-    db.conn().execute(
-        "INSERT INTO sync_peers
-         (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
-         VALUES (?1, 'webdav', ?2, 0, ?3, ?4, NULL)
-         ON CONFLICT(peer_id) DO UPDATE SET
-             peer_kind = 'webdav',
-             endpoint = excluded.endpoint,
-             last_pushed_seq = MAX(sync_peers.last_pushed_seq, excluded.last_pushed_seq),
-             last_sync_at = excluded.last_sync_at,
-             last_error = NULL",
-        params![WEBDAV_PEER_ID, endpoint, new_pushed_seq, synced_at_ms],
-    )?;
-    Ok(())
+    let encoded_excluded = serde_json::to_string(excluded_ranges).map_err(|e| {
+        DidaError::Sync(format!("failed to encode WebDAV excluded seqs: {e}"))
+    })?;
+    // Device-local tables: never emit sync_ops or advance HLC.
+    db.with_immediate_tx(|tx| {
+        tx.execute(
+            "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?3, NULL)
+             ON CONFLICT(key) DO UPDATE SET
+                 value = excluded.value,
+                 updated_at = excluded.updated_at,
+                 deleted_at = NULL",
+            params![WEBDAV_EXCLUDED_SEQS_META_KEY, encoded_excluded, synced_at_ms],
+        )?;
+        tx.execute(
+            "INSERT INTO sync_peers
+             (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
+             VALUES (?1, 'webdav', ?2, 0, ?3, ?4, NULL)
+             ON CONFLICT(peer_id) DO UPDATE SET
+                 peer_kind = 'webdav',
+                 endpoint = excluded.endpoint,
+                 last_pushed_seq = MAX(sync_peers.last_pushed_seq, excluded.last_pushed_seq),
+                 last_sync_at = excluded.last_sync_at,
+                 last_error = NULL",
+            params![WEBDAV_PEER_ID, endpoint, new_pushed_seq, synced_at_ms],
+        )?;
+        Ok(())
+    })
 }
 
 fn record_webdav_error(db: &DidaDb, endpoint: &str, err_msg: &str) -> Result<()> {
@@ -2306,5 +2385,306 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, DidaError::Unauthorized(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn webdav_global_topological_apply_restores_cross_device_fks_when_device_b_sorts_before_a() {
+        use crate::models::{CreateListInput, ReminderMode, TaskReminderInput};
+        use crate::recurrence::{RecurrenceEngine, RecurrenceRule};
+        use crate::repo::{
+            CreateHabitInput, FocusMode, FocusRepo, HabitFrequency, HabitRepo, HabitSection,
+            ListRepo, DEFAULT_MIN_PERSIST_SEC,
+        };
+
+        let server = MockWebDavServer::start("/dav", "user", "pass");
+        let cfg = WebDavConfig {
+            enabled: true,
+            base_url: server.base_url.clone(),
+            username: "user".into(),
+            password: "pass".into(),
+            remote_root: "/DidaLike/sync".into(),
+            auto_sync_interval_sec: 300,
+        };
+
+        // Guarantee lexicographic ordering device_id_B < device_id_A so B's chunks appear first in BTreeMap!
+        let d1 = DidaDb::open_in_memory().unwrap();
+        let d2 = DidaDb::open_in_memory().unwrap();
+        let (db_b, db_a) = if d1.device_id() < d2.device_id() {
+            (d1, d2)
+        } else {
+            (d2, d1)
+        };
+        assert!(
+            db_b.device_id() < db_a.device_id(),
+            "test requires device_id_B < device_id_A"
+        );
+
+        let vault_key = VaultKey::generate().unwrap();
+        let recovery_code = vault_key.to_recovery_code();
+        VaultCrypto::set_vault_key(&db_a, &vault_key).unwrap();
+        VaultCrypto::set_vault_key(&db_b, &vault_key).unwrap();
+
+        // Device A creates list, recurring parent task, and habit -> pushes to WebDAV.
+        let list_a = ListRepo::create_list(
+            &db_a,
+            CreateListInput {
+                name: "Project Alpha".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let parent_a = TaskRepo::create(
+            &db_a,
+            CreateTaskInput {
+                title: "Parent Recurring Task".into(),
+                list_id: Some(list_a.id.clone()),
+                start_date: Some("2026-12-25".into()),
+                recurrence_rule_json: Some(
+                    RecurrenceRule::Daily { interval: 1 }.to_json().unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let habit_a = HabitRepo::create(
+            &db_a,
+            CreateHabitInput {
+                name: "Morning Run".into(),
+                section: HabitSection::Morning,
+                frequency: HabitFrequency::Daily,
+                target_count: 1,
+                color: Some("#10b981".into()),
+                icon: None,
+                reminder_time: None,
+                sort_order: 0,
+            },
+        )
+        .unwrap();
+        let sum_a = WebDavSyncAdapter::sync_now(&db_a, &cfg).unwrap();
+        assert!(sum_a.uploaded_ops >= 3);
+
+        // Device B pulls A, then creates subtask, reminder, occurrence, tag link, habit_log, and focus_session referencing A!
+        WebDavSyncAdapter::sync_now(&db_b, &cfg).unwrap();
+
+        let subtask_b = TaskRepo::create(
+            &db_b,
+            CreateTaskInput {
+                title: "Subtask From B".into(),
+                parent_task_id: Some(parent_a.id.clone()),
+                list_id: Some(list_a.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::update(
+            &db_b,
+            &parent_a.id,
+            UpdateTaskInput {
+                tags: Some(vec!["cross-dev".into()]),
+                reminders: Some(vec![TaskReminderInput {
+                    offset_minutes: Some(-15),
+                    fixed_time: None,
+                    mode: ReminderMode::Soft,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        RecurrenceEngine::complete_occurrence(&db_b, &parent_a.id, "2026-12-25", 1_700_000_100_000)
+            .unwrap();
+        HabitRepo::checkin(&db_b, &habit_a.id, "2026-12-25", 1).unwrap();
+        let focus_b = FocusRepo::start(
+            &db_b,
+            Some(parent_a.id.as_str()),
+            "Deep work on parent",
+            FocusMode::Countdown,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        FocusRepo::finish(
+            &db_b,
+            &focus_b.id,
+            1_700_001_500_000,
+            DEFAULT_MIN_PERSIST_SEC,
+            Some("done"),
+        )
+        .unwrap();
+
+        let sum_b = WebDavSyncAdapter::sync_now(&db_b, &cfg).unwrap();
+        assert!(sum_b.uploaded_ops >= 6);
+        let expected_total_ops = sum_a.uploaded_ops + sum_b.uploaded_ops;
+
+        // Fresh Device C imports recovery code and runs WebDAV sync ONCE.
+        let db_c = DidaDb::open_in_memory().unwrap();
+        let imported_key = VaultKey::from_recovery_code(&recovery_code).unwrap();
+        VaultCrypto::set_vault_key(&db_c, &imported_key).unwrap();
+
+        let sum_c = WebDavSyncAdapter::sync_now(&db_c, &cfg).unwrap();
+        assert_eq!(sum_c.downloaded_chunks, 2);
+        assert_eq!(
+            sum_c.applied_ops, expected_total_ops,
+            "every single op from both A and B must apply with zero rejections"
+        );
+        assert_eq!(sum_c.skipped_duplicates, 0);
+
+        // Verify ALL cross-device FKs and child records on Device C!
+        let parent_c = TaskRepo::get(&db_c, &parent_a.id).unwrap();
+        assert_eq!(parent_c.list_id.as_deref(), Some(list_a.id.as_str()));
+        assert_eq!(parent_c.tags, vec!["cross-dev".to_string()]);
+        assert_eq!(parent_c.reminders.len(), 1);
+        assert_eq!(parent_c.reminders[0].offset_minutes, Some(-15));
+
+        let subtask_c = TaskRepo::get(&db_c, &subtask_b.id).unwrap();
+        assert_eq!(
+            subtask_c.parent_task_id.as_deref(),
+            Some(parent_a.id.as_str()),
+            "subtask parent_task_id must NOT be nulled"
+        );
+        assert_eq!(
+            subtask_c.root_task_id.as_deref(),
+            Some(parent_a.id.as_str()),
+            "subtask root_task_id must NOT be nulled"
+        );
+        assert_eq!(subtask_c.depth, 1);
+        assert_eq!(subtask_c.list_id.as_deref(), Some(list_a.id.as_str()));
+
+        let occ_status: String = db_c
+            .conn()
+            .query_row(
+                "SELECT status FROM task_occurrences WHERE task_id = ?1 AND occurrence_key = '2026-12-25'",
+                [parent_a.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(occ_status, "done");
+
+        let habit_log_count: i64 = db_c
+            .conn()
+            .query_row(
+                "SELECT count FROM habit_logs WHERE habit_id = ?1 AND log_date = '2026-12-25'",
+                [habit_a.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(habit_log_count, 1);
+
+        let focus_task_id: Option<String> = db_c
+            .conn()
+            .query_row(
+                "SELECT task_id FROM focus_sessions WHERE id = ?1",
+                [focus_b.id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(focus_task_id.as_deref(), Some(parent_a.id.as_str()));
+    }
+
+    #[test]
+    fn hybrid_lan_and_webdav_relays_ops_both_ways_without_reupload_loops() {
+        use crate::sync::lan_client::LanSyncClient;
+        use crate::sync::lan_server::{LanSyncServer, LanSyncServerConfig};
+
+        let dav_server = MockWebDavServer::start("/dav", "user", "pass");
+        let dav_cfg = WebDavConfig {
+            enabled: true,
+            base_url: dav_server.base_url.clone(),
+            username: "user".into(),
+            password: "pass".into(),
+            remote_root: "/DidaLike/sync".into(),
+            auto_sync_interval_sec: 300,
+        };
+
+        let win_host = Arc::new(DidaDb::open_in_memory().unwrap());
+        let phone = DidaDb::open_in_memory().unwrap();
+        let tablet = DidaDb::open_in_memory().unwrap();
+
+        let mut lan_server = LanSyncServer::start(
+            Arc::clone(&win_host),
+            LanSyncServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                host_name: "Windows Host".into(),
+                enable_mdns: false,
+            },
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let lan_addr = format!("127.0.0.1:{}", lan_server.port());
+
+        // Pair Phone with Windows Host over LAN (Phone receives Host's vault key).
+        let session = lan_server.start_pairing().unwrap();
+        let paired = LanSyncClient::pair_with_host(
+            &phone,
+            &lan_addr,
+            &session.code_6,
+            None,
+            "Phone",
+            "android",
+        )
+        .unwrap();
+
+        // Tablet imports the same vault key via recovery code (WebDAV-only device).
+        let vault_key = VaultCrypto::ensure_vault_key(&win_host).unwrap();
+        VaultCrypto::set_vault_key(&tablet, &vault_key).unwrap();
+
+        // Direction 1: Phone -> LAN -> Windows -> WebDAV -> Tablet.
+        let t_phone = TaskRepo::create(&phone, CreateTaskInput::title("Task From Phone")).unwrap();
+        let lan_s1 = LanSyncClient::sync_once(&phone, &lan_addr, &paired.device_token).unwrap();
+        assert_eq!(lan_s1.pushed_ops, 1);
+        assert_eq!(
+            TaskRepo::get(&win_host, &t_phone.id).unwrap().title,
+            "Task From Phone"
+        );
+
+        let dav_win1 = WebDavSyncAdapter::sync_now(&win_host, &dav_cfg).unwrap();
+        assert_eq!(
+            dav_win1.uploaded_ops, 1,
+            "Windows must relay Phone's LAN-originated op to WebDAV"
+        );
+
+        let dav_tab1 = WebDavSyncAdapter::sync_now(&tablet, &dav_cfg).unwrap();
+        assert_eq!(dav_tab1.downloaded_chunks, 1);
+        assert_eq!(dav_tab1.applied_ops, 1);
+        assert_eq!(
+            TaskRepo::get(&tablet, &t_phone.id).unwrap().title,
+            "Task From Phone"
+        );
+
+        // Re-syncing Windows and Tablet MUST upload 0 duplicate ops (no re-upload loop!).
+        let dav_win_idle = WebDavSyncAdapter::sync_now(&win_host, &dav_cfg).unwrap();
+        assert_eq!(dav_win_idle.uploaded_ops, 0);
+        assert_eq!(dav_win_idle.downloaded_chunks, 0);
+        let dav_tab_idle = WebDavSyncAdapter::sync_now(&tablet, &dav_cfg).unwrap();
+        assert_eq!(dav_tab_idle.uploaded_ops, 0);
+        assert_eq!(dav_tab_idle.downloaded_chunks, 0);
+
+        // Direction 2: Tablet -> WebDAV -> Phone -> LAN -> Windows (no echo loop!).
+        let t_tablet =
+            TaskRepo::create(&tablet, CreateTaskInput::title("Task From Tablet")).unwrap();
+        let dav_tab2 = WebDavSyncAdapter::sync_now(&tablet, &dav_cfg).unwrap();
+        assert_eq!(dav_tab2.uploaded_ops, 1);
+
+        let dav_phone = WebDavSyncAdapter::sync_now(&phone, &dav_cfg).unwrap();
+        assert!(dav_phone.applied_ops >= 1);
+        assert_eq!(
+            TaskRepo::get(&phone, &t_tablet.id).unwrap().title,
+            "Task From Tablet"
+        );
+
+        let lan_s2 = LanSyncClient::sync_once(&phone, &lan_addr, &paired.device_token).unwrap();
+        assert_eq!(
+            lan_s2.pushed_ops, 1,
+            "Phone must relay Tablet's WebDAV-originated op to Windows Host over LAN"
+        );
+        assert_eq!(
+            TaskRepo::get(&win_host, &t_tablet.id).unwrap().title,
+            "Task From Tablet"
+        );
+
+        // Subsequent LAN sync from Phone pushes 0 duplicate ops.
+        let lan_idle = LanSyncClient::sync_once(&phone, &lan_addr, &paired.device_token).unwrap();
+        assert_eq!(lan_idle.pushed_ops, 0);
+        assert_eq!(lan_idle.applied_ops, 0);
+
+        lan_server.shutdown();
     }
 }

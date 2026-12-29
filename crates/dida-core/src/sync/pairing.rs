@@ -17,6 +17,13 @@ use crate::sync::crypto::{
 pub const MAX_PAIRING_ATTEMPTS: u32 = 5;
 pub const DEFAULT_PAIRING_TTL_MS: i64 = 5 * 60 * 1000;
 pub const PAIR_AAD: &str = "lan:pair";
+pub const PAIR_REQ_AAD: &str = "lan:pair:req";
+pub const PAIR_RESP_AAD_PREFIX: &str = "lan:pair:resp:";
+const MANUAL_PAIRING_KDF_ROUNDS: u32 = 100_000;
+
+pub fn pair_resp_aad(client_nonce: &str) -> String {
+    format!("{PAIR_RESP_AAD_PREFIX}{client_nonce}")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedDevice {
@@ -43,14 +50,18 @@ pub struct PairingSessionPublic {
     pub qr_ascii: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PairingRedeemRequest {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingRedeemInner {
     pub device_id: String,
     pub device_name: String,
     pub platform: String,
-    pub code_6: String,
-    #[serde(default)]
-    pub secret: Option<String>,
+    pub client_nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingRedeemRequest {
+    pub uses_secret: bool,
+    pub encrypted_request: EncryptedEnvelope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,17 +88,43 @@ impl std::fmt::Debug for PairingBundle {
 }
 
 pub fn derive_pairing_key(host_device_id: &str, code_6: &str, secret: Option<&str>) -> VaultKey {
-    let mut hasher = Sha256::new();
-    hasher.update(b"didalike-pair-v1:");
-    hasher.update(host_device_id.as_bytes());
-    hasher.update(b":");
-    hasher.update(code_6.as_bytes());
-    hasher.update(b":");
-    hasher.update(secret.unwrap_or("").as_bytes());
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 32];
-    bytes.copy_from_slice(&digest);
-    VaultKey::from_bytes(bytes)
+    match secret {
+        Some(s) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"didalike-pair-v1:");
+            hasher.update(host_device_id.as_bytes());
+            hasher.update(b":");
+            hasher.update(code_6.as_bytes());
+            hasher.update(b":");
+            hasher.update(s.as_bytes());
+            let digest = hasher.finalize();
+            let mut bytes = [0u8; 32];
+            bytes.copy_from_slice(&digest);
+            VaultKey::from_bytes(bytes)
+        }
+        None => {
+            let mut salt_hasher = Sha256::new();
+            salt_hasher.update(b"didalike-pair-v1-manual-salt:");
+            salt_hasher.update(host_device_id.as_bytes());
+            let salt = salt_hasher.finalize();
+
+            let mut init = Sha256::new();
+            init.update(b"didalike-pair-v1-manual:");
+            init.update(host_device_id.as_bytes());
+            init.update(b":");
+            init.update(code_6.as_bytes());
+            let mut state: [u8; 32] = init.finalize().into();
+
+            for round in 0..MANUAL_PAIRING_KDF_ROUNDS {
+                let mut hasher = Sha256::new();
+                hasher.update(state);
+                hasher.update(salt);
+                hasher.update(round.to_be_bytes());
+                state = hasher.finalize().into();
+            }
+            VaultKey::from_bytes(state)
+        }
+    }
 }
 
 pub struct DeviceRegistry;
@@ -189,7 +226,8 @@ impl DeviceRegistry {
 
 struct ActivePairingSession {
     public: PairingSessionPublic,
-    secret_b64: String,
+    qr_pair_key: VaultKey,
+    manual_pair_key: VaultKey,
     failed_attempts: u32,
 }
 
@@ -252,6 +290,9 @@ impl PairingManager {
         let qr_svg = qr.render::<svg::Color>().min_dimensions(200, 200).build();
         let qr_ascii = qr.render::<unicode::Dense1x2>().build();
 
+        let qr_pair_key = derive_pairing_key(host_device_id, &code_6, Some(&secret_b64));
+        let manual_pair_key = derive_pairing_key(host_device_id, &code_6, None);
+
         let public = PairingSessionPublic {
             session_id,
             code_6,
@@ -268,7 +309,8 @@ impl PairingManager {
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(ActivePairingSession {
             public: public.clone(),
-            secret_b64,
+            qr_pair_key,
+            manual_pair_key,
             failed_attempts: 0,
         });
         Ok(public)
@@ -297,22 +339,6 @@ impl PairingManager {
         db: &DidaDb,
         req: PairingRedeemRequest,
     ) -> Result<PairingRedeemResponse> {
-        let device_id = req.device_id.trim();
-        if device_id.is_empty() {
-            return Err(DidaError::Validation("device_id cannot be empty".into()));
-        }
-        let device_name = if req.device_name.trim().is_empty() {
-            "Unknown Device"
-        } else {
-            req.device_name.trim()
-        };
-        let platform = if req.platform.trim().is_empty() {
-            "unknown"
-        } else {
-            req.platform.trim()
-        };
-        let submitted_code = req.code_6.trim();
-
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now().timestamp_millis();
 
@@ -324,34 +350,51 @@ impl PairingManager {
             return Err(DidaError::Unauthorized("pairing session expired".into()));
         }
 
-        let code_ok = constant_time_eq(
-            submitted_code.as_bytes(),
-            active.public.code_6.as_bytes(),
-        );
-        let secret_ok = match req.secret.as_deref() {
-            None => true,
-            Some(s) => constant_time_eq(s.as_bytes(), active.secret_b64.as_bytes()),
+        let pair_key = if req.uses_secret {
+            &active.qr_pair_key
+        } else {
+            &active.manual_pair_key
         };
 
-        if !code_ok || !secret_ok {
-            active.failed_attempts += 1;
-            if active.failed_attempts >= MAX_PAIRING_ATTEMPTS {
-                *guard = None;
+        let inner = match VaultCrypto::decrypt_json::<PairingRedeemInner>(
+            pair_key,
+            PAIR_REQ_AAD,
+            &req.encrypted_request,
+        ) {
+            Ok(inner)
+                if !inner.device_id.trim().is_empty()
+                    && !inner.client_nonce.trim().is_empty() =>
+            {
+                inner
+            }
+            _ => {
+                active.failed_attempts += 1;
+                if active.failed_attempts >= MAX_PAIRING_ATTEMPTS {
+                    *guard = None;
+                    return Err(DidaError::Unauthorized(
+                        "pairing session locked after maximum failed attempts".into(),
+                    ));
+                }
                 return Err(DidaError::Unauthorized(
-                    "pairing session locked after maximum failed attempts".into(),
+                    "invalid pairing code or secret".into(),
                 ));
             }
-            return Err(DidaError::Unauthorized(
-                "invalid pairing code or secret".into(),
-            ));
-        }
+        };
+
+        let device_id = inner.device_id.trim();
+        let client_nonce = inner.client_nonce.trim();
+        let device_name = if inner.device_name.trim().is_empty() {
+            "Unknown Device"
+        } else {
+            inner.device_name.trim()
+        };
+        let platform = if inner.platform.trim().is_empty() {
+            "unknown"
+        } else {
+            inner.platform.trim()
+        };
 
         let host_device_id = active.public.host_device_id.clone();
-        let pair_key = derive_pairing_key(
-            &host_device_id,
-            &active.public.code_6,
-            req.secret.as_deref(),
-        );
         let vault_key = VaultCrypto::ensure_vault_key(db)?;
         let device_token = generate_random_hex(32)?;
         let token_hash = hash_token_sha256(&device_token);
@@ -361,7 +404,8 @@ impl PairingManager {
             vault_key_b64: vault_key.to_base64(),
             host_device_id: host_device_id.clone(),
         };
-        let encrypted_bundle = VaultCrypto::encrypt_json(&pair_key, PAIR_AAD, &bundle)?;
+        let resp_aad = pair_resp_aad(client_nonce);
+        let encrypted_bundle = VaultCrypto::encrypt_json(pair_key, &resp_aad, &bundle)?;
 
         // Device-local table: never emits sync_ops or advances HLC.
         db.with_immediate_tx(|tx| {
@@ -436,6 +480,29 @@ mod tests {
     use super::*;
     use crate::sync::crypto::VaultCrypto;
 
+    fn make_encrypted_redeem(
+        host_device_id: &str,
+        code_6: &str,
+        secret: Option<&str>,
+        device_id: &str,
+        device_name: &str,
+        platform: &str,
+        client_nonce: &str,
+    ) -> PairingRedeemRequest {
+        let pair_key = derive_pairing_key(host_device_id, code_6, secret);
+        let inner = PairingRedeemInner {
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            platform: platform.to_string(),
+            client_nonce: client_nonce.to_string(),
+        };
+        let encrypted_request = VaultCrypto::encrypt_json(&pair_key, PAIR_REQ_AAD, &inner).unwrap();
+        PairingRedeemRequest {
+            uses_secret: secret.is_some(),
+            encrypted_request,
+        }
+    }
+
     #[test]
     fn pairing_generates_valid_6digit_code_and_qr_svg_and_locks_out_after_5_failed_attempts() {
         let db = DidaDb::open_in_memory().unwrap();
@@ -472,20 +539,21 @@ mod tests {
         } else {
             "000000"
         };
+        let wrong_key = derive_pairing_key(db.device_id(), wrong_code, None);
 
         for attempt in 1..=5 {
-            let err = mgr
-                .redeem_pairing(
-                    &db,
-                    PairingRedeemRequest {
-                        device_id: format!("attacker-{attempt}"),
-                        device_name: "Attacker".into(),
-                        platform: "android".into(),
-                        code_6: wrong_code.into(),
-                        secret: None,
-                    },
-                )
-                .unwrap_err();
+            let inner = PairingRedeemInner {
+                device_id: format!("attacker-{attempt}"),
+                device_name: "Attacker".into(),
+                platform: "android".into(),
+                client_nonce: format!("nonce-{attempt}"),
+            };
+            let req = PairingRedeemRequest {
+                uses_secret: false,
+                encrypted_request: VaultCrypto::encrypt_json(&wrong_key, PAIR_REQ_AAD, &inner)
+                    .unwrap(),
+            };
+            let err = mgr.redeem_pairing(&db, req).unwrap_err();
             assert!(
                 matches!(err, DidaError::Unauthorized(_)),
                 "attempt {attempt} should fail unauthorized, got {err:?}"
@@ -494,18 +562,16 @@ mod tests {
 
         // Session MUST be locked & cleared after 5 failed attempts.
         assert!(mgr.active_session().is_none());
-        let err = mgr
-            .redeem_pairing(
-                &db,
-                PairingRedeemRequest {
-                    device_id: "legit-phone".into(),
-                    device_name: "Phone".into(),
-                    platform: "android".into(),
-                    code_6: session.code_6,
-                    secret: None,
-                },
-            )
-            .unwrap_err();
+        let valid_after_lock = make_encrypted_redeem(
+            db.device_id(),
+            &session.code_6,
+            None,
+            "legit-phone",
+            "Phone",
+            "android",
+            "nonce-legit",
+        );
+        let err = mgr.redeem_pairing(&db, valid_after_lock).unwrap_err();
         assert!(matches!(err, DidaError::Unauthorized(_)));
         assert!(DeviceRegistry::list_devices(&db, true).unwrap().is_empty());
     }
@@ -535,42 +601,60 @@ mod tests {
             .to_string();
         assert!(!secret.is_empty());
 
-        let resp = mgr
-            .redeem_pairing(
-                &db,
-                PairingRedeemRequest {
-                    device_id: "phone-1".into(),
-                    device_name: "Pixel".into(),
-                    platform: "android".into(),
-                    code_6: s1.code_6.clone(),
-                    secret: Some(secret.clone()),
-                },
-            )
-            .unwrap();
+        let nonce1 = generate_random_hex(16).unwrap();
+        let req1 = make_encrypted_redeem(
+            db.device_id(),
+            &s1.code_6,
+            Some(&secret),
+            "phone-1",
+            "Pixel",
+            "android",
+            &nonce1,
+        );
+
+        // Plaintext code_6, secret, and device metadata must NOT appear inside serialized request.
+        let req1_json = serde_json::to_string(&req1).unwrap();
+        assert!(!req1_json.contains(&s1.code_6));
+        assert!(!req1_json.contains(&secret));
+        assert!(!req1_json.contains("phone-1"));
+        assert!(!req1_json.contains(&nonce1));
+
+        let resp = mgr.redeem_pairing(&db, req1).unwrap();
+        let expected_resp_aad = pair_resp_aad(&nonce1);
         assert_eq!(resp.host_device_id, db.device_id());
-        assert_eq!(resp.encrypted_bundle.aad, PAIR_AAD);
+        assert_eq!(resp.encrypted_bundle.aad, expected_resp_aad);
 
         // Plaintext secret material must NOT appear inside serialized response.
         let resp_json = serde_json::to_string(&resp).unwrap();
         assert!(!resp_json.contains(&vault_key.to_base64()));
 
-        // Decrypt with correct QR-derived key succeeds.
+        // Decrypt with correct QR-derived key & nonce-bound AAD succeeds.
         let pair_key = derive_pairing_key(db.device_id(), &s1.code_6, Some(&secret));
         let bundle: PairingBundle =
-            VaultCrypto::decrypt_json(&pair_key, PAIR_AAD, &resp.encrypted_bundle).unwrap();
+            VaultCrypto::decrypt_json(&pair_key, &expected_resp_aad, &resp.encrypted_bundle)
+                .unwrap();
         assert_eq!(bundle.host_device_id, db.device_id());
         assert_eq!(
             VaultKey::from_base64(&bundle.vault_key_b64).unwrap(),
             vault_key
         );
         assert_eq!(bundle.device_token.len(), 64);
+        assert!(!resp_json.contains(&bundle.device_token));
 
-        // Decrypt with empty secret (manual key) MUST fail for QR-redeemed bundle.
+        // Decrypt with empty secret (manual key) or wrong nonce AAD MUST fail.
         let wrong_key = derive_pairing_key(db.device_id(), &s1.code_6, None);
         assert!(
             VaultCrypto::decrypt_json::<PairingBundle>(
                 &wrong_key,
-                PAIR_AAD,
+                &expected_resp_aad,
+                &resp.encrypted_bundle
+            )
+            .is_err()
+        );
+        assert!(
+            VaultCrypto::decrypt_json::<PairingBundle>(
+                &pair_key,
+                &pair_resp_aad("wrong-nonce"),
                 &resp.encrypted_bundle
             )
             .is_err()
@@ -578,16 +662,16 @@ mod tests {
 
         // Single-use: second redeem with exact same valid credentials MUST fail.
         assert!(mgr.active_session().is_none());
-        let replay = mgr.redeem_pairing(
-            &db,
-            PairingRedeemRequest {
-                device_id: "phone-2".into(),
-                device_name: "Other".into(),
-                platform: "ios".into(),
-                code_6: s1.code_6,
-                secret: Some(secret),
-            },
+        let replay_req = make_encrypted_redeem(
+            db.device_id(),
+            &s1.code_6,
+            Some(&secret),
+            "phone-2",
+            "Other",
+            "ios",
+            "nonce-replay",
         );
+        let replay = mgr.redeem_pairing(&db, replay_req);
         assert!(matches!(replay, Err(DidaError::Unauthorized(_))));
 
         // Device registry stores hashed token only & never emits sync_ops or advances HLC.
@@ -619,21 +703,27 @@ mod tests {
                 DEFAULT_PAIRING_TTL_MS,
             )
             .unwrap();
-        let resp2 = mgr
-            .redeem_pairing(
-                &db,
-                PairingRedeemRequest {
-                    device_id: "tablet-1".into(),
-                    device_name: "iPad".into(),
-                    platform: "ios".into(),
-                    code_6: s2.code_6.clone(),
-                    secret: None,
-                },
-            )
-            .unwrap();
+        let nonce2 = generate_random_hex(16).unwrap();
+        let req2 = make_encrypted_redeem(
+            db.device_id(),
+            &s2.code_6,
+            None,
+            "tablet-1",
+            "iPad",
+            "ios",
+            &nonce2,
+        );
+        let req2_json = serde_json::to_string(&req2).unwrap();
+        assert!(!req2_json.contains(&s2.code_6));
+
+        let resp2 = mgr.redeem_pairing(&db, req2).unwrap();
         let manual_key = derive_pairing_key(db.device_id(), &s2.code_6, None);
-        let bundle2: PairingBundle =
-            VaultCrypto::decrypt_json(&manual_key, PAIR_AAD, &resp2.encrypted_bundle).unwrap();
+        let bundle2: PairingBundle = VaultCrypto::decrypt_json(
+            &manual_key,
+            &pair_resp_aad(&nonce2),
+            &resp2.encrypted_bundle,
+        )
+        .unwrap();
         assert_eq!(
             VaultKey::from_base64(&bundle2.vault_key_b64).unwrap(),
             vault_key

@@ -41,6 +41,12 @@ function clampInterval(value: number): number {
   return Math.min(86400, Math.max(30, Math.round(value)));
 }
 
+function parseIntervalDraft(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return DEFAULT_INTERVAL_SEC;
+  return clampInterval(Number(trimmed));
+}
+
 function formatCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
   const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
@@ -62,6 +68,9 @@ export function SettingsSyncTab() {
   const statusSeqRef = useRef(0);
   const pairingSeqRef = useRef(0);
   const recoverySeqRef = useRef(0);
+  const inFlightStatusCountRef = useRef(0);
+  const pairingRef = useRef<PairingSessionPublic | null>(null);
+  const pairingBusyRef = useRef(false);
   const [status, setStatus] = useState<DesktopSyncStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
@@ -102,7 +111,9 @@ export function SettingsSyncTab() {
   const [webdavHasPassword, setWebdavHasPassword] = useState(false);
   const [clearPassword, setClearPassword] = useState(false);
   const [webdavRemoteRoot, setWebdavRemoteRoot] = useState(DEFAULT_REMOTE_ROOT);
-  const [webdavInterval, setWebdavInterval] = useState<number>(DEFAULT_INTERVAL_SEC);
+  const [webdavIntervalDraft, setWebdavIntervalDraft] = useState<string>(
+    String(DEFAULT_INTERVAL_SEC),
+  );
   const [webdavLastSyncAt, setWebdavLastSyncAt] = useState<number | null>(null);
   const [webdavLastError, setWebdavLastError] = useState<string | null>(null);
   const [lastSyncSummary, setLastSyncSummary] = useState<WebDavSyncSummary | null>(null);
@@ -117,7 +128,9 @@ export function SettingsSyncTab() {
         setWebdavBaseUrl(cfg.base_url);
         setWebdavUsername(cfg.username);
         setWebdavRemoteRoot(cfg.remote_root || DEFAULT_REMOTE_ROOT);
-        setWebdavInterval(clampInterval(cfg.auto_sync_interval_sec || DEFAULT_INTERVAL_SEC));
+        setWebdavIntervalDraft(
+          String(clampInterval(cfg.auto_sync_interval_sec || DEFAULT_INTERVAL_SEC)),
+        );
         setWebdavPasswordDraft("");
         setClearPassword(false);
       }
@@ -129,6 +142,7 @@ export function SettingsSyncTab() {
     async ({ syncWebdavForm = true }: { syncWebdavForm?: boolean } = {}) => {
       const statusSeq = ++statusSeqRef.current;
       const pairingSeq = pairingSeqRef.current;
+      inFlightStatusCountRef.current += 1;
       try {
         const next = await api.syncStatus();
         if (!mountedRef.current || statusSeq !== statusSeqRef.current) return null;
@@ -149,6 +163,8 @@ export function SettingsSyncTab() {
         if (!mountedRef.current || statusSeq !== statusSeqRef.current) return null;
         setError(errorMessage(err));
         return null;
+      } finally {
+        inFlightStatusCountRef.current = Math.max(0, inFlightStatusCountRef.current - 1);
       }
     },
     [applyWebdavConfig],
@@ -179,6 +195,19 @@ export function SettingsSyncTab() {
     return () => window.clearInterval(timer);
   }, [pairing]);
 
+  const activePairingId = pairing?.session_id ?? null;
+
+  useEffect(() => {
+    if (!activePairingId) return;
+    const pollTimer = window.setInterval(() => {
+      if (pairingBusyRef.current || inFlightStatusCountRef.current > 0) return;
+      const currentPairing = pairingRef.current;
+      if (!currentPairing || currentPairing.expires_at_ms <= Date.now()) return;
+      void loadStatus({ syncWebdavForm: false });
+    }, 2000);
+    return () => window.clearInterval(pollTimer);
+  }, [activePairingId, loadStatus]);
+
   useEffect(() => {
     if (!pairing) return;
     if (pairing.expires_at_ms <= nowMs) {
@@ -189,13 +218,24 @@ export function SettingsSyncTab() {
     }
   }, [pairing, nowMs, loadStatus]);
 
+  async function handleRefreshStatus() {
+    addBusy("status-refresh");
+    setError(null);
+    try {
+      await loadStatus({ syncWebdavForm: false });
+    } finally {
+      if (mountedRef.current) removeBusy("status-refresh");
+    }
+  }
+
   function buildWebdavInput(): WebDavConfigInput {
+    const parsedInterval = parseIntervalDraft(webdavIntervalDraft);
     const input: WebDavConfigInput = {
       enabled: webdavEnabled,
       base_url: webdavBaseUrl.trim(),
       username: webdavUsername.trim(),
       remote_root: webdavRemoteRoot.trim() || DEFAULT_REMOTE_ROOT,
-      auto_sync_interval_sec: clampInterval(webdavInterval),
+      auto_sync_interval_sec: parsedInterval,
     };
     if (clearPassword) {
       input.clear_password = true;
@@ -395,7 +435,10 @@ export function SettingsSyncTab() {
         ]);
       }
     } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err));
+      if (mountedRef.current) {
+        setError(errorMessage(err));
+        void loadStatus({ syncWebdavForm: false });
+      }
     } finally {
       if (mountedRef.current) removeBusy("webdav-sync");
     }
@@ -403,6 +446,8 @@ export function SettingsSyncTab() {
 
   const lan = status?.lan ?? null;
   const pairingBusy = busyKeys.has("pairing-start") || busyKeys.has("pairing-cancel");
+  pairingRef.current = pairing;
+  pairingBusyRef.current = pairingBusy;
   const recoveryBusy = busyKeys.has("recovery-reveal") || busyKeys.has("recovery-import");
   const webdavBusy =
     busyKeys.has("webdav-save") ||
@@ -476,11 +521,32 @@ export function SettingsSyncTab() {
               同一 Wi-Fi 下自动发现并端到端加密同步，支持二维码与 6 位码配对
             </p>
           </div>
-          {loading && (
-            <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-              读取状态中...
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {loading && (
+              <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+                读取状态中...
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label="刷新同步状态"
+              disabled={loading || busyKeys.has("status-refresh")}
+              onClick={() => void handleRefreshStatus()}
+              className="dida-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--bg-hover)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <RefreshCw
+                size={11}
+                className={busyKeys.has("status-refresh") ? "animate-spin" : ""}
+              />
+              刷新
+            </button>
+          </div>
         </div>
 
         <div
@@ -1107,12 +1173,11 @@ export function SettingsSyncTab() {
                 aria-label="自动同步间隔"
                 min={30}
                 max={86400}
-                value={webdavInterval}
-                onChange={(e) => {
-                  const parsed = Number(e.target.value);
-                  setWebdavInterval(Number.isFinite(parsed) ? parsed : DEFAULT_INTERVAL_SEC);
-                }}
-                onBlur={() => setWebdavInterval((prev) => clampInterval(prev))}
+                value={webdavIntervalDraft}
+                onChange={(e) => setWebdavIntervalDraft(e.target.value)}
+                onBlur={() =>
+                  setWebdavIntervalDraft((prev) => String(parseIntervalDraft(prev)))
+                }
                 className="control-surface w-full px-3 py-1.5 text-xs tabular-nums"
               />
             </label>

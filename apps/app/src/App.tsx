@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { MotionConfig, motion } from "motion/react";
 import { X } from "lucide-react";
-import { onDataChanged } from "./lib/api";
+import { onDataChanged, onWidgetStyleChanged } from "./lib/api";
 import { useAppStore } from "./stores/appStore";
 import { initFocusSync } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
@@ -29,24 +29,40 @@ export function App() {
     const unlistenFocus = initFocusSync();
 
     let active = true;
-    let unlisten: (() => void) | undefined;
+    let unlistenData: (() => void) | undefined;
+    let unlistenStyle: (() => void) | undefined;
     void onDataChanged(() => {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
+      void useThemeStore.getState().loadAppearance();
     })
       .then((fn) => {
         if (!active) {
           fn();
         } else {
-          unlisten = fn;
+          unlistenData = fn;
+        }
+      })
+      .catch(() => {});
+
+    void onWidgetStyleChanged(() => {
+      if (!active) return;
+      void useThemeStore.getState().loadAppearance();
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlistenStyle = fn;
         }
       })
       .catch(() => {});
 
     return () => {
       active = false;
-      unlisten?.();
+      unlistenData?.();
+      unlistenStyle?.();
       unlistenFocus();
     };
   }, []);

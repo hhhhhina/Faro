@@ -521,7 +521,7 @@ pub fn import_full_backup_json(
         let mut used_hlc = false;
         let mut alloc_hlc = || {
             let h = next_hlc;
-            next_hlc += 1;
+            next_hlc = next_hlc.saturating_add(1);
             used_hlc = true;
             h
         };
@@ -608,6 +608,7 @@ pub fn import_full_backup_json(
                 "key": THEME_CONFIG_META_KEY,
                 "value": serialized,
                 "updated_at": now,
+                "deleted_at": serde_json::Value::Null,
             })
             .to_string();
             DidaDb::record_sync_op(

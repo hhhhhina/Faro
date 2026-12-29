@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64_STANDARD, Engine as _};
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use tungstenite::handshake::derive_accept_key;
 use tungstenite::protocol::{Role, WebSocket};
@@ -15,19 +16,26 @@ use tungstenite::Message;
 
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
-use crate::sync::crypto::{EncryptedEnvelope, VaultCrypto, VaultKey, SYNC_VAULT_KEY_META_KEY};
-use crate::sync::engine::SyncEngine;
+use crate::sync::crypto::{
+    generate_random_hex, EncryptedEnvelope, VaultCrypto, VaultKey, SYNC_VAULT_KEY_META_KEY,
+};
+use crate::sync::engine::{
+    compact_excluded_ranges, merge_excluded_ranges, seq_in_ranges, SyncEngine,
+};
 use crate::sync::lan_server::{
     find_header_value, find_subsequence, parse_headers, read_http_head, PrefixedStream,
     SyncExchangeRequest, SyncExchangeResponse, SyncInfoResponse, WsServerMessage,
     DEFAULT_EXCHANGE_LIMIT, EXCHANGE_AAD, MAX_HTTP_BODY_BYTES, WS_AAD,
 };
 use crate::sync::pairing::{
-    derive_pairing_key, PairingBundle, PairingRedeemRequest, PairingRedeemResponse, PAIR_AAD,
+    derive_pairing_key, pair_resp_aad, PairingBundle, PairingRedeemInner, PairingRedeemRequest,
+    PairingRedeemResponse, PAIR_REQ_AAD,
 };
 
 pub const LAN_CLIENT_CONFIG_META_KEY: &str = "sync_lan_client_config";
+pub const LAN_EXCLUDED_SEQS_META_KEY: &str = "sync_lan_excluded_seqs";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CHUNK_LINE_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanClientConfig {
@@ -154,15 +162,22 @@ impl LanSyncClient {
         platform: &str,
     ) -> Result<PairedHostResult> {
         let addr = normalize_host_addr(host_addr)?;
+        reject_header_crlf("device_id", db.device_id())?;
         let code = code_6.trim();
         let info = fetch_host_info(&addr)?;
 
-        let req = PairingRedeemRequest {
+        let client_nonce = generate_random_hex(16)?;
+        let pair_key = derive_pairing_key(&info.host_device_id, code, secret);
+        let inner = PairingRedeemInner {
             device_id: db.device_id().to_string(),
             device_name: device_name.to_string(),
             platform: platform.to_string(),
-            code_6: code.to_string(),
-            secret: secret.map(str::to_string),
+            client_nonce: client_nonce.clone(),
+        };
+        let encrypted_request = VaultCrypto::encrypt_json(&pair_key, PAIR_REQ_AAD, &inner)?;
+        let req = PairingRedeemRequest {
+            uses_secret: secret.is_some(),
+            encrypted_request,
         };
         let req_bytes = serde_json::to_vec(&req)
             .map_err(|e| DidaError::Sync(format!("failed to encode pair request: {e}")))?;
@@ -189,9 +204,9 @@ impl LanSyncClient {
 
         let resp: PairingRedeemResponse = serde_json::from_slice(&resp_body)
             .map_err(|e| DidaError::Sync(format!("invalid pair response: {e}")))?;
-        let pair_key = derive_pairing_key(&info.host_device_id, code, secret);
+        let resp_aad = pair_resp_aad(&client_nonce);
         let bundle: PairingBundle =
-            VaultCrypto::decrypt_json(&pair_key, PAIR_AAD, &resp.encrypted_bundle)?;
+            VaultCrypto::decrypt_json(&pair_key, &resp_aad, &resp.encrypted_bundle)?;
         if bundle.host_device_id != info.host_device_id {
             return Err(DidaError::Sync("pairing host_device_id mismatch".into()));
         }
@@ -207,6 +222,7 @@ impl LanSyncClient {
             },
         )?;
         upsert_lan_peer(db, &bundle.host_device_id, &addr, 0, 0, None, None)?;
+        clear_lan_excluded_seqs_for_peer(db, &bundle.host_device_id)?;
 
         Ok(PairedHostResult {
             host_device_id: bundle.host_device_id,
@@ -218,6 +234,8 @@ impl LanSyncClient {
 
     pub fn sync_once(db: &DidaDb, host_addr: &str, device_token: &str) -> Result<LanSyncSummary> {
         let addr = normalize_host_addr(host_addr)?;
+        reject_header_crlf("device_id", db.device_id())?;
+        reject_header_crlf("device_token", device_token)?;
         let vault_key = load_installed_vault_key(db)?;
         let info = fetch_host_info(&addr)?;
         let host_device_id = info.host_device_id;
@@ -233,12 +251,14 @@ impl LanSyncClient {
 
         loop {
             let prev_pull_cursor = pull_cursor;
-            let (local_ops, next_push_cursor) = SyncEngine::list_device_ops_since(
-                db,
-                db.device_id(),
-                push_cursor,
-                DEFAULT_EXCHANGE_LIMIT,
-            )?;
+            let excluded = load_lan_excluded_seqs_for_peer(db, &host_device_id)?;
+            let (raw_ops, scanned_cursor) =
+                SyncEngine::list_ops_since(db, push_cursor, DEFAULT_EXCHANGE_LIMIT)?;
+            let raw_count = raw_ops.len();
+            let local_ops: Vec<_> = raw_ops
+                .into_iter()
+                .filter(|op| !seq_in_ranges(op.seq, &excluded) && op.device_id != host_device_id)
+                .collect();
             let local_count = local_ops.len();
 
             let req = SyncExchangeRequest {
@@ -289,27 +309,28 @@ impl LanSyncClient {
             pulled_ops += resp.ops.len();
             applied_ops += report.applied;
             skipped_duplicates += report.skipped_duplicates;
-            push_cursor = next_push_cursor;
+            push_cursor = scanned_cursor;
             if resp.latest_seq > pull_cursor {
                 pull_cursor = resp.latest_seq;
             }
 
-            let more_to_push = local_count == DEFAULT_EXCHANGE_LIMIT;
+            let now = Utc::now().timestamp_millis();
+            commit_lan_exchange_progress(
+                db,
+                &host_device_id,
+                &addr,
+                pull_cursor,
+                &mut push_cursor,
+                report.inserted_seq_range,
+                now,
+            )?;
+
+            let more_to_push = raw_count == DEFAULT_EXCHANGE_LIMIT;
             let more_to_pull = resp.has_more && resp.latest_seq > prev_pull_cursor;
             if !more_to_push && !more_to_pull {
                 break;
             }
         }
-
-        let now = Utc::now().timestamp_millis();
-        advance_lan_peer_cursors(
-            db,
-            &host_device_id,
-            &addr,
-            pull_cursor,
-            push_cursor,
-            Some(now),
-        )?;
 
         Ok(LanSyncSummary {
             host_device_id,
@@ -328,6 +349,8 @@ impl LanSyncClient {
         on_remote_applied: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<LanWsClientHandle> {
         let addr = normalize_host_addr(host_addr)?;
+        reject_header_crlf("device_id", db.device_id())?;
+        reject_header_crlf("device_token", device_token)?;
         let vault_key = load_installed_vault_key(&db)?;
         let info = fetch_host_info(&addr)?;
         let host_device_id = info.host_device_id;
@@ -425,20 +448,25 @@ fn run_ws_client_loop(
         match ws.read() {
             Ok(Message::Text(text)) => {
                 let Ok(env) = serde_json::from_str::<EncryptedEnvelope>(&text) else {
-                    continue;
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    break;
                 };
                 let Ok(msg) = VaultCrypto::decrypt_json::<WsServerMessage>(vault_key, WS_AAD, &env)
                 else {
-                    continue;
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    break;
                 };
                 if let WsServerMessage::PushOps { ops, latest_seq } = msg {
                     if let Ok(report) = SyncEngine::apply_remote_ops(db, &ops) {
                         let now = Utc::now().timestamp_millis();
-                        let _ = advance_peer_pulled_seq(
+                        let _ = record_ws_pulled_progress(
                             db,
                             host_device_id,
                             host_addr,
                             latest_seq,
+                            report.inserted_seq_range,
                             now,
                         );
                         if report.applied > 0 {
@@ -537,6 +565,7 @@ fn upsert_lan_peer(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn advance_lan_peer_cursors(
     db: &DidaDb,
     host_device_id: &str,
@@ -545,9 +574,29 @@ pub(crate) fn advance_lan_peer_cursors(
     last_pushed_seq: i64,
     last_sync_at: Option<i64>,
 ) -> Result<()> {
+    db.with_immediate_tx(|tx| {
+        advance_lan_peer_cursors_in_tx(
+            tx,
+            host_device_id,
+            endpoint,
+            last_pulled_seq,
+            last_pushed_seq,
+            last_sync_at,
+        )
+    })
+}
+
+fn advance_lan_peer_cursors_in_tx(
+    tx: &Transaction<'_>,
+    host_device_id: &str,
+    endpoint: &str,
+    last_pulled_seq: i64,
+    last_pushed_seq: i64,
+    last_sync_at: Option<i64>,
+) -> Result<()> {
     // Device-local table: never emits sync_ops or advances HLC.
     // Monotonic update prevents an in-flight sync_once from regressing cursors advanced by WS.
-    db.conn().execute(
+    tx.execute(
         "INSERT INTO sync_peers
          (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
          VALUES (?1, 'lan_host', ?2, ?3, ?4, ?5, NULL)
@@ -569,26 +618,132 @@ pub(crate) fn advance_lan_peer_cursors(
     Ok(())
 }
 
-fn advance_peer_pulled_seq(
+fn load_lan_excluded_map_in_tx(
+    tx: &Transaction<'_>,
+) -> Result<BTreeMap<String, Vec<(i64, i64)>>> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+            [LAN_EXCLUDED_SEQS_META_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(BTreeMap::new()),
+        Some(s) => serde_json::from_str(&s)
+            .map_err(|e| DidaError::Sync(format!("invalid LAN excluded seqs metadata: {e}"))),
+    }
+}
+
+fn save_lan_excluded_map_in_tx(
+    tx: &Transaction<'_>,
+    map: &BTreeMap<String, Vec<(i64, i64)>>,
+    now: i64,
+) -> Result<()> {
+    let encoded = serde_json::to_string(map)
+        .map_err(|e| DidaError::Sync(format!("failed to encode LAN excluded seqs: {e}")))?;
+    tx.execute(
+        "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?3, NULL)
+         ON CONFLICT(key) DO UPDATE SET
+             value = excluded.value,
+             updated_at = excluded.updated_at,
+             deleted_at = NULL",
+        params![LAN_EXCLUDED_SEQS_META_KEY, encoded, now],
+    )?;
+    Ok(())
+}
+
+fn load_lan_excluded_seqs_for_peer(db: &DidaDb, host_device_id: &str) -> Result<Vec<(i64, i64)>> {
+    let raw: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+            [LAN_EXCLUDED_SEQS_META_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(Vec::new()),
+        Some(s) => {
+            let map: BTreeMap<String, Vec<(i64, i64)>> = serde_json::from_str(&s).map_err(|e| {
+                DidaError::Sync(format!("invalid LAN excluded seqs metadata: {e}"))
+            })?;
+            Ok(map.get(host_device_id).cloned().unwrap_or_default())
+        }
+    }
+}
+
+fn clear_lan_excluded_seqs_for_peer(db: &DidaDb, host_device_id: &str) -> Result<()> {
+    let now = Utc::now().timestamp_millis();
+    db.with_immediate_tx(|tx| {
+        let mut map = load_lan_excluded_map_in_tx(tx)?;
+        if map.remove(host_device_id).is_some() {
+            save_lan_excluded_map_in_tx(tx, &map, now)?;
+        }
+        Ok(())
+    })
+}
+
+fn commit_lan_exchange_progress(
+    db: &DidaDb,
+    host_device_id: &str,
+    endpoint: &str,
+    pull_cursor: i64,
+    push_cursor: &mut i64,
+    inserted_range: Option<(i64, i64)>,
+    now: i64,
+) -> Result<()> {
+    // Device-local tables: never emit sync_ops or advance HLC.
+    db.with_immediate_tx(|tx| {
+        let mut map = load_lan_excluded_map_in_tx(tx)?;
+        let entry = map.entry(host_device_id.to_string()).or_default();
+        compact_excluded_ranges(push_cursor, entry, inserted_range);
+        if entry.is_empty() {
+            map.remove(host_device_id);
+        }
+        save_lan_excluded_map_in_tx(tx, &map, now)?;
+
+        advance_lan_peer_cursors_in_tx(
+            tx,
+            host_device_id,
+            endpoint,
+            pull_cursor,
+            *push_cursor,
+            Some(now),
+        )
+    })
+}
+
+fn record_ws_pulled_progress(
     db: &DidaDb,
     host_device_id: &str,
     endpoint: &str,
     latest_seq: i64,
+    inserted_range: Option<(i64, i64)>,
     now: i64,
 ) -> Result<()> {
-    // Device-local table: never emits sync_ops or advances HLC.
-    db.conn().execute(
-        "INSERT INTO sync_peers
-         (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
-         VALUES (?1, 'lan_host', ?2, ?3, 0, ?4, NULL)
-         ON CONFLICT(peer_id) DO UPDATE SET
-             endpoint = excluded.endpoint,
-             last_pulled_seq = MAX(sync_peers.last_pulled_seq, excluded.last_pulled_seq),
-             last_sync_at = excluded.last_sync_at,
-             last_error = NULL",
-        params![host_device_id, endpoint, latest_seq, now],
-    )?;
-    Ok(())
+    // Device-local tables: never emit sync_ops or advance HLC.
+    db.with_immediate_tx(|tx| {
+        if let Some(range) = inserted_range {
+            let mut map = load_lan_excluded_map_in_tx(tx)?;
+            let entry = map.entry(host_device_id.to_string()).or_default();
+            merge_excluded_ranges(entry, Some(range));
+            save_lan_excluded_map_in_tx(tx, &map, now)?;
+        }
+        tx.execute(
+            "INSERT INTO sync_peers
+             (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
+             VALUES (?1, 'lan_host', ?2, ?3, 0, ?4, NULL)
+             ON CONFLICT(peer_id) DO UPDATE SET
+                 endpoint = excluded.endpoint,
+                 last_pulled_seq = MAX(sync_peers.last_pulled_seq, excluded.last_pulled_seq),
+                 last_sync_at = excluded.last_sync_at,
+                 last_error = NULL",
+            params![host_device_id, endpoint, latest_seq, now],
+        )?;
+        Ok(())
+    })
 }
 
 fn record_peer_error(db: &DidaDb, host_device_id: &str, endpoint: &str, err: &str) -> Result<()> {
@@ -604,7 +759,17 @@ fn record_peer_error(db: &DidaDb, host_device_id: &str, endpoint: &str, err: &st
     Ok(())
 }
 
+fn reject_header_crlf(field: &str, value: &str) -> Result<()> {
+    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(DidaError::Validation(format!(
+            "{field} must not contain CR/LF characters"
+        )));
+    }
+    Ok(())
+}
+
 fn normalize_host_addr(raw: &str) -> Result<String> {
+    reject_header_crlf("host_addr", raw)?;
     let trimmed = raw.trim();
     let without_scheme = trimmed
         .strip_prefix("http://")
@@ -619,6 +784,11 @@ fn normalize_host_addr(raw: &str) -> Result<String> {
         .trim();
     if host_port.is_empty() {
         return Err(DidaError::Validation("host_addr cannot be empty".into()));
+    }
+    if host_port.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(DidaError::Validation(
+            "host_addr must not contain whitespace or control characters".into(),
+        ));
     }
     Ok(host_port.to_string())
 }
@@ -647,6 +817,14 @@ fn http_request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<(u16, Vec<u8>)> {
+    reject_header_crlf("host_addr", host_addr)?;
+    reject_header_crlf("method", method)?;
+    reject_header_crlf("path", path)?;
+    for (k, v) in headers {
+        reject_header_crlf("header name", k)?;
+        reject_header_crlf("header value", v)?;
+    }
+
     let mut stream = connect_tcp(host_addr, HTTP_TIMEOUT)?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(HTTP_TIMEOUT))?;
@@ -690,17 +868,34 @@ fn http_request(
         if leftover.len() > content_len {
             leftover.truncate(content_len);
         } else if leftover.len() < content_len {
-            let mut rest = vec![0u8; content_len - leftover.len()];
-            stream.read_exact(&mut rest)?;
-            leftover.extend_from_slice(&rest);
+            let remaining = (content_len - leftover.len()) as u64;
+            let mut limited = Read::by_ref(&mut stream).take(remaining);
+            let mut chunk = [0u8; 8192];
+            while leftover.len() < content_len {
+                let n = limited.read(&mut chunk)?;
+                if n == 0 {
+                    return Err(DidaError::Sync("truncated HTTP response body".into()));
+                }
+                leftover.extend_from_slice(&chunk[..n]);
+            }
         }
         leftover
     } else {
-        let mut rest = Vec::new();
-        stream.read_to_end(&mut rest)?;
-        leftover.extend_from_slice(&rest);
         if leftover.len() > MAX_HTTP_BODY_BYTES {
             return Err(DidaError::Sync("HTTP response body too large".into()));
+        }
+        let max_additional = (MAX_HTTP_BODY_BYTES - leftover.len() + 1) as u64;
+        let mut limited = Read::by_ref(&mut stream).take(max_additional);
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = limited.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            leftover.extend_from_slice(&chunk[..n]);
+            if leftover.len() > MAX_HTTP_BODY_BYTES {
+                return Err(DidaError::Sync("HTTP response body too large".into()));
+            }
         }
         leftover
     };
@@ -712,14 +907,22 @@ fn read_chunked_body(stream: &mut TcpStream, mut buf: Vec<u8>) -> Result<Vec<u8>
     let mut out = Vec::new();
     let mut tmp = [0u8; 4096];
     loop {
-        while find_subsequence(&buf, b"\r\n").is_none() {
+        let pos = loop {
+            if let Some(pos) = find_subsequence(&buf, b"\r\n") {
+                if pos > MAX_CHUNK_LINE_BYTES {
+                    return Err(DidaError::Sync("chunk size header line too long".into()));
+                }
+                break pos;
+            }
+            if buf.len() > MAX_CHUNK_LINE_BYTES {
+                return Err(DidaError::Sync("chunk size header line too long".into()));
+            }
             let n = stream.read(&mut tmp)?;
             if n == 0 {
                 return Err(DidaError::Sync("unexpected EOF reading chunk size".into()));
             }
             buf.extend_from_slice(&tmp[..n]);
-        }
-        let pos = find_subsequence(&buf, b"\r\n").unwrap();
+        };
         let size_line = std::str::from_utf8(&buf[..pos])
             .map_err(|_| DidaError::Sync("invalid chunk size utf-8".into()))?;
         let hex_size = size_line.split(';').next().unwrap_or("").trim();
@@ -732,15 +935,23 @@ fn read_chunked_body(stream: &mut TcpStream, mut buf: Vec<u8>) -> Result<Vec<u8>
         if out.len().saturating_add(size) > MAX_HTTP_BODY_BYTES {
             return Err(DidaError::Sync("chunked HTTP body too large".into()));
         }
-        while buf.len() < size + 2 {
+        let needed = size
+            .checked_add(2)
+            .ok_or_else(|| DidaError::Sync("chunk size overflow".into()))?;
+        while buf.len() < needed {
             let n = stream.read(&mut tmp)?;
             if n == 0 {
                 return Err(DidaError::Sync("unexpected EOF reading chunk data".into()));
             }
             buf.extend_from_slice(&tmp[..n]);
         }
+        if &buf[size..needed] != b"\r\n" {
+            return Err(DidaError::Sync(
+                "missing trailing CRLF after chunk payload".into(),
+            ));
+        }
         out.extend_from_slice(&buf[..size]);
-        buf.drain(..size + 2);
+        buf.drain(..needed);
     }
 }
 

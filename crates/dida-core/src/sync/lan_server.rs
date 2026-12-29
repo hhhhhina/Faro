@@ -28,7 +28,11 @@ pub const WS_AAD: &str = "lan:ws";
 pub const DEFAULT_EXCHANGE_LIMIT: usize = 500;
 pub(crate) const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PAIR_BODY_BYTES: usize = 16 * 1024;
 const MAX_EXCHANGE_LIMIT: usize = 2000;
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const WS_CLIENT_QUEUE_CAPACITY: usize = 64;
+const HTTP_503_RESPONSE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 39\r\nConnection: close\r\n\r\n{\"error\":\"too many active connections\"}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncInfoResponse {
@@ -187,12 +191,24 @@ struct WsClientEntry {
     conn_id: u64,
     device_id: String,
     last_sent_seq: i64,
-    tx: mpsc::Sender<WsControlMsg>,
+    tx: mpsc::SyncSender<WsControlMsg>,
+    kick_reason: Arc<Mutex<Option<String>>>,
 }
 
 struct WsHub {
     next_conn_id: AtomicU64,
     clients: Mutex<Vec<WsClientEntry>>,
+}
+
+struct WsRegistrationGuard {
+    hub: Arc<WsHub>,
+    conn_id: u64,
+}
+
+impl Drop for WsRegistrationGuard {
+    fn drop(&mut self) {
+        self.hub.unregister(self.conn_id);
+    }
 }
 
 impl WsHub {
@@ -207,17 +223,19 @@ impl WsHub {
         &self,
         device_id: String,
         initial_seq: i64,
-        tx: mpsc::Sender<WsControlMsg>,
-    ) -> u64 {
+        tx: mpsc::SyncSender<WsControlMsg>,
+    ) -> (u64, Arc<Mutex<Option<String>>>) {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let kick_reason = Arc::new(Mutex::new(None));
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         clients.push(WsClientEntry {
             conn_id,
             device_id,
             last_sent_seq: initial_seq,
             tx,
+            kick_reason: Arc::clone(&kick_reason),
         });
-        conn_id
+        (conn_id, kick_reason)
     }
 
     fn unregister(&self, conn_id: u64) {
@@ -233,7 +251,7 @@ impl WsHub {
         ids
     }
 
-    fn snapshot(&self) -> Vec<(u64, String, i64, mpsc::Sender<WsControlMsg>)> {
+    fn snapshot(&self) -> Vec<(u64, String, i64, mpsc::SyncSender<WsControlMsg>)> {
         let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         clients
             .iter()
@@ -250,23 +268,47 @@ impl WsHub {
         }
     }
 
+    fn signal_kick(entry: &WsClientEntry, reason: &str) {
+        if let Ok(mut guard) = entry.kick_reason.lock() {
+            if guard.is_none() {
+                *guard = Some(reason.to_string());
+            }
+        }
+        let _ = entry.tx.try_send(WsControlMsg::Kick(reason.to_string()));
+    }
+
+    fn kick_conn(&self, conn_id: u64, reason: &str) {
+        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = clients.iter().position(|c| c.conn_id == conn_id) {
+            let entry = clients.swap_remove(pos);
+            Self::signal_kick(&entry, reason);
+        }
+    }
+
     fn kick_device(&self, device_id: &str, reason: &str) {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = 0;
         while i < clients.len() {
             if clients[i].device_id == device_id {
                 let entry = clients.swap_remove(i);
-                let _ = entry.tx.send(WsControlMsg::Kick(reason.to_string()));
+                Self::signal_kick(&entry, reason);
             } else {
                 i += 1;
             }
         }
     }
 
+    fn kick_all(&self, reason: &str) {
+        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in clients.drain(..) {
+            Self::signal_kick(&entry, reason);
+        }
+    }
+
     fn shutdown_all(&self) {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         for entry in clients.drain(..) {
-            let _ = entry.tx.send(WsControlMsg::Shutdown);
+            let _ = entry.tx.try_send(WsControlMsg::Shutdown);
         }
     }
 }
@@ -322,10 +364,13 @@ impl WorkerTracker {
         }
     }
 
-    fn enter(self: &Arc<Self>) -> WorkerGuard {
+    fn try_enter(self: &Arc<Self>) -> Option<WorkerGuard> {
         let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        if *count >= MAX_ACTIVE_CONNECTIONS {
+            return None;
+        }
         *count += 1;
-        WorkerGuard(Arc::clone(self))
+        Some(WorkerGuard(Arc::clone(self)))
     }
 
     fn wait_idle(&self, timeout: Duration) {
@@ -366,7 +411,26 @@ struct ServerContext {
     ws_hub: Arc<WsHub>,
     broadcaster: Arc<BroadcastState>,
     shutdown_flag: Arc<AtomicBool>,
+    last_vault_fingerprint: Mutex<String>,
     on_remote_applied: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl ServerContext {
+    fn check_vault_key_rotation(&self) -> Result<bool> {
+        let key = VaultCrypto::ensure_vault_key(&self.db)?;
+        let current_fp = key.fingerprint();
+        let mut fp_guard = self
+            .last_vault_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *fp_guard != current_fp {
+            *fp_guard = current_fp;
+            drop(fp_guard);
+            self.ws_hub.kick_all("vault key changed");
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 pub struct LanSyncServer {
@@ -386,7 +450,7 @@ impl LanSyncServer {
         config: LanSyncServerConfig,
         on_remote_applied: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self> {
-        VaultCrypto::ensure_vault_key(&db)?;
+        let initial_vault_key = VaultCrypto::ensure_vault_key(&db)?;
         let listener = TcpListener::bind(&config.bind_addr)?;
         let local_addr = listener.local_addr()?;
         let port = local_addr.port();
@@ -411,6 +475,7 @@ impl LanSyncServer {
             ws_hub: Arc::new(WsHub::new()),
             broadcaster: Arc::new(BroadcastState::new()),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
+            last_vault_fingerprint: Mutex::new(initial_vault_key.fingerprint()),
             on_remote_applied,
         });
         let workers = Arc::new(WorkerTracker::new());
@@ -476,11 +541,26 @@ impl LanSyncServer {
         Ok(revoked)
     }
 
+    pub fn kick_all_ws(&self) {
+        if let Ok(key) = VaultCrypto::ensure_vault_key(&self.ctx.db) {
+            let mut fp_guard = self
+                .ctx
+                .last_vault_fingerprint
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *fp_guard = key.fingerprint();
+        }
+        self.ctx.ws_hub.kick_all("vault key changed");
+    }
+
     pub fn notify_local_change(&self) {
         self.ctx.broadcaster.notify();
     }
 
     pub fn sync_revocations_and_notify(&self) {
+        if let Err(e) = self.ctx.check_vault_key_rotation() {
+            eprintln!("[dida-sync] vault key rotation check error: {e}");
+        }
         for device_id in self.ctx.ws_hub.connected_device_ids() {
             match DeviceRegistry::is_device_active(&self.ctx.db, &device_id) {
                 Ok(true) => {}
@@ -520,9 +600,13 @@ impl Drop for LanSyncServer {
 fn accept_loop(listener: TcpListener, ctx: Arc<ServerContext>, workers: Arc<WorkerTracker>) {
     while !ctx.shutdown_flag.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, _peer)) => {
+            Ok((mut stream, _peer)) => {
+                let Some(guard) = workers.try_enter() else {
+                    let _ = stream.set_nonblocking(true);
+                    let _ = stream.write(HTTP_503_RESPONSE);
+                    continue;
+                };
                 let c_ctx = Arc::clone(&ctx);
-                let guard = workers.enter();
                 let spawned = thread::Builder::new()
                     .name("dida-lan-conn".into())
                     .spawn(move || {
@@ -564,6 +648,9 @@ fn broadcast_loop(ctx: Arc<ServerContext>) {
 }
 
 fn broadcast_pending_ops(ctx: &ServerContext) -> Result<()> {
+    if ctx.check_vault_key_rotation()? {
+        return Ok(());
+    }
     let mut clients = ctx.ws_hub.snapshot();
     if clients.is_empty() {
         return Ok(());
@@ -601,6 +688,7 @@ fn broadcast_pending_ops(ctx: &ServerContext) -> Result<()> {
         }
         let page_len = ops.len();
 
+        let mut slow_or_dead: Vec<u64> = Vec::new();
         for (conn_id, device_id, last_sent_seq, tx) in &mut active_clients {
             if page_cursor <= *last_sent_seq {
                 continue;
@@ -623,9 +711,24 @@ fn broadcast_pending_ops(ctx: &ServerContext) -> Result<()> {
             let env = VaultCrypto::encrypt_json(&vault_key, WS_AAD, &msg)?;
             let text = serde_json::to_string(&env)
                 .map_err(|e| DidaError::Sync(format!("ws json encode error: {e}")))?;
-            if tx.send(WsControlMsg::SendText(text)).is_ok() {
-                *last_sent_seq = page_cursor;
-                ctx.ws_hub.advance_seq(*conn_id, page_cursor);
+            match tx.try_send(WsControlMsg::SendText(text)) {
+                Ok(()) => {
+                    *last_sent_seq = page_cursor;
+                    ctx.ws_hub.advance_seq(*conn_id, page_cursor);
+                }
+                Err(mpsc::TrySendError::Full(_)) => {
+                    ctx.ws_hub.kick_conn(*conn_id, "slow consumer");
+                    slow_or_dead.push(*conn_id);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    slow_or_dead.push(*conn_id);
+                }
+            }
+        }
+        if !slow_or_dead.is_empty() {
+            active_clients.retain(|c| !slow_or_dead.contains(&c.0));
+            if active_clients.is_empty() {
+                break;
             }
         }
 
@@ -666,6 +769,16 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
     };
     let headers = parse_headers(lines);
 
+    if find_header_value(&headers, "Transfer-Encoding").is_some() {
+        write_json_response(
+            &mut stream,
+            501,
+            "Not Implemented",
+            &json!({ "error": "Transfer-Encoding is not supported" }),
+        )?;
+        return Ok(());
+    }
+
     match (method, path) {
         ("GET", "/sync/v1/info") => {
             let info = SyncInfoResponse {
@@ -678,17 +791,22 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
             write_json_response(&mut stream, 200, "OK", &info)?;
         }
         ("POST", "/sync/v1/pair") => {
-            let body = match read_http_body(&mut stream, &headers, leftover) {
+            let body = match read_http_body(&mut stream, &headers, leftover, MAX_PAIR_BODY_BYTES) {
                 Ok(b) => b,
-                Err(e) => {
+                Err(BodyReadError::PayloadTooLarge(msg)) => {
                     write_json_response(
                         &mut stream,
-                        400,
-                        "Bad Request",
-                        &json!({ "error": e.to_string() }),
+                        413,
+                        "Payload Too Large",
+                        &json!({ "error": msg }),
                     )?;
                     return Ok(());
                 }
+                Err(BodyReadError::BadRequest(msg)) => {
+                    write_json_response(&mut stream, 400, "Bad Request", &json!({ "error": msg }))?;
+                    return Ok(());
+                }
+                Err(BodyReadError::Io(e)) => return Err(e.into()),
             };
             let req: PairingRedeemRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
@@ -726,17 +844,22 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
                     return Ok(());
                 }
             };
-            let body = match read_http_body(&mut stream, &headers, leftover) {
+            let body = match read_http_body(&mut stream, &headers, leftover, MAX_HTTP_BODY_BYTES) {
                 Ok(b) => b,
-                Err(e) => {
+                Err(BodyReadError::PayloadTooLarge(msg)) => {
                     write_json_response(
                         &mut stream,
-                        400,
-                        "Bad Request",
-                        &json!({ "error": e.to_string() }),
+                        413,
+                        "Payload Too Large",
+                        &json!({ "error": msg }),
                     )?;
                     return Ok(());
                 }
+                Err(BodyReadError::BadRequest(msg)) => {
+                    write_json_response(&mut stream, 400, "Bad Request", &json!({ "error": msg }))?;
+                    return Ok(());
+                }
+                Err(BodyReadError::Io(e)) => return Err(e.into()),
             };
             let env: EncryptedEnvelope = match serde_json::from_slice(&body) {
                 Ok(e) => e,
@@ -883,23 +1006,21 @@ fn handle_ws_session(
         Some(seq) => seq.clamp(0, latest_seq),
         None => latest_seq,
     };
-    let (tx, rx) = mpsc::channel::<WsControlMsg>();
-    let conn_id = ctx.ws_hub.register(device_id.clone(), initial_seq, tx);
+    let (tx, rx) = mpsc::sync_channel::<WsControlMsg>(WS_CLIENT_QUEUE_CAPACITY);
+    let (conn_id, kick_reason) = ctx.ws_hub.register(device_id.clone(), initial_seq, tx);
+    let _ws_guard = WsRegistrationGuard {
+        hub: Arc::clone(&ctx.ws_hub),
+        conn_id,
+    };
 
     let handshake = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
-    if let Err(e) = stream
-        .write_all(handshake.as_bytes())
-        .and_then(|_| stream.flush())
-    {
-        ctx.ws_hub.unregister(conn_id);
-        return Err(e.into());
-    }
+    stream.write_all(handshake.as_bytes())?;
+    stream.flush()?;
 
-    if initial_seq < latest_seq {
-        ctx.broadcaster.notify();
-    }
+    // Always notify broadcaster after registering to close any handshake-window write race.
+    ctx.broadcaster.notify();
 
     stream.set_read_timeout(Some(Duration::from_millis(50)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -907,18 +1028,26 @@ fn handle_ws_session(
     let prefixed = PrefixedStream::new(leftover, stream);
     let mut ws = WebSocket::from_raw_socket(prefixed, Role::Server, None);
 
-    let result = run_ws_server_loop(&mut ws, &rx, &device_id, &ctx);
-    ctx.ws_hub.unregister(conn_id);
-    result
+    run_ws_server_loop(&mut ws, &rx, &kick_reason, &device_id, &ctx)
 }
 
 fn run_ws_server_loop(
     ws: &mut WebSocket<PrefixedStream>,
     rx: &mpsc::Receiver<WsControlMsg>,
+    kick_reason: &Mutex<Option<String>>,
     device_id: &str,
     ctx: &ServerContext,
 ) -> Result<()> {
     loop {
+        if let Some(reason) = kick_reason.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = ws.close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: reason.into(),
+            }));
+            let _ = ws.flush();
+            return Ok(());
+        }
+
         while let Ok(ctrl) = rx.try_recv() {
             match ctrl {
                 WsControlMsg::SendText(text) => {
@@ -1092,17 +1221,39 @@ fn authenticate_request(db: &DidaDb, headers: &[(String, String)]) -> std::resul
     Ok(verified.device_id)
 }
 
+enum BodyReadError {
+    BadRequest(String),
+    PayloadTooLarge(String),
+    Io(io::Error),
+}
+
 fn read_http_body(
     stream: &mut TcpStream,
     headers: &[(String, String)],
     mut leftover: Vec<u8>,
-) -> Result<Vec<u8>> {
-    let content_length: usize = find_header_value(headers, "Content-Length")
-        .unwrap_or("0")
-        .parse()
-        .map_err(|_| DidaError::Sync("invalid Content-Length header".into()))?;
-    if content_length > MAX_HTTP_BODY_BYTES {
-        return Err(DidaError::Sync("HTTP request body too large".into()));
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, BodyReadError> {
+    let mut parsed_len: Option<usize> = None;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("Content-Length") {
+            let len: usize = v
+                .parse()
+                .map_err(|_| BodyReadError::BadRequest("invalid Content-Length header".into()))?;
+            if let Some(prev) = parsed_len {
+                if prev != len {
+                    return Err(BodyReadError::BadRequest(
+                        "conflicting Content-Length headers".into(),
+                    ));
+                }
+            }
+            parsed_len = Some(len);
+        }
+    }
+    let content_length = parsed_len.unwrap_or(0);
+    if content_length > max_bytes {
+        return Err(BodyReadError::PayloadTooLarge(format!(
+            "HTTP request body exceeds {max_bytes} byte limit"
+        )));
     }
     if leftover.len() > content_length {
         leftover.truncate(content_length);
@@ -1110,9 +1261,22 @@ fn read_http_body(
     }
     let remaining = content_length - leftover.len();
     if remaining > 0 {
-        let mut rest = vec![0u8; remaining];
-        stream.read_exact(&mut rest)?;
-        leftover.extend_from_slice(&rest);
+        let mut limited = Read::by_ref(stream).take(remaining as u64);
+        let mut chunk = [0u8; 8192];
+        while leftover.len() < content_length {
+            let n = limited.read(&mut chunk).map_err(BodyReadError::Io)?;
+            if n == 0 {
+                return Err(BodyReadError::BadRequest(
+                    "truncated HTTP request body".into(),
+                ));
+            }
+            leftover.extend_from_slice(&chunk[..n]);
+            if leftover.len() > max_bytes {
+                return Err(BodyReadError::PayloadTooLarge(format!(
+                    "HTTP request body exceeds {max_bytes} byte limit"
+                )));
+            }
+        }
     }
     Ok(leftover)
 }
@@ -1653,6 +1817,433 @@ mod tests {
             )
             .unwrap();
         assert_eq!((reset_pulled, reset_pushed), (0, 0));
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn pairing_http_wire_never_exposes_plaintext_code_secret_token_or_vault_key() {
+        use std::sync::atomic::AtomicBool;
+
+        let (host_db, mut server, _hits, host_addr) = start_test_host();
+        let vault_key = VaultCrypto::ensure_vault_key(&host_db).unwrap();
+        let vault_key_b64 = vault_key.to_base64();
+        let vault_recovery = vault_key.to_recovery_code();
+
+        // Start a transparent TCP capture proxy recording all raw wire bytes in both directions.
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy_listener.set_nonblocking(true).unwrap();
+        let proxy_addr = format!("127.0.0.1:{}", proxy_listener.local_addr().unwrap().port());
+        let captured_wire = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stop_proxy = Arc::new(AtomicBool::new(false));
+
+        let p_wire = Arc::clone(&captured_wire);
+        let p_stop = Arc::clone(&stop_proxy);
+        let p_target = host_addr.clone();
+        let proxy_thread = thread::spawn(move || {
+            while !p_stop.load(Ordering::Acquire) {
+                match proxy_listener.accept() {
+                    Ok((mut client_stream, _)) => {
+                        let _ = client_stream.set_nonblocking(false);
+                        let mut upstream = TcpStream::connect(&p_target).unwrap();
+                        let _ = client_stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = upstream.set_read_timeout(Some(Duration::from_secs(2)));
+
+                        let mut c_read = client_stream.try_clone().unwrap();
+                        let mut u_write = upstream.try_clone().unwrap();
+                        let wire_c2s = Arc::clone(&p_wire);
+                        let t1 = thread::spawn(move || {
+                            let mut buf = [0u8; 4096];
+                            while let Ok(n) = c_read.read(&mut buf) {
+                                if n == 0 {
+                                    break;
+                                }
+                                wire_c2s.lock().unwrap().extend_from_slice(&buf[..n]);
+                                if u_write.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = u_write.shutdown(std::net::Shutdown::Write);
+                        });
+
+                        let mut buf = [0u8; 4096];
+                        while let Ok(n) = upstream.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            p_wire.lock().unwrap().extend_from_slice(&buf[..n]);
+                            if client_stream.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = client_stream.shutdown(std::net::Shutdown::Write);
+                        let _ = t1.join();
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // 1. QR pairing path (with secret)
+        let qr_session = server.start_pairing().unwrap();
+        let qr_secret = qr_session
+            .qr_payload
+            .split('&')
+            .find_map(|p| p.strip_prefix("secret="))
+            .unwrap()
+            .to_string();
+        let phone_qr = DidaDb::open_in_memory().unwrap();
+        let paired_qr = LanSyncClient::pair_with_host(
+            &phone_qr,
+            &proxy_addr,
+            &qr_session.code_6,
+            Some(&qr_secret),
+            "Pixel QR",
+            "android",
+        )
+        .unwrap();
+        assert_eq!(paired_qr.vault_fingerprint, vault_key.fingerprint());
+
+        // Single-use: replaying QR credentials fails with 401.
+        let phone_replay = DidaDb::open_in_memory().unwrap();
+        let replay_err = LanSyncClient::pair_with_host(
+            &phone_replay,
+            &proxy_addr,
+            &qr_session.code_6,
+            Some(&qr_secret),
+            "Replay",
+            "android",
+        )
+        .unwrap_err();
+        assert!(matches!(replay_err, DidaError::Unauthorized(_)));
+
+        // 2. Manual 6-digit path (no secret) + 5-attempt lockout check
+        let manual_session = server.start_pairing().unwrap();
+        let wrong_code = if manual_session.code_6 == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
+        let attacker = DidaDb::open_in_memory().unwrap();
+        for _ in 0..5 {
+            let err = LanSyncClient::pair_with_host(
+                &attacker,
+                &proxy_addr,
+                wrong_code,
+                None,
+                "Attacker",
+                "android",
+            )
+            .unwrap_err();
+            assert!(matches!(err, DidaError::Unauthorized(_)));
+        }
+        // Locked out after 5 attempts even with valid code!
+        assert!(matches!(
+            LanSyncClient::pair_with_host(
+                &attacker,
+                &proxy_addr,
+                &manual_session.code_6,
+                None,
+                "Late Legit",
+                "android",
+            ),
+            Err(DidaError::Unauthorized(_))
+        ));
+
+        // Fresh manual pairing succeeds.
+        let manual_ok_session = server.start_pairing().unwrap();
+        let phone_manual = DidaDb::open_in_memory().unwrap();
+        let paired_manual = LanSyncClient::pair_with_host(
+            &phone_manual,
+            &proxy_addr,
+            &manual_ok_session.code_6,
+            None,
+            "Phone Manual",
+            "ios",
+        )
+        .unwrap();
+        assert_eq!(paired_manual.vault_fingerprint, vault_key.fingerprint());
+
+        stop_proxy.store(true, Ordering::Release);
+        let _ = proxy_thread.join();
+
+        let wire_text = String::from_utf8_lossy(&captured_wire.lock().unwrap()).into_owned();
+        assert!(wire_text.contains("POST /sync/v1/pair HTTP/1.1"));
+        for secret_material in [
+            qr_session.code_6.as_str(),
+            qr_secret.as_str(),
+            paired_qr.device_token.as_str(),
+            manual_ok_session.code_6.as_str(),
+            paired_manual.device_token.as_str(),
+            vault_key_b64.as_str(),
+            vault_recovery.as_str(),
+        ] {
+            assert!(
+                !wire_text.contains(secret_material),
+                "sensitive material leaked in plaintext on /sync/v1/pair wire: {secret_material}"
+            );
+        }
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn vault_key_rotation_kicks_ws_sessions_resets_webdav_state_and_ws_client_closes_on_decrypt_failure()
+    {
+        use crate::sync::crypto::VaultKey;
+        use crate::sync::webdav::{WEBDAV_EXCLUDED_SEQS_META_KEY, WEBDAV_INGESTED_CHUNKS_META_KEY};
+
+        let (host_db, mut server, _hits, host_addr) = start_test_host();
+        let client_a = Arc::new(DidaDb::open_in_memory().unwrap());
+        let client_b = Arc::new(DidaDb::open_in_memory().unwrap());
+        let tok_a = pair_device(&server, &host_addr, &client_a, "Phone A", "android");
+        let tok_b = pair_device(&server, &host_addr, &client_b, "Phone B", "ios");
+
+        let mut ws_a = LanSyncClient::connect_ws(
+            Arc::clone(&client_a),
+            &host_addr,
+            &tok_a,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let mut ws_b = LanSyncClient::connect_ws(
+            Arc::clone(&client_b),
+            &host_addr,
+            &tok_b,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        assert!(ws_a.is_connected());
+        assert!(ws_b.is_connected());
+
+        // Seed WebDAV state on host_db, then rotate vault key -> must clear WebDAV state!
+        let now = 1_700_000_000_000i64;
+        host_db
+            .conn()
+            .execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES (?1, '[\"dev/chunk.didaenc\"]', ?3, ?3, NULL),
+                        (?2, '[[1,2]]', ?3, ?3, NULL)",
+                rusqlite::params![
+                    WEBDAV_INGESTED_CHUNKS_META_KEY,
+                    WEBDAV_EXCLUDED_SEQS_META_KEY,
+                    now
+                ],
+            )
+            .unwrap();
+        host_db
+            .conn()
+            .execute(
+                "INSERT INTO sync_peers (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
+                 VALUES ('webdav', 'webdav', 'http://dav', 0, 77, ?1, 'old err')",
+                [now],
+            )
+            .unwrap();
+
+        let new_key = VaultKey::generate().unwrap();
+        VaultCrypto::set_vault_key(&host_db, &new_key).unwrap();
+
+        let remaining_meta: i64 = host_db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM app_meta WHERE key IN (?1, ?2)",
+                rusqlite::params![
+                    WEBDAV_INGESTED_CHUNKS_META_KEY,
+                    WEBDAV_EXCLUDED_SEQS_META_KEY
+                ],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_meta, 0);
+        let reset_pushed: i64 = host_db
+            .conn()
+            .query_row(
+                "SELECT last_pushed_seq FROM sync_peers WHERE peer_id = 'webdav'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reset_pushed, 0);
+
+        // sync_revocations_and_notify detects vault fingerprint change and kicks ALL WS clients.
+        server.sync_revocations_and_notify();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && (ws_a.is_connected() || ws_b.is_connected()) {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(!ws_a.is_connected());
+        assert!(!ws_b.is_connected());
+        ws_a.close();
+        ws_b.close();
+
+        // Also test explicit kick_all_ws() on a freshly connected client.
+        VaultCrypto::set_vault_key(&client_a, &new_key).unwrap();
+        let mut ws_a2 = LanSyncClient::connect_ws(
+            Arc::clone(&client_a),
+            &host_addr,
+            &tok_a,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        assert!(ws_a2.is_connected());
+        server.kick_all_ws();
+        let deadline2 = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline2 && ws_a2.is_connected() {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(!ws_a2.is_connected());
+        ws_a2.close();
+        server.shutdown();
+
+        // Test WS client disconnects immediately when receiving a frame encrypted under a mismatched key.
+        let fake_host_id = "fake-host-mismatch".to_string();
+        let wrong_server_key = VaultKey::generate().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fake_addr = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let hid_for_srv = fake_host_id.clone();
+
+        let fake_srv = thread::spawn(move || {
+            // 1. Serve GET /sync/v1/info
+            let (mut s1, _) = listener.accept().unwrap();
+            let _ = read_http_head(&mut s1);
+            let info = SyncInfoResponse {
+                app: "didalike".into(),
+                protocol_version: 1,
+                host_device_id: hid_for_srv,
+                host_name: "Fake".into(),
+                pairing_active: false,
+            };
+            let _ = write_json_response(&mut s1, 200, "OK", &info);
+            drop(s1);
+
+            // 2. Serve GET /sync/v1/ws and push a frame encrypted with wrong_server_key
+            let (mut s2, _) = listener.accept().unwrap();
+            let (head, leftover) = read_http_head(&mut s2).unwrap();
+            let hdrs = parse_headers(head.split("\r\n").skip(1));
+            let ws_key = find_header_value(&hdrs, "Sec-WebSocket-Key").unwrap();
+            let accept = derive_accept_key(ws_key.as_bytes());
+            let handshake = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            s2.write_all(handshake.as_bytes()).unwrap();
+            s2.flush().unwrap();
+
+            let mut ws = WebSocket::from_raw_socket(
+                PrefixedStream::new(leftover, s2),
+                Role::Server,
+                None,
+            );
+            let bad_msg = WsServerMessage::PushOps {
+                ops: Vec::new(),
+                latest_seq: 1,
+            };
+            let bad_env = VaultCrypto::encrypt_json(&wrong_server_key, WS_AAD, &bad_msg).unwrap();
+            let _ = ws.send(Message::Text(serde_json::to_string(&bad_env).unwrap().into()));
+            let _ = ws.flush();
+            // Keep socket alive briefly so client must be the one initiating close.
+            let _ = ws.read();
+        });
+
+        let mut mismatch_ws = LanSyncClient::connect_ws(
+            Arc::clone(&client_a),
+            &fake_addr,
+            &tok_a,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let deadline3 = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline3 && mismatch_ws.is_connected() {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            !mismatch_ws.is_connected(),
+            "WS client must close connection on AEAD decrypt failure instead of silently continuing"
+        );
+        mismatch_ws.close();
+        let _ = fake_srv.join();
+    }
+
+    #[test]
+    fn lan_server_and_client_harden_oversized_bodies_transfer_encoding_and_crlf_injection() {
+        let (_host_db, mut server, _hits, host_addr) = start_test_host();
+
+        // 1. Oversized Content-Length on /sync/v1/pair returns 413 Payload Too Large without OOM.
+        let mut s1 = TcpStream::connect(&host_addr).unwrap();
+        s1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let huge_pair_req = format!(
+            "POST /sync/v1/pair HTTP/1.1\r\nHost: {host_addr}\r\nContent-Type: application/json\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n"
+        );
+        s1.write_all(huge_pair_req.as_bytes()).unwrap();
+        s1.flush().unwrap();
+        let mut resp1 = String::new();
+        s1.read_to_string(&mut resp1).unwrap();
+        assert!(
+            resp1.starts_with("HTTP/1.1 413"),
+            "expected 413 Payload Too Large for huge Content-Length on /pair, got: {resp1}"
+        );
+
+        // Just over 16 KiB limit on /sync/v1/pair also returns 413.
+        let mut s1b = TcpStream::connect(&host_addr).unwrap();
+        s1b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let over_16k = format!(
+            "POST /sync/v1/pair HTTP/1.1\r\nHost: {host_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_PAIR_BODY_BYTES + 1
+        );
+        s1b.write_all(over_16k.as_bytes()).unwrap();
+        s1b.flush().unwrap();
+        let mut resp1b = String::new();
+        s1b.read_to_string(&mut resp1b).unwrap();
+        assert!(
+            resp1b.starts_with("HTTP/1.1 413"),
+            "expected 413 for >16 KiB /pair body, got: {resp1b}"
+        );
+
+        // 2. Transfer-Encoding: chunked is rejected with 501 (or 400).
+        let mut s2 = TcpStream::connect(&host_addr).unwrap();
+        s2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let chunked_req = format!(
+            "POST /sync/v1/pair HTTP/1.1\r\nHost: {host_addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n"
+        );
+        s2.write_all(chunked_req.as_bytes()).unwrap();
+        s2.flush().unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).unwrap();
+        assert!(
+            resp2.starts_with("HTTP/1.1 501") || resp2.starts_with("HTTP/1.1 400"),
+            "expected 501/400 for Transfer-Encoding: chunked, got: {resp2}"
+        );
+
+        // 3. lan_client rejects CR/LF injection in host_addr and device_token.
+        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let bad_host_err = LanSyncClient::pair_with_host(
+            &client_db,
+            "127.0.0.1:8080\r\nX-Injected: evil",
+            "123456",
+            None,
+            "Phone",
+            "android",
+        )
+        .unwrap_err();
+        assert!(matches!(bad_host_err, DidaError::Validation(_)));
+
+        let bad_tok_err = LanSyncClient::sync_once(
+            &client_db,
+            &host_addr,
+            "goodtoken\r\nX-Injected: evil",
+        )
+        .unwrap_err();
+        assert!(matches!(bad_tok_err, DidaError::Validation(_)));
+
+        let bad_ws_tok = LanSyncClient::connect_ws(
+            Arc::clone(&client_db),
+            &host_addr,
+            "bad\ntoken",
+            Arc::new(|| {}),
+        );
+        assert!(matches!(bad_ws_tok, Err(DidaError::Validation(_))));
 
         server.shutdown();
     }

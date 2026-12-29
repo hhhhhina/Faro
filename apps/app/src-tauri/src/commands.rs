@@ -944,6 +944,7 @@ pub fn sync_recovery_code_import(
 ) -> Result<DesktopSyncStatus, String> {
     let key = VaultKey::from_recovery_code(&code).map_err(err_to_string)?;
     VaultCrypto::set_vault_key(&state.db, &key).map_err(err_to_string)?;
+    state.sync_service.on_vault_key_changed();
     state.sync_service.status(&state.db)
 }
 
@@ -1017,6 +1018,7 @@ pub async fn sync_webdav_sync_now(
             .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
     if summary.applied_ops > 0 {
         emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
     }
     Ok(summary)
 }

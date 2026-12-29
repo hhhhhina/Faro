@@ -261,6 +261,10 @@ impl SyncService {
         }
     }
 
+    pub fn webdav_sync_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.webdav_sync_lock)
+    }
+
     pub fn webdav_sync_now(&self, db: &DidaDb) -> Result<WebDavSyncSummary, String> {
         run_webdav_serialized(&self.webdav_sync_lock, || {
             let cfg = WebDavConfigRepo::load(db).map_err(err_to_string)?;
@@ -332,6 +336,14 @@ impl SyncService {
             server.revoke_device(trimmed).map_err(err_to_string)
         } else {
             DeviceRegistry::revoke_device(db, trimmed).map_err(err_to_string)
+        }
+    }
+
+    pub fn on_vault_key_changed(&self) {
+        if let Ok(guard) = self.lan.lock() {
+            if let Some(server) = guard.as_ref() {
+                server.kick_all_ws();
+            }
         }
     }
 

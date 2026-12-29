@@ -83,6 +83,7 @@ pub fn run() {
             let app_handle_for_sync = app.handle().clone();
             let on_remote_applied = Arc::new(move || {
                 let _ = app_handle_for_sync.emit("dida://data-changed", ());
+                let _ = app_handle_for_sync.emit("dida://widget-style-changed", ());
             });
             let sync_service = Arc::new(SyncService::start(
                 Arc::clone(&db),
@@ -94,10 +95,17 @@ pub fn run() {
             let sync_for_ipc = Arc::clone(&sync_service);
             let on_mutated = Arc::new(move || {
                 let _ = app_handle.emit("dida://data-changed", ());
+                let _ = app_handle.emit("dida://widget-style-changed", ());
                 sync_for_ipc.sync_revocations_and_notify();
             });
 
-            let server = IpcServer::start(ipc_path, Arc::clone(&db), Arc::clone(&cal), on_mutated)?;
+            let server = IpcServer::start(
+                ipc_path,
+                Arc::clone(&db),
+                Arc::clone(&cal),
+                sync_service.webdav_sync_lock(),
+                on_mutated,
+            )?;
 
             app.manage(TrayLifecycle::new());
             app.manage(AppState {

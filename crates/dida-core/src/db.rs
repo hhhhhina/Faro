@@ -157,7 +157,11 @@ impl DidaDb {
         let now = Utc::now().timestamp_millis();
         let mut current = self.hlc_clock.load(Ordering::Relaxed);
         loop {
-            let next = if now > current { now } else { current + 1 };
+            let next = if now > current {
+                now
+            } else {
+                current.saturating_add(1)
+            };
             match self.hlc_clock.compare_exchange_weak(
                 current,
                 next,
@@ -173,7 +177,11 @@ impl DidaDb {
     pub(crate) fn peek_next_hlc(&self) -> i64 {
         let now = Utc::now().timestamp_millis();
         let current = self.hlc_clock.load(Ordering::Relaxed);
-        if now > current { now } else { current + 1 }
+        if now > current {
+            now
+        } else {
+            current.saturating_add(1)
+        }
     }
 
     pub(crate) fn commit_hlc(&self, last_used_hlc: i64) {
