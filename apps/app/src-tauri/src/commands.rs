@@ -24,6 +24,7 @@ use dida_core::{
 use crate::reminders::{self, OngoingReminders};
 use crate::sync_service::{resolve_webdav_config, DesktopSyncStatus, SyncService, WebDavConfigInput};
 use crate::windows::{self, WidgetRuntimeInfo};
+#[cfg(desktop)]
 use crate::{desktop_win, tray};
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -818,14 +819,29 @@ pub fn quick_capture_toggle(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub fn autostart_get() -> Result<bool, String> {
-    desktop_win::autostart_is_enabled()
+    #[cfg(desktop)]
+    {
+        desktop_win::autostart_is_enabled()
+    }
+    #[cfg(not(desktop))]
+    {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
 pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    let actual = desktop_win::set_autostart(enabled)?;
-    tray::sync_autostart_check(&app, actual);
-    Ok(actual)
+    #[cfg(desktop)]
+    {
+        let actual = desktop_win::set_autostart(enabled)?;
+        tray::sync_autostart_check(&app, actual);
+        Ok(actual)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, enabled);
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -1034,6 +1050,7 @@ pub fn reminder_start_focus(
     reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
     let _ = app.emit("dida://focus-sync", &snapshot);
     emit_data_changed(&app);
+    #[cfg(desktop)]
     if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
         eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
     }

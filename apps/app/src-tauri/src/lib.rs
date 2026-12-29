@@ -2,26 +2,36 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
+#[cfg(desktop)]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use dida_core::{DidaDb, HolidayCalendar};
 
 pub mod commands;
+#[cfg(desktop)]
 pub mod desktop_win;
+#[cfg(desktop)]
 pub mod ipc_server;
 pub mod reminders;
 pub mod sync_service;
+#[cfg(desktop)]
 pub mod tray;
 pub mod windows;
 
 use commands::{AppState, FocusRuntimeSnapshot};
+#[cfg(desktop)]
 use ipc_server::IpcServer;
-use reminders::{OngoingReminders, ReminderWorker};
+use reminders::OngoingReminders;
+#[cfg(desktop)]
+use reminders::ReminderWorker;
 use sync_service::SyncService;
+#[cfg(desktop)]
 use windows::TrayLifecycle;
 
+#[cfg(desktop)]
 struct IpcServerState(Mutex<Option<IpcServer>>);
 
+#[cfg(desktop)]
 impl IpcServerState {
     fn shutdown(&self) {
         if let Ok(mut guard) = self.0.lock() {
@@ -30,8 +40,10 @@ impl IpcServerState {
     }
 }
 
+#[cfg(desktop)]
 struct ReminderWorkerState(Mutex<Option<ReminderWorker>>);
 
+#[cfg(desktop)]
 impl ReminderWorkerState {
     fn shutdown(&self) {
         if let Ok(mut guard) = self.0.lock() {
@@ -42,6 +54,7 @@ impl ReminderWorkerState {
     }
 }
 
+#[cfg(desktop)]
 fn app_data_dir() -> Result<PathBuf, String> {
     if let Some(appdata) = std::env::var_os("APPDATA") {
         if !appdata.is_empty() {
@@ -54,6 +67,7 @@ fn app_data_dir() -> Result<PathBuf, String> {
     Err("cannot determine application data directory".into())
 }
 
+#[cfg(desktop)]
 fn resolve_db_path() -> Result<PathBuf, String> {
     if let Some(env_path) = std::env::var_os("DIDA_DB_PATH").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(env_path));
@@ -61,6 +75,22 @@ fn resolve_db_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("dida.db"))
 }
 
+#[cfg(mobile)]
+fn resolve_db_path(app: &tauri::App) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("failed to resolve mobile app_data_dir: {err}"))?;
+    std::fs::create_dir_all(&dir).map_err(|err| {
+        format!(
+            "failed to create mobile app_data_dir '{}': {err}",
+            dir.display()
+        )
+    })?;
+    Ok(dir.join("dida.db"))
+}
+
+#[cfg(desktop)]
 fn resolve_ipc_file_path() -> Result<PathBuf, String> {
     if let Some(env_path) = std::env::var_os("DIDA_IPC_FILE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(env_path));
@@ -68,17 +98,29 @@ fn resolve_ipc_file_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("ipc.json"))
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    }
+
+    let app = builder
         .setup(|app| {
+            #[cfg(desktop)]
             let db_path = resolve_db_path()?;
-            let ipc_path = resolve_ipc_file_path()?;
+            #[cfg(mobile)]
+            let db_path = resolve_db_path(app)?;
 
             let db = Arc::new(DidaDb::open(&db_path)?);
             let cal = Arc::new(HolidayCalendar::bundled());
 
+            #[cfg(desktop)]
             let enable_daemons = reminders::should_spawn_background_daemons();
+            #[cfg(mobile)]
+            let enable_daemons = false;
 
             let app_handle_for_sync = app.handle().clone();
             let on_remote_applied = Arc::new(move || {
@@ -91,22 +133,27 @@ pub fn run() {
                 enable_daemons,
             ));
 
-            let app_handle = app.handle().clone();
-            let sync_for_ipc = Arc::clone(&sync_service);
-            let on_mutated = Arc::new(move || {
-                let _ = app_handle.emit("dida://data-changed", ());
-                let _ = app_handle.emit("dida://widget-style-changed", ());
-                sync_for_ipc.sync_revocations_and_notify();
-            });
+            #[cfg(desktop)]
+            let server = {
+                let ipc_path = resolve_ipc_file_path()?;
+                let app_handle = app.handle().clone();
+                let sync_for_ipc = Arc::clone(&sync_service);
+                let on_mutated = Arc::new(move || {
+                    let _ = app_handle.emit("dida://data-changed", ());
+                    let _ = app_handle.emit("dida://widget-style-changed", ());
+                    sync_for_ipc.sync_revocations_and_notify();
+                });
 
-            let server = IpcServer::start(
-                ipc_path,
-                Arc::clone(&db),
-                Arc::clone(&cal),
-                sync_service.webdav_sync_lock(),
-                on_mutated,
-            )?;
+                IpcServer::start(
+                    ipc_path,
+                    Arc::clone(&db),
+                    Arc::clone(&cal),
+                    sync_service.webdav_sync_lock(),
+                    on_mutated,
+                )?
+            };
 
+            #[cfg(desktop)]
             app.manage(TrayLifecycle::new());
             app.manage(AppState {
                 db: Arc::clone(&db),
@@ -116,28 +163,43 @@ pub fn run() {
                 ongoing_reminders: Mutex::new(OngoingReminders::new()),
                 focus_runtime: Mutex::new(FocusRuntimeSnapshot::default()),
             });
+            #[cfg(desktop)]
             app.manage(IpcServerState(Mutex::new(Some(server))));
 
-            if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
-                eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
-            }
-
-            let worker = if enable_daemons {
-                let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-                let app_for_hotkey = app.handle().clone();
-                let db_for_hotkey = Arc::clone(&db);
-                if let Err(err) = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        let _ = windows::toggle_quick_capture(&app_for_hotkey, &db_for_hotkey);
-                    }
-                }) {
-                    eprintln!("[dida-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}");
+            #[cfg(desktop)]
+            {
+                if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
+                    eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
                 }
-                Some(ReminderWorker::start(app.handle().clone(), Arc::clone(&db), Arc::clone(&cal)))
-            } else {
-                None
-            };
-            app.manage(ReminderWorkerState(Mutex::new(worker)));
+
+                let worker = if enable_daemons {
+                    let shortcut =
+                        Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+                    let app_for_hotkey = app.handle().clone();
+                    let db_for_hotkey = Arc::clone(&db);
+                    if let Err(err) =
+                        app.global_shortcut()
+                            .on_shortcut(shortcut, move |_app, _sc, event| {
+                                if event.state() == ShortcutState::Pressed {
+                                    let _ =
+                                        windows::toggle_quick_capture(&app_for_hotkey, &db_for_hotkey);
+                                }
+                            })
+                    {
+                        eprintln!(
+                            "[dida-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}"
+                        );
+                    }
+                    Some(ReminderWorker::start(
+                        app.handle().clone(),
+                        Arc::clone(&db),
+                        Arc::clone(&cal),
+                    ))
+                } else {
+                    None
+                };
+                app.manage(ReminderWorkerState(Mutex::new(worker)));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -215,6 +277,7 @@ pub fn run() {
         .expect("error while building DidaLike Tauri application");
 
     app.run(|app_handle, event| match event {
+        #[cfg(desktop)]
         tauri::RunEvent::ExitRequested { api, .. } => {
             if let Some(lifecycle) = app_handle.try_state::<TrayLifecycle>() {
                 if lifecycle.should_prevent_exit() {
@@ -223,12 +286,14 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            #[cfg(desktop)]
             if let Some(worker_state) = app_handle.try_state::<ReminderWorkerState>() {
                 worker_state.shutdown();
             }
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.sync_service.shutdown();
             }
+            #[cfg(desktop)]
             if let Some(ipc_state) = app_handle.try_state::<IpcServerState>() {
                 ipc_state.shutdown();
             }

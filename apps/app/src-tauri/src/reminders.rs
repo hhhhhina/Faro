@@ -1,21 +1,35 @@
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(desktop)]
 use std::thread::{self, JoinHandle};
+#[cfg(desktop)]
 use std::time::Duration;
 
+#[cfg(desktop)]
 use chrono::Utc;
+#[cfg(desktop)]
 use tauri::{AppHandle, Manager};
+#[cfg(not(desktop))]
+use tauri::AppHandle;
 
+#[cfg(desktop)]
 use dida_core::{
     DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb, DueReminder, HolidayCalendar,
     ReminderMode, ReminderScheduler,
 };
+#[cfg(not(desktop))]
+use dida_core::{DeviceReminderPolicy, DidaDb, DueReminder, ReminderMode};
 
 use crate::commands::AppState;
+#[cfg(desktop)]
 use crate::{desktop_win, tray, windows};
 
+#[cfg(desktop)]
 const POLL_INTERVAL_SECS: u64 = 15;
+#[cfg(desktop)]
 const SLEEP_SLICE: Duration = Duration::from_millis(250);
+#[cfg(desktop)]
 const LOOKBACK_MS: i64 = 5 * 60 * 1000;
 
 pub fn should_spawn_background_daemons_from_val(val: Option<&str>) -> bool {
@@ -97,7 +111,10 @@ pub fn remove_ongoing_and_refresh_tooltip(app: &AppHandle, state: &AppState, fir
         Err(_) => None,
     };
     if let Some(titles) = updated_titles {
+        #[cfg(desktop)]
         tray::update_ongoing_tooltip(app, &titles);
+        #[cfg(not(desktop))]
+        let _ = (app, titles);
     }
 }
 
@@ -118,15 +135,20 @@ pub fn prune_ongoing_for_task(
         Err(_) => None,
     };
     if let Some(titles) = updated_titles {
+        #[cfg(desktop)]
         tray::update_ongoing_tooltip(app, &titles);
+        #[cfg(not(desktop))]
+        let _ = (app, titles);
     }
 }
 
+#[cfg(desktop)]
 pub struct ReminderWorker {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
+#[cfg(desktop)]
 impl ReminderWorker {
     pub fn start(app: AppHandle, db: Arc<DidaDb>, cal: Arc<HolidayCalendar>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -185,6 +207,7 @@ impl ReminderWorker {
     }
 }
 
+#[cfg(desktop)]
 impl Drop for ReminderWorker {
     fn drop(&mut self) {
         self.shutdown();
@@ -209,6 +232,7 @@ pub fn apply_device_reminder_policy(
     }
 }
 
+#[cfg(desktop)]
 fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut guard) = state.active_alert.lock() {
@@ -227,6 +251,7 @@ fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     }
 }
 
+#[cfg(desktop)]
 pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     let policy = DeviceReminderPolicyRepo::load(db).unwrap_or(DeviceReminderPolicy::All);
     let Some(effective_due) = apply_device_reminder_policy(policy, due) else {
@@ -268,28 +293,36 @@ pub fn trigger_test_reminder(
     db: &Arc<DidaDb>,
     mode: ReminderMode,
 ) -> Result<(), String> {
-    let now_ms = Utc::now().timestamp_millis();
-    let mode_tag = match mode {
-        ReminderMode::Soft => "soft",
-        ReminderMode::Strong => "strong",
-        ReminderMode::Ongoing => "ongoing",
-    };
-    let sample = DueReminder {
-        fire_key: format!("test::{mode_tag}::{now_ms}"),
-        task_id: format!("test-task-{mode_tag}"),
-        occurrence_key: "test".to_string(),
-        reminder_id: format!("test-reminder-{mode_tag}"),
-        title: "测试提醒：站起来活动一下，喝杯水".to_string(),
-        mode,
-        fire_at_ms: now_ms,
-        start_at: Some(now_ms),
-        start_date: None,
-        is_all_day: false,
-        snooze_count: 0,
-        escalated_strong: false,
-    };
-    dispatch_due_reminder(app, db, &sample);
-    Ok(())
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, db, mode);
+        return Ok(());
+    }
+    #[cfg(desktop)]
+    {
+        let now_ms = Utc::now().timestamp_millis();
+        let mode_tag = match mode {
+            ReminderMode::Soft => "soft",
+            ReminderMode::Strong => "strong",
+            ReminderMode::Ongoing => "ongoing",
+        };
+        let sample = DueReminder {
+            fire_key: format!("test::{mode_tag}::{now_ms}"),
+            task_id: format!("test-task-{mode_tag}"),
+            occurrence_key: "test".to_string(),
+            reminder_id: format!("test-reminder-{mode_tag}"),
+            title: "测试提醒：站起来活动一下，喝杯水".to_string(),
+            mode,
+            fire_at_ms: now_ms,
+            start_at: Some(now_ms),
+            start_date: None,
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+        dispatch_due_reminder(app, db, &sample);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
