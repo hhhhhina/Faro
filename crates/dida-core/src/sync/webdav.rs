@@ -739,16 +739,24 @@ fn sync_with_transport_inner(
             let manifest_bytes = serde_json::to_vec(&env)
                 .map_err(|e| DidaError::Sync(format!("failed to encode WebDAV manifest: {e}")))?;
 
-            match transport.put(&manifest_path, &manifest_bytes, manifest_etag.as_deref())? {
-                WebDavPutOutcome::Saved { .. } => break,
-                WebDavPutOutcome::PreconditionFailed => {
+            match transport.put(&manifest_path, &manifest_bytes, manifest_etag.as_deref()) {
+                Ok(WebDavPutOutcome::Saved { .. }) => break,
+                Ok(WebDavPutOutcome::PreconditionFailed) => {
                     if retry_count >= MAX_MANIFEST_RETRIES {
                         // Immutable chunk is already persisted and discoverable via PROPFIND.
                         break;
                     }
                     retry_count += 1;
                     summary.manifest_retries += 1;
-                    match transport.get(&manifest_path)? {
+                    let latest_opt = match transport.get(&manifest_path) {
+                        Ok(opt) => opt,
+                        Err(DidaError::Sync(_)) | Err(DidaError::Io(_)) => {
+                            // Immutable chunk is already persisted and discoverable via PROPFIND.
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    match latest_opt {
                         Some(latest) => {
                             manifest = decrypt_manifest(&vault_key, &latest.bytes)?;
                             manifest_etag = latest.etag;
@@ -759,6 +767,11 @@ fn sync_with_transport_inner(
                         }
                     }
                 }
+                Err(DidaError::Sync(_)) | Err(DidaError::Io(_)) => {
+                    // Immutable chunk is already persisted and discoverable via PROPFIND.
+                    break;
+                }
+                Err(err) => return Err(err),
             }
         }
     }
@@ -995,6 +1008,12 @@ fn validate_base_url(raw: &str, required: bool) -> Result<String> {
     if parsed.host_str().map(str::is_empty).unwrap_or(true) {
         return Err(DidaError::Validation(
             "WebDAV base_url must include a valid host".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DidaError::Validation(
+            "WebDAV base_url must not contain embedded credentials; use username/password fields instead"
+                .into(),
         ));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
@@ -1943,6 +1962,21 @@ mod tests {
             },
             WebDavConfig {
                 enabled: true,
+                base_url: "https://alice:secret@dav.jianguoyun.com/dav".into(),
+                ..Default::default()
+            },
+            WebDavConfig {
+                enabled: true,
+                base_url: "https://alice@dav.jianguoyun.com/dav".into(),
+                ..Default::default()
+            },
+            WebDavConfig {
+                enabled: true,
+                base_url: "https://:secret@dav.jianguoyun.com/dav".into(),
+                ..Default::default()
+            },
+            WebDavConfig {
+                enabled: true,
                 base_url: "https://dav.jianguoyun.com/dav".into(),
                 remote_root: "/DidaLike/../secret".into(),
                 ..Default::default()
@@ -2121,5 +2155,156 @@ mod tests {
             )
             .unwrap();
         assert!(cleared_err.is_none());
+    }
+
+    #[test]
+    fn webdav_transient_manifest_failure_after_chunk_put_avoids_duplicate_reupload() {
+        enum ManifestFault {
+            PutSync500,
+            PutUnauthorized,
+        }
+
+        struct FaultyManifestTransport {
+            inner: HttpWebDavTransport,
+            fault: ManifestFault,
+            triggered: AtomicBool,
+        }
+
+        impl WebDavTransport for FaultyManifestTransport {
+            fn mkcol(&self, rel_path: &str) -> Result<()> {
+                self.inner.mkcol(rel_path)
+            }
+
+            fn propfind_children(&self, rel_path: &str) -> Result<Vec<WebDavEntry>> {
+                self.inner.propfind_children(rel_path)
+            }
+
+            fn get(&self, rel_path: &str) -> Result<Option<WebDavGetResult>> {
+                self.inner.get(rel_path)
+            }
+
+            fn put(
+                &self,
+                rel_path: &str,
+                bytes: &[u8],
+                if_match: Option<&str>,
+            ) -> Result<WebDavPutOutcome> {
+                if rel_path.ends_with("/manifest.didaenc") {
+                    self.triggered.store(true, Ordering::Release);
+                    return match self.fault {
+                        ManifestFault::PutSync500 => Err(DidaError::Sync(
+                            "WebDAV PUT /DidaLike/sync/manifest.didaenc failed (HTTP 500)".into(),
+                        )),
+                        ManifestFault::PutUnauthorized => Err(DidaError::Unauthorized(
+                            "WebDAV PUT /DidaLike/sync/manifest.didaenc rejected (HTTP 401)".into(),
+                        )),
+                    };
+                }
+                self.inner.put(rel_path, bytes, if_match)
+            }
+
+            fn delete(&self, rel_path: &str) -> Result<()> {
+                self.inner.delete(rel_path)
+            }
+        }
+
+        let server = MockWebDavServer::start("/dav", "user", "pass");
+        let cfg = WebDavConfig {
+            enabled: true,
+            base_url: server.base_url.clone(),
+            username: "user".into(),
+            password: "pass".into(),
+            remote_root: "/DidaLike/sync".into(),
+            auto_sync_interval_sec: 300,
+        };
+
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+        let vault_key = VaultKey::generate().unwrap();
+        VaultCrypto::set_vault_key(&db_a, &vault_key).unwrap();
+        VaultCrypto::set_vault_key(&db_b, &vault_key).unwrap();
+
+        let task_a = TaskRepo::create(
+            &db_a,
+            CreateTaskInput {
+                title: "Persisted despite manifest 500".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let faulty = FaultyManifestTransport {
+            inner: HttpWebDavTransport::new(&cfg).unwrap(),
+            fault: ManifestFault::PutSync500,
+            triggered: AtomicBool::new(false),
+        };
+        let sum1 = WebDavSyncAdapter::sync_with_transport(
+            &db_a,
+            &cfg.remote_root,
+            &cfg.base_url,
+            &faulty,
+        )
+        .unwrap();
+        assert!(faulty.triggered.load(Ordering::Acquire));
+        assert!(sum1.uploaded_ops >= 1);
+
+        // Exactly one chunk file exists for Device A and last_pushed_seq advanced.
+        let chunk_count_after_first = {
+            let st = server.state.lock().unwrap();
+            let prefix = format!("/dav/DidaLike/sync/devices/{}/", db_a.device_id());
+            st.files.keys().filter(|k| k.starts_with(&prefix)).count()
+        };
+        assert_eq!(chunk_count_after_first, 1);
+
+        let pushed_seq: i64 = db_a
+            .conn()
+            .query_row(
+                "SELECT last_pushed_seq FROM sync_peers WHERE peer_id = 'webdav'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(pushed_seq > 0);
+
+        // Second sync must NOT re-upload a duplicate chunk.
+        let sum2 = WebDavSyncAdapter::sync_now(&db_a, &cfg).unwrap();
+        assert_eq!(sum2.uploaded_ops, 0);
+        let chunk_count_after_second = {
+            let st = server.state.lock().unwrap();
+            let prefix = format!("/dav/DidaLike/sync/devices/{}/", db_a.device_id());
+            st.files.keys().filter(|k| k.starts_with(&prefix)).count()
+        };
+        assert_eq!(chunk_count_after_second, 1);
+
+        // Device B still discovers and applies Device A's chunk via PROPFIND.
+        let sum_b = WebDavSyncAdapter::sync_now(&db_b, &cfg).unwrap();
+        assert_eq!(sum_b.downloaded_chunks, 1);
+        assert_eq!(
+            TaskRepo::get(&db_b, &task_a.id).unwrap().title,
+            "Persisted despite manifest 500"
+        );
+
+        // Hard auth errors during manifest PUT must still propagate.
+        TaskRepo::create(
+            &db_a,
+            CreateTaskInput {
+                title: "Auth error propagates".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let unauth = FaultyManifestTransport {
+            inner: HttpWebDavTransport::new(&cfg).unwrap(),
+            fault: ManifestFault::PutUnauthorized,
+            triggered: AtomicBool::new(false),
+        };
+        let err = WebDavSyncAdapter::sync_with_transport(
+            &db_a,
+            &cfg.remote_root,
+            &cfg.base_url,
+            &unauth,
+        )
+        .unwrap_err();
+        assert!(matches!(err, DidaError::Unauthorized(_)), "got {err:?}");
     }
 }
