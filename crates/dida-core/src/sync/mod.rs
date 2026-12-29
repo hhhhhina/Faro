@@ -4,6 +4,7 @@ pub mod lan_client;
 pub mod lan_server;
 pub mod mdns;
 pub mod pairing;
+pub mod webdav;
 
 pub use crypto::{
     constant_time_eq, generate_random_hex, hash_token_sha256, EncryptedEnvelope, VaultCrypto,
@@ -24,4 +25,10 @@ pub use pairing::{
     derive_pairing_key, DeviceRegistry, PairedDevice, PairingBundle, PairingManager,
     PairingRedeemRequest, PairingRedeemResponse, PairingSessionPublic, DEFAULT_PAIRING_TTL_MS,
     MAX_PAIRING_ATTEMPTS, PAIR_AAD,
+};
+pub use webdav::{
+    parse_propfind_xml, HttpWebDavTransport, WebDavConfig, WebDavConfigRepo, WebDavEntry,
+    WebDavGetResult, WebDavPublicConfig, WebDavPutOutcome, WebDavSyncAdapter, WebDavSyncSummary,
+    WebDavTransport, DEFAULT_WEBDAV_REMOTE_ROOT, DEFAULT_WEBDAV_SYNC_INTERVAL_SEC,
+    WEBDAV_CONFIG_META_KEY, WEBDAV_INGESTED_CHUNKS_META_KEY,
 };

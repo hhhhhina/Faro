@@ -44,15 +44,18 @@ pub use repo::{
 };
 pub use sync::{
     constant_time_eq, derive_pairing_key, discover_lan_hosts, generate_random_hex,
-    hash_token_sha256, local_ipv4_addresses, DeviceRegistry, DiscoveredHost, EncryptedEnvelope,
-    LanClientConfig, LanClientConfigRepo, LanSyncClient, LanSyncServer, LanSyncServerConfig,
-    LanSyncStatus, LanSyncSummary, LanWsClientHandle, MdnsAdvertiser, PairedDevice,
-    PairedHostResult, PairingBundle, PairingManager, PairingRedeemRequest, PairingRedeemResponse,
-    PairingSessionPublic, SyncApplyReport, SyncEngine, SyncExchangeRequest, SyncExchangeResponse,
-    SyncInfoResponse, SyncOpRecord, VaultCrypto, VaultKey, WsClientMessage, WsServerMessage,
-    DEFAULT_EXCHANGE_LIMIT, DEFAULT_PAIRING_TTL_MS, EXCHANGE_AAD, LAN_CLIENT_CONFIG_META_KEY,
+    hash_token_sha256, local_ipv4_addresses, parse_propfind_xml, DeviceRegistry, DiscoveredHost,
+    EncryptedEnvelope, HttpWebDavTransport, LanClientConfig, LanClientConfigRepo, LanSyncClient,
+    LanSyncServer, LanSyncServerConfig, LanSyncStatus, LanSyncSummary, LanWsClientHandle,
+    MdnsAdvertiser, PairedDevice, PairedHostResult, PairingBundle, PairingManager,
+    PairingRedeemRequest, PairingRedeemResponse, PairingSessionPublic, SyncApplyReport, SyncEngine,
+    SyncExchangeRequest, SyncExchangeResponse, SyncInfoResponse, SyncOpRecord, VaultCrypto,
+    VaultKey, WebDavConfig, WebDavConfigRepo, WebDavEntry, WebDavGetResult, WebDavPublicConfig,
+    WebDavPutOutcome, WebDavSyncAdapter, WebDavSyncSummary, WebDavTransport, WsClientMessage,
+    WsServerMessage, DEFAULT_EXCHANGE_LIMIT, DEFAULT_PAIRING_TTL_MS, DEFAULT_WEBDAV_REMOTE_ROOT,
+    DEFAULT_WEBDAV_SYNC_INTERVAL_SEC, EXCHANGE_AAD, LAN_CLIENT_CONFIG_META_KEY,
     MAX_PAIRING_ATTEMPTS, MDNS_SERVICE_TYPE, PAIR_AAD, SYNC_PROTOCOL_VERSION,
-    SYNC_VAULT_KEY_META_KEY, WS_AAD,
+    SYNC_VAULT_KEY_META_KEY, WEBDAV_CONFIG_META_KEY, WEBDAV_INGESTED_CHUNKS_META_KEY, WS_AAD,
 };
 pub use theme::{
     ColorMode, CornerRadius, Density, LocalAppearanceConfig, ThemeConfig, ThemePreset, ThemeRepo,
