@@ -454,6 +454,78 @@ export interface FocusRuntimeSnapshot {
   break_target_minutes?: number | null;
 }
 
+export interface PairedDevice {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  paired_at: number;
+  last_seen_at: number | null;
+  last_sync_seq: number;
+  revoked_at: number | null;
+}
+
+export interface PairingSessionPublic {
+  session_id: string;
+  code_6: string;
+  host_device_id: string;
+  host_name: string;
+  host_addresses: string[];
+  port: number;
+  expires_at_ms: number;
+  qr_payload: string;
+  qr_svg: string;
+  qr_ascii: string;
+}
+
+export interface LanSyncStatus {
+  running: boolean;
+  port: number;
+  host_addresses: string[];
+  mdns_service: string;
+  mdns_active: boolean;
+  connected_ws_devices: string[];
+  active_pairing: PairingSessionPublic | null;
+}
+
+export interface WebDavPublicConfig {
+  enabled: boolean;
+  base_url: string;
+  username: string;
+  has_password: boolean;
+  remote_root: string;
+  auto_sync_interval_sec: number;
+  last_sync_at: number | null;
+  last_error: string | null;
+}
+
+export interface WebDavConfigInput {
+  enabled: boolean;
+  base_url: string;
+  username: string;
+  password?: string | null;
+  clear_password?: boolean;
+  remote_root: string;
+  auto_sync_interval_sec: number;
+}
+
+export interface WebDavSyncSummary {
+  uploaded_ops: number;
+  downloaded_chunks: number;
+  applied_ops: number;
+  skipped_duplicates: number;
+  manifest_retries: number;
+  synced_at_ms: number;
+}
+
+export interface DesktopSyncStatus {
+  device_id: string;
+  vault_fingerprint: string;
+  latest_seq: number;
+  lan: LanSyncStatus;
+  paired_devices: PairedDevice[];
+  webdav: WebDavPublicConfig;
+}
+
 export type MonthlyMode =
   | { day_of_month: number }
   | { nth_weekday: { nth: number; weekday: number } };
@@ -886,4 +958,28 @@ export const api = {
     invoke<FocusRuntimeSnapshot>("focus_runtime_get"),
   focusRuntimeSync: (snapshot: FocusRuntimeSnapshot): Promise<void> =>
     invoke<void>("focus_runtime_sync", { snapshot }),
+
+  syncStatus: (): Promise<DesktopSyncStatus> =>
+    invoke<DesktopSyncStatus>("sync_status"),
+  syncRecoveryCodeExport: (): Promise<string> =>
+    invoke<string>("sync_recovery_code_export"),
+  syncRecoveryCodeImport: (code: string): Promise<DesktopSyncStatus> =>
+    invoke<DesktopSyncStatus>("sync_recovery_code_import", { code }),
+  syncPairingStart: (): Promise<PairingSessionPublic> =>
+    invoke<PairingSessionPublic>("sync_pairing_start"),
+  syncPairingCancel: (): Promise<void> => invoke<void>("sync_pairing_cancel"),
+  syncDevicesList: (): Promise<PairedDevice[]> =>
+    invoke<PairedDevice[]>("sync_devices_list"),
+  syncDeviceRevoke: (deviceId: string): Promise<boolean> =>
+    invoke<boolean>("sync_device_revoke", { deviceId }),
+  syncWebdavGet: (): Promise<WebDavPublicConfig> =>
+    invoke<WebDavPublicConfig>("sync_webdav_get"),
+  syncWebdavSave: (input: WebDavConfigInput): Promise<WebDavPublicConfig> =>
+    invoke<WebDavPublicConfig>("sync_webdav_save", { input: stripUndefined(input) }),
+  syncWebdavTest: (input?: WebDavConfigInput | null): Promise<void> =>
+    invoke<void>("sync_webdav_test", {
+      input: input ? stripUndefined(input) : null,
+    }),
+  syncWebdavSyncNow: (): Promise<WebDavSyncSummary> =>
+    invoke<WebDavSyncSummary>("sync_webdav_sync_now"),
 };

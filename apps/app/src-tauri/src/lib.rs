@@ -10,12 +10,14 @@ pub mod commands;
 pub mod desktop_win;
 pub mod ipc_server;
 pub mod reminders;
+pub mod sync_service;
 pub mod tray;
 pub mod windows;
 
 use commands::{AppState, FocusRuntimeSnapshot};
 use ipc_server::IpcServer;
 use reminders::{OngoingReminders, ReminderWorker};
+use sync_service::SyncService;
 use windows::TrayLifecycle;
 
 struct IpcServerState(Mutex<Option<IpcServer>>);
@@ -76,9 +78,23 @@ pub fn run() {
             let db = Arc::new(DidaDb::open(&db_path)?);
             let cal = Arc::new(HolidayCalendar::bundled());
 
+            let enable_daemons = reminders::should_spawn_background_daemons();
+
+            let app_handle_for_sync = app.handle().clone();
+            let on_remote_applied = Arc::new(move || {
+                let _ = app_handle_for_sync.emit("dida://data-changed", ());
+            });
+            let sync_service = Arc::new(SyncService::start(
+                Arc::clone(&db),
+                on_remote_applied,
+                enable_daemons,
+            ));
+
             let app_handle = app.handle().clone();
+            let sync_for_ipc = Arc::clone(&sync_service);
             let on_mutated = Arc::new(move || {
                 let _ = app_handle.emit("dida://data-changed", ());
+                sync_for_ipc.sync_revocations_and_notify();
             });
 
             let server = IpcServer::start(ipc_path, Arc::clone(&db), Arc::clone(&cal), on_mutated)?;
@@ -87,6 +103,7 @@ pub fn run() {
             app.manage(AppState {
                 db: Arc::clone(&db),
                 cal: Arc::clone(&cal),
+                sync_service: Arc::clone(&sync_service),
                 active_alert: Mutex::new(None),
                 ongoing_reminders: Mutex::new(OngoingReminders::new()),
                 focus_runtime: Mutex::new(FocusRuntimeSnapshot::default()),
@@ -97,7 +114,7 @@ pub fn run() {
                 eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
             }
 
-            let worker = if reminders::should_spawn_background_daemons() {
+            let worker = if enable_daemons {
                 let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
                 let app_for_hotkey = app.handle().clone();
                 let db_for_hotkey = Arc::clone(&db);
@@ -171,6 +188,17 @@ pub fn run() {
             commands::reminder_active_alert,
             commands::focus_runtime_get,
             commands::focus_runtime_sync,
+            commands::sync_status,
+            commands::sync_recovery_code_export,
+            commands::sync_recovery_code_import,
+            commands::sync_pairing_start,
+            commands::sync_pairing_cancel,
+            commands::sync_devices_list,
+            commands::sync_device_revoke,
+            commands::sync_webdav_get,
+            commands::sync_webdav_save,
+            commands::sync_webdav_test,
+            commands::sync_webdav_sync_now,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DidaLike Tauri application");
@@ -186,6 +214,9 @@ pub fn run() {
         tauri::RunEvent::Exit => {
             if let Some(worker_state) = app_handle.try_state::<ReminderWorkerState>() {
                 worker_state.shutdown();
+            }
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.sync_service.shutdown();
             }
             if let Some(ipc_state) = app_handle.try_state::<IpcServerState>() {
                 ipc_state.shutdown();

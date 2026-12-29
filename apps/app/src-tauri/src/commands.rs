@@ -2,23 +2,26 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use dida_core::{
     compute_quadrant, export_full_backup_json, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
     BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo, FocusSession,
-    FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
-    ImportPreview, ImportResult, List, ListRepo, ListTree, LocalAppearanceConfig,
-    OccurrenceCompletionResult, PlanningEngine, Priority, Quadrant, QuickCaptureDraft,
-    RecurrenceEngine, ReminderMode, ReminderScheduler, TagWithCount, Task, TaskFilter,
-    TaskReminderInput, TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput,
-    UpdateListInput, UpdateTaskInput, DEFAULT_MIN_PERSIST_SEC,
+    CreateTaskInput, DeviceRegistry, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo,
+    FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
+    HolidayCalendar, ImportPreview, ImportResult, List, ListRepo, ListTree,
+    LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
+    PlanningEngine, Priority, Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode,
+    ReminderScheduler, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
+    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput, VaultCrypto,
+    VaultKey, WebDavConfigRepo, WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary,
+    DEFAULT_MIN_PERSIST_SEC,
 };
 
 use crate::reminders::{self, OngoingReminders};
+use crate::sync_service::{resolve_webdav_config, DesktopSyncStatus, SyncService, WebDavConfigInput};
 use crate::windows::{self, WidgetRuntimeInfo};
 use crate::{desktop_win, tray};
 
@@ -188,6 +191,7 @@ impl Default for FocusRuntimeSnapshot {
 pub struct AppState {
     pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
+    pub sync_service: Arc<SyncService>,
     pub active_alert: Mutex<Option<DueReminder>>,
     pub ongoing_reminders: Mutex<OngoingReminders>,
     pub focus_runtime: Mutex<FocusRuntimeSnapshot>,
@@ -627,6 +631,9 @@ fn resolve_tz_arg(tz: Option<String>) -> String {
 
 fn emit_data_changed(app: &AppHandle) {
     let _ = app.emit("dida://data-changed", ());
+    if let Some(state) = app.try_state::<AppState>() {
+        state.sync_service.notify_local_change();
+    }
 }
 
 fn clear_active_alert_if_match(state: &AppState, fire_key: &str) {
@@ -906,6 +913,103 @@ pub fn focus_runtime_sync(
     }
     let _ = app.emit("dida://focus-sync", &snapshot);
     Ok(())
+}
+
+#[tauri::command]
+pub fn sync_status(state: State<'_, AppState>) -> Result<DesktopSyncStatus, String> {
+    state.sync_service.status(&state.db)
+}
+
+#[tauri::command]
+pub fn sync_recovery_code_export(state: State<'_, AppState>) -> Result<String, String> {
+    VaultCrypto::ensure_vault_key(&state.db)
+        .map(|key| key.to_recovery_code())
+        .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_recovery_code_import(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<DesktopSyncStatus, String> {
+    let key = VaultKey::from_recovery_code(&code).map_err(err_to_string)?;
+    VaultCrypto::set_vault_key(&state.db, &key).map_err(err_to_string)?;
+    state.sync_service.status(&state.db)
+}
+
+#[tauri::command]
+pub fn sync_pairing_start(state: State<'_, AppState>) -> Result<PairingSessionPublic, String> {
+    state.sync_service.start_pairing()
+}
+
+#[tauri::command]
+pub fn sync_pairing_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    state.sync_service.cancel_pairing()
+}
+
+#[tauri::command]
+pub fn sync_devices_list(state: State<'_, AppState>) -> Result<Vec<PairedDevice>, String> {
+    DeviceRegistry::list_devices(&state.db, false).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_device_revoke(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    state.sync_service.revoke_device(&state.db, &device_id)
+}
+
+#[tauri::command]
+pub fn sync_webdav_get(state: State<'_, AppState>) -> Result<WebDavPublicConfig, String> {
+    WebDavConfigRepo::load_public(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_webdav_save(
+    state: State<'_, AppState>,
+    input: WebDavConfigInput,
+) -> Result<WebDavPublicConfig, String> {
+    let existing = WebDavConfigRepo::load(&state.db).map_err(err_to_string)?;
+    let resolved = resolve_webdav_config(&existing, &input)?;
+    WebDavConfigRepo::save(&state.db, &resolved).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub async fn sync_webdav_test(
+    state: State<'_, AppState>,
+    input: Option<WebDavConfigInput>,
+) -> Result<(), String> {
+    let cfg = match input {
+        Some(input) => {
+            let existing = WebDavConfigRepo::load(&state.db).map_err(err_to_string)?;
+            resolve_webdav_config(&existing, &input)?
+        }
+        None => WebDavConfigRepo::load(&state.db).map_err(err_to_string)?,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        WebDavSyncAdapter::test_connection(&cfg).map_err(err_to_string)
+    })
+    .await
+    .map_err(|err| format!("WebDAV connection test task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn sync_webdav_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WebDavSyncSummary, String> {
+    let db = Arc::clone(&state.db);
+    let cfg = WebDavConfigRepo::load(&db).map_err(err_to_string)?;
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        WebDavSyncAdapter::sync_now(&db, &cfg).map_err(err_to_string)
+    })
+    .await
+    .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
+    if summary.applied_ops > 0 {
+        emit_data_changed(&app);
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]
