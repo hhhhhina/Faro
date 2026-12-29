@@ -43,6 +43,8 @@
   --glass-sat: 175%;
   --glass-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   --glass-rim-bottom: inset 0 -1px 0 rgba(255, 255, 255, 0.18);
+  --glass-pill-hover-rim: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --glass-edge-glow: rgba(255, 255, 255, 0.25);
   --glass-sheen: linear-gradient(
     145deg,
     rgba(255, 255, 255, 0.34) 0%,
@@ -96,6 +98,8 @@
   --shadow-elevated: 0 22px 54px -12px rgba(0, 0, 0, 0.65);
   --glass-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   --glass-rim-bottom: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  --glass-pill-hover-rim: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --glass-edge-glow: rgba(255, 255, 255, 0.06);
   --glass-sheen: linear-gradient(
     145deg,
     rgba(255, 255, 255, 0.09) 0%,
@@ -149,6 +153,8 @@
   --glass-sat: 135%;
   --glass-rim-top: inset 0 0 0 transparent;
   --glass-rim-bottom: inset 0 0 0 transparent;
+  --glass-pill-hover-rim: inset 0 0 0 transparent;
+  --glass-edge-glow: transparent;
   --glass-sheen: none;
   --glass-border-rim: var(--border-subtle);
 }
@@ -239,8 +245,10 @@ html {
     border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.liquid-pill:hover {
-  box-shadow: var(--glass-rim-top), var(--glass-rim-bottom), var(--shadow-elevated);
+.liquid-pill:not([data-tauri-drag-region]):hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: var(--glass-pill-hover-rim), var(--glass-rim-bottom), var(--shadow-elevated);
 }
 
 .desk-calendar-sheet {
@@ -256,7 +264,7 @@ html {
     var(--glass-rim-top),
     var(--glass-rim-bottom),
     0 6px 20px -8px rgba(15, 23, 42, 0.12),
-    0 1px 0 0 rgba(255, 255, 255, 0.25);
+    0 1px 0 0 var(--glass-edge-glow);
 }
 
 .safe-bottom-pad {
@@ -447,6 +455,10 @@ html {
   .dida-transition,
   .liquid-pill {
     transition: none;
+  }
+
+  .liquid-pill:not([data-tauri-drag-region]):hover {
+    transform: none;
   }
 
   .ambient-silk-orb-a,

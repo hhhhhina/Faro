@@ -636,7 +636,7 @@ export function TaskDetailDrawer() {
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: 28 }}
           transition={SPRING_SMOOTH}
-          className="glass-drawer liquid-glass task-detail-sheet fixed inset-0 z-40 flex h-full w-full flex-col md:static md:z-20 md:w-[380px] md:shrink-0"
+          className="glass-drawer task-detail-sheet fixed inset-0 z-40 flex h-full w-full flex-col md:static md:z-20 md:w-[380px] md:shrink-0"
         >
           {/* Header */}
           <header

@@ -622,7 +622,7 @@ export function Sidebar({
               animate={{ x: 0 }}
               exit={{ x: "-100%" }}
               transition={SPRING_SNAPPY}
-              className="glass-drawer liquid-glass relative z-10 flex h-full w-72 max-w-[82vw] flex-col border-y-0 border-l-0 select-none"
+              className="glass-drawer relative z-10 flex h-full w-72 max-w-[82vw] flex-col border-y-0 border-l-0 select-none"
             >
               <div
                 className="flex h-12 shrink-0 items-center justify-between px-3.5"

@@ -189,7 +189,10 @@ export function App() {
         <AmbientBackdrop />
 
         {/* Main translucent shell */}
-        <div className="relative z-10 flex h-full w-full min-w-0">
+        <div
+          data-testid="app-main-shell"
+          className="relative z-10 flex h-full w-full min-w-0"
+        >
           <Sidebar
             mobileDrawerOpen={mobileDrawerOpen}
             onCloseMobileDrawer={() => setMobileDrawerOpen(false)}
@@ -267,47 +270,47 @@ export function App() {
             </motion.div>
           </main>
 
-          <TaskDetailDrawer />
-        </div>
+          {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}
+          <div className="safe-bottom-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 md:hidden">
+            <nav
+              data-testid="mobile-bottom-nav"
+              aria-label="底部主导航"
+              className="liquid-pill pointer-events-auto flex w-full max-w-md items-center justify-around px-1.5 py-1.5"
+            >
+              {mobileTabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.label}
+                    onClick={tab.onClick}
+                    className="dida-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
+                    style={{
+                      color: tab.active ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {tab.active && (
+                      <motion.span
+                        layoutId="mobile-bottom-nav-pill"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 -z-10 rounded-full"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.45)",
+                        }}
+                      />
+                    )}
+                    <Icon size={17} />
+                    <span className="truncate leading-none">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-        {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}
-        <div className="safe-bottom-pad pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 md:hidden">
-          <nav
-            data-testid="mobile-bottom-nav"
-            aria-label="底部主导航"
-            className="liquid-pill pointer-events-auto flex w-full max-w-md items-center justify-around px-1.5 py-1.5"
-          >
-            {mobileTabs.map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-label={tab.label}
-                  onClick={tab.onClick}
-                  className="dida-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
-                  style={{
-                    color: tab.active ? "var(--accent)" : "var(--text-secondary)",
-                  }}
-                >
-                  {tab.active && (
-                    <motion.span
-                      layoutId="mobile-bottom-nav-pill"
-                      transition={SPRING_SNAPPY}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 -z-10 rounded-full"
-                      style={{
-                        backgroundColor: "var(--accent-soft)",
-                        boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.45)",
-                      }}
-                    />
-                  )}
-                  <Icon size={17} />
-                  <span className="truncate leading-none">{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <TaskDetailDrawer />
         </div>
 
         <UndoHistoryDrawer />

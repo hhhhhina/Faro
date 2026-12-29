@@ -285,7 +285,12 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
 
     render(<App />);
 
+    const mainShell = screen.getByTestId("app-main-shell");
     const bottomNav = screen.getByTestId("mobile-bottom-nav");
+    const bottomNavWrapper = bottomNav.parentElement!;
+    expect(mainShell.contains(bottomNav)).toBe(true);
+    expect(bottomNavWrapper.className).toContain("z-20");
+
     expect(within(bottomNav).getByRole("button", { name: "任务" })).toBeTruthy();
     expect(within(bottomNav).getByRole("button", { name: "日历" })).toBeTruthy();
     expect(within(bottomNav).getByRole("button", { name: "专注" })).toBeTruthy();
@@ -296,10 +301,65 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     fireEvent.click(screen.getByRole("button", { name: "打开导航抽屉" }));
     const drawer = await screen.findByTestId("mobile-sidebar-drawer");
     expect(drawer).toBeTruthy();
+    expect(mainShell.contains(drawer)).toBe(true);
+    expect(drawer.parentElement!.className).toContain("z-50");
+    expect(drawer.className).toContain("glass-drawer");
+    expect(drawer.className).not.toContain("liquid-glass");
 
     fireEvent.click(within(drawer).getByRole("button", { name: "关闭导航抽屉" }));
     await waitFor(() => {
       expect(screen.queryByTestId("mobile-sidebar-drawer")).toBeNull();
     });
+  });
+
+  it("App stacks TaskDetailDrawer above mobile-bottom-nav inside app-main-shell", async () => {
+    const sampleTask = {
+      id: "task-stack-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: null,
+      title: "堆叠层级验证",
+      notes_md: "",
+      priority: "none" as const,
+      status: "todo" as const,
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: "2026-12-29",
+      end_date: "2026-12-29",
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: [],
+      reminders: [],
+    };
+    useAppStore.setState({
+      tasks: [sampleTask],
+      selectedTaskId: sampleTask.id,
+      selectedTaskFallback: sampleTask,
+    });
+    mockApi.tasksList.mockResolvedValue([sampleTask]);
+
+    render(<App />);
+
+    const mainShell = screen.getByTestId("app-main-shell");
+    const bottomNavWrapper = screen.getByTestId("mobile-bottom-nav").parentElement!;
+    const detailDrawer = await screen.findByTestId("task-detail-drawer");
+
+    expect(mainShell.contains(bottomNavWrapper)).toBe(true);
+    expect(mainShell.contains(detailDrawer)).toBe(true);
+    expect(
+      bottomNavWrapper.compareDocumentPosition(detailDrawer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(bottomNavWrapper.className).toContain("z-20");
+    expect(detailDrawer.className).toContain("z-40");
+    expect(detailDrawer.className).toContain("glass-drawer");
+    expect(detailDrawer.className).not.toContain("liquid-glass");
   });
 });
