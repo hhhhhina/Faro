@@ -214,6 +214,16 @@ impl IpcExecOutcome {
                 mutated: false,
                 exit_code: 2,
             },
+            DidaError::Sync(msg) => Self {
+                envelope: CliEnvelope::err_msg(format!("sync error: {msg}")),
+                mutated: false,
+                exit_code: 1,
+            },
+            DidaError::Unauthorized(msg) => Self {
+                envelope: CliEnvelope::err_msg(format!("unauthorized: {msg}")),
+                mutated: false,
+                exit_code: 2,
+            },
             DidaError::Db(e) => Self {
                 envelope: CliEnvelope::err_msg(format!("database error: {e}")),
                 mutated: false,

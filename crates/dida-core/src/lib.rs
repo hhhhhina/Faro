@@ -9,6 +9,7 @@ pub mod planning;
 pub mod recurrence;
 pub mod reminders;
 pub mod repo;
+pub mod sync;
 pub mod theme;
 
 pub use db::DidaDb;
@@ -40,6 +41,10 @@ pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
     DEFAULT_MIN_PERSIST_SEC,
+};
+pub use sync::{
+    constant_time_eq, generate_random_hex, hash_token_sha256, EncryptedEnvelope, SyncApplyReport,
+    SyncEngine, SyncOpRecord, VaultCrypto, VaultKey, SYNC_VAULT_KEY_META_KEY,
 };
 pub use theme::{
     ColorMode, CornerRadius, Density, LocalAppearanceConfig, ThemeConfig, ThemePreset, ThemeRepo,
