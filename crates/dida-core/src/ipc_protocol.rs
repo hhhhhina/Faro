@@ -234,43 +234,40 @@ pub struct IpcExecOutcome {
 
 impl IpcExecOutcome {
     fn from_error(err: DidaError) -> Self {
-        match err {
-            DidaError::Conflict(conflicts) => Self {
-                envelope: CliEnvelope::err_conflict(conflicts, "schedule conflict detected"),
-                mutated: false,
-                exit_code: 2,
-            },
-            DidaError::Validation(msg) | DidaError::NotFound(msg) => Self {
-                envelope: CliEnvelope::err_msg(msg),
-                mutated: false,
-                exit_code: 2,
-            },
-            DidaError::AlreadyUndone(id) => Self {
-                envelope: CliEnvelope::err_msg(format!("already undone: {id}")),
-                mutated: false,
-                exit_code: 2,
-            },
-            DidaError::Sync(msg) => Self {
-                envelope: CliEnvelope::err_msg(format!("sync error: {msg}")),
-                mutated: false,
-                exit_code: 1,
-            },
-            DidaError::Unauthorized(msg) => Self {
-                envelope: CliEnvelope::err_msg(format!("unauthorized: {msg}")),
-                mutated: false,
-                exit_code: 2,
-            },
-            DidaError::Db(e) => Self {
-                envelope: CliEnvelope::err_msg(format!("database error: {e}")),
-                mutated: false,
-                exit_code: 1,
-            },
-            DidaError::Io(e) => Self {
-                envelope: CliEnvelope::err_msg(format!("io error: {e}")),
-                mutated: false,
-                exit_code: 1,
-            },
+        let exit_code = error_exit_code(&err);
+        let msg = format_error_message(&err);
+        let envelope = match err {
+            DidaError::Conflict(conflicts) => CliEnvelope::err_conflict(conflicts, msg),
+            _ => CliEnvelope::err_msg(msg),
+        };
+        Self {
+            envelope,
+            mutated: false,
+            exit_code,
         }
+    }
+}
+
+fn error_exit_code(err: &DidaError) -> i32 {
+    match err {
+        DidaError::Conflict(_)
+        | DidaError::Validation(_)
+        | DidaError::NotFound(_)
+        | DidaError::AlreadyUndone(_)
+        | DidaError::Unauthorized(_) => 2,
+        DidaError::Sync(_) | DidaError::Db(_) | DidaError::Io(_) => 1,
+    }
+}
+
+fn format_error_message(err: &DidaError) -> String {
+    match err {
+        DidaError::Conflict(_) => "schedule conflict detected".into(),
+        DidaError::Validation(msg) | DidaError::NotFound(msg) => msg.clone(),
+        DidaError::AlreadyUndone(id) => format!("already undone: {id}"),
+        DidaError::Sync(msg) => format!("sync error: {msg}"),
+        DidaError::Unauthorized(msg) => format!("unauthorized: {msg}"),
+        DidaError::Db(e) => format!("database error: {e}"),
+        DidaError::Io(e) => format!("io error: {e}"),
     }
 }
 
@@ -1000,29 +997,67 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                     "no sync target configured (pair a LAN host or enable WebDAV first)".into(),
                 ));
             }
-            let lan_summary = match lan_cfg {
-                Some(cfg) => Some(LanSyncClient::sync_once(
-                    db,
-                    &cfg.host_addr,
-                    &cfg.device_token,
-                )?),
-                None => None,
-            };
-            let webdav_summary = if webdav_enabled {
-                Some(WebDavSyncAdapter::sync_now(db, &webdav_cfg)?)
-            } else {
-                None
-            };
+            let mut lan_summary = None;
+            let mut webdav_summary = None;
+            let mut errors: Vec<(String, i32)> = Vec::new();
+
+            if let Some(cfg) = lan_cfg {
+                match LanSyncClient::sync_once(db, &cfg.host_addr, &cfg.device_token) {
+                    Ok(summary) => lan_summary = Some(summary),
+                    Err(err) => {
+                        let code = error_exit_code(&err);
+                        errors.push((format!("lan: {}", format_error_message(&err)), code));
+                    }
+                }
+            }
+            if webdav_enabled {
+                match WebDavSyncAdapter::sync_now(db, &webdav_cfg) {
+                    Ok(summary) => webdav_summary = Some(summary),
+                    Err(err) => {
+                        let code = error_exit_code(&err);
+                        errors.push((format!("webdav: {}", format_error_message(&err)), code));
+                    }
+                }
+            }
+
             let lan_applied = lan_summary.as_ref().map(|s| s.applied_ops).unwrap_or(0);
             let webdav_applied = webdav_summary.as_ref().map(|s| s.applied_ops).unwrap_or(0);
-            Ok(IpcExecOutcome {
-                envelope: CliEnvelope::ok(json!({
-                    "lan": lan_summary,
-                    "webdav": webdav_summary,
-                })),
-                mutated: (lan_applied + webdav_applied) > 0,
-                exit_code: 0,
-            })
+            let mutated = (lan_applied + webdav_applied) > 0;
+            let data = json!({
+                "lan": lan_summary,
+                "webdav": webdav_summary,
+            });
+
+            if errors.is_empty() {
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope::ok(data),
+                    mutated,
+                    exit_code: 0,
+                })
+            } else {
+                let exit_code = if errors.iter().all(|(_, code)| *code == 2) {
+                    2
+                } else {
+                    1
+                };
+                let combined = errors
+                    .into_iter()
+                    .map(|(msg, _)| msg)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                Ok(IpcExecOutcome {
+                    envelope: CliEnvelope {
+                        ok: false,
+                        data: Some(data),
+                        conflicts: Vec::new(),
+                        warnings: Vec::new(),
+                        batch_id: None,
+                        error: Some(combined),
+                    },
+                    mutated,
+                    exit_code,
+                })
+            }
         }
     }
 }
@@ -1218,5 +1253,353 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
             .unwrap();
         assert_eq!(op_count, 0);
+    }
+
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    fn spawn_loopback_webdav(
+    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+        use std::collections::{BTreeSet, HashMap, HashSet};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Store {
+            dirs: HashSet<String>,
+            files: HashMap<String, (Vec<u8>, String)>,
+            etag_seq: u64,
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let store = Arc::new(Mutex::new(Store::default()));
+
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                if header_end == 0 {
+                    continue;
+                }
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let mut lines = head.split("\r\n");
+                let mut parts = lines.next().unwrap_or_default().split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let raw_path = parts.next().unwrap_or("/").to_string();
+                let mut content_length = 0usize;
+                let mut if_match: Option<String> = None;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        if key == "content-length" {
+                            content_length = val.parse().unwrap_or(0);
+                        } else if key == "if-match" {
+                            if_match = Some(val.to_string());
+                        }
+                    }
+                }
+                let mut body = buf[header_end..].to_vec();
+                while body.len() < content_length {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                body.truncate(content_length);
+
+                let norm = raw_path
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or("/")
+                    .trim_end_matches('/');
+                let norm_path = if norm.is_empty() {
+                    "/".to_string()
+                } else {
+                    norm.to_string()
+                };
+
+                match method.as_str() {
+                    "MKCOL" => {
+                        store.lock().unwrap().dirs.insert(norm_path);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    "PUT" => {
+                        let mut st = store.lock().unwrap();
+                        if let Some(expected) = if_match.as_deref() {
+                            if st.files.get(&norm_path).map(|(_, e)| e.as_str()) != Some(expected) {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                        }
+                        st.etag_seq += 1;
+                        let etag = format!("\"etag-{}\"", st.etag_seq);
+                        st.files.insert(norm_path, (body, etag.clone()));
+                        let resp = format!(
+                            "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    "GET" => {
+                        let st = store.lock().unwrap();
+                        if let Some((data, etag)) = st.files.get(&norm_path) {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(data);
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                    "PROPFIND" => {
+                        let st = store.lock().unwrap();
+                        let prefix = if norm_path == "/" {
+                            "/".to_string()
+                        } else {
+                            format!("{norm_path}/")
+                        };
+                        let mut xml = String::from(
+                            r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">"#,
+                        );
+                        xml.push_str(&format!(
+                            "<d:response><d:href>{prefix}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        ));
+                        let mut seen_dirs = BTreeSet::new();
+                        for d in &st.dirs {
+                            if let Some(rest) = d.strip_prefix(&prefix) {
+                                if !rest.is_empty() && !rest.contains('/') {
+                                    seen_dirs.insert(rest.to_string());
+                                }
+                            }
+                        }
+                        for d in seen_dirs {
+                            xml.push_str(&format!(
+                                "<d:response><d:href>{prefix}{d}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                            ));
+                        }
+                        for (f, (_, etag)) in &st.files {
+                            if let Some(rest) = f.strip_prefix(&prefix) {
+                                if !rest.is_empty() && !rest.contains('/') {
+                                    xml.push_str(&format!(
+                                        "<d:response><d:href>{prefix}{rest}</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>{etag}</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                                    ));
+                                }
+                            }
+                        }
+                        xml.push_str("</d:multistatus>");
+                        let resp = format!(
+                            "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                            xml.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                let _ = stream.flush();
+            }
+        });
+        (port, stop, handle)
+    }
+
+    #[test]
+    fn sync_now_preserves_mutated_on_webdav_failure_and_runs_webdav_when_lan_unreachable() {
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        use crate::sync::{LanClientConfig, LanSyncServer, LanSyncServerConfig, WebDavConfig};
+
+        let cal = HolidayCalendar::bundled();
+
+        // Case (a): LAN succeeds and applies ops, WebDAV fails -> mutated == true, ok == false, exit_code == 1.
+        let host_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let mut server = LanSyncServer::start(
+            Arc::clone(&host_db),
+            LanSyncServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                host_name: "Host".into(),
+                enable_mdns: false,
+            },
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let host_addr = format!("127.0.0.1:{}", server.port());
+        let pairing = server.start_pairing().unwrap();
+
+        let client_a = DidaDb::open_in_memory().unwrap();
+        LanSyncClient::pair_with_host(
+            &client_a,
+            &host_addr,
+            &pairing.code_6,
+            None,
+            "Client A",
+            "test",
+        )
+        .unwrap();
+        TaskRepo::create(
+            &host_db,
+            CreateTaskInput {
+                title: "Host Op".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let dead_port = closed_port();
+        WebDavConfigRepo::save(
+            &client_a,
+            &WebDavConfig {
+                enabled: true,
+                base_url: format!("http://127.0.0.1:{dead_port}/dav"),
+                username: "u".into(),
+                password: "p".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res_a = execute_ipc_command(&client_a, &cal, IpcCommand::SyncNow);
+        assert!(!res_a.envelope.ok);
+        assert!(res_a.mutated, "must keep mutated=true when LAN applied ops");
+        assert_eq!(res_a.exit_code, 1);
+        let data_a = res_a.envelope.data.as_ref().unwrap();
+        assert!(data_a["lan"]["applied_ops"].as_u64().unwrap() >= 1);
+        assert!(data_a["webdav"].is_null());
+        assert!(res_a.envelope.error.as_deref().unwrap_or("").contains("webdav:"));
+
+        // Also confirm all-unauthorized returns exit code 2.
+        let paired_id = client_a.device_id().to_string();
+        assert!(DeviceRegistry::revoke_device(&host_db, &paired_id).unwrap());
+        let unauth_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unauth_port = unauth_listener.local_addr().unwrap().port();
+        let unauth_thread = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = unauth_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = s.flush();
+            }
+        });
+        WebDavConfigRepo::save(
+            &client_a,
+            &WebDavConfig {
+                enabled: true,
+                base_url: format!("http://127.0.0.1:{unauth_port}/dav"),
+                username: "u".into(),
+                password: "wrong".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let res_unauth = execute_ipc_command(&client_a, &cal, IpcCommand::SyncNow);
+        unauth_thread.join().unwrap();
+        assert!(!res_unauth.envelope.ok);
+        assert!(!res_unauth.mutated);
+        assert_eq!(res_unauth.exit_code, 2);
+
+        server.shutdown();
+
+        // Case (b): LAN unreachable, WebDAV succeeds and applies + uploads ops -> WebDAV still runs!
+        let (dav_port, stop, handle) = spawn_loopback_webdav();
+        let dav_cfg = WebDavConfig {
+            enabled: true,
+            base_url: format!("http://127.0.0.1:{dav_port}/dav"),
+            username: String::new(),
+            password: String::new(),
+            ..Default::default()
+        };
+        let remote_db = DidaDb::open_in_memory().unwrap();
+        let shared_key = VaultCrypto::ensure_vault_key(&remote_db).unwrap();
+        TaskRepo::create(
+            &remote_db,
+            CreateTaskInput {
+                title: "From WebDAV".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        WebDavSyncAdapter::sync_now(&remote_db, &dav_cfg).unwrap();
+
+        let client_b = DidaDb::open_in_memory().unwrap();
+        VaultCrypto::set_vault_key(&client_b, &shared_key).unwrap();
+        LanClientConfigRepo::save(
+            &client_b,
+            &LanClientConfig {
+                host_device_id: "unreachable-host".into(),
+                host_addr: format!("127.0.0.1:{dead_port}"),
+                device_token: "unused-token".into(),
+            },
+        )
+        .unwrap();
+        WebDavConfigRepo::save(&client_b, &dav_cfg).unwrap();
+        TaskRepo::create(
+            &client_b,
+            CreateTaskInput {
+                title: "From Client B".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res_b = execute_ipc_command(&client_b, &cal, IpcCommand::SyncNow);
+        assert!(!res_b.envelope.ok);
+        assert!(res_b.mutated, "must report mutated=true when WebDAV applied ops");
+        assert_eq!(res_b.exit_code, 1);
+        let data_b = res_b.envelope.data.as_ref().unwrap();
+        assert!(data_b["lan"].is_null());
+        assert!(data_b["webdav"]["applied_ops"].as_u64().unwrap() >= 1);
+        assert!(data_b["webdav"]["uploaded_ops"].as_u64().unwrap() >= 1);
+        assert!(res_b.envelope.error.as_deref().unwrap_or("").contains("lan:"));
+        let tasks_b = TaskRepo::list(&client_b, TaskFilter::default()).unwrap();
+        assert!(tasks_b.iter().any(|t| t.title == "From WebDAV"));
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 }

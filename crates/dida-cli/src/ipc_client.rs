@@ -13,7 +13,18 @@ use dida_core::{
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(100);
 const EXEC_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 const EXEC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const SYNC_EXEC_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn exec_io_timeout(command: &IpcCommand) -> Duration {
+    match command {
+        IpcCommand::SyncLanPair { .. }
+        | IpcCommand::SyncLanSync { .. }
+        | IpcCommand::SyncWebDavTest
+        | IpcCommand::SyncNow => SYNC_EXEC_IO_TIMEOUT,
+        _ => EXEC_IO_TIMEOUT,
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct IpcConnectionInfo {
@@ -167,7 +178,7 @@ fn try_ipc_exec(ipc_path: &Path, request: &IpcExecRequest) -> IpcAttempt {
         "/v1/exec",
         Some(&info.token),
         Some(&body),
-        EXEC_IO_TIMEOUT,
+        exec_io_timeout(&request.command),
     ) {
         Ok(res) => res,
         Err(err) => {
@@ -327,4 +338,48 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<Vec<u8>> {
         data = &data[size + 2..];
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_io_timeout_extends_only_for_network_sync_commands() {
+        let network_cmds = [
+            IpcCommand::SyncLanPair {
+                host: "127.0.0.1:8080".into(),
+                code_6: "123456".into(),
+                secret: None,
+                device_name: "CLI".into(),
+                platform: "windows".into(),
+            },
+            IpcCommand::SyncLanSync { host: None },
+            IpcCommand::SyncWebDavTest,
+            IpcCommand::SyncNow,
+        ];
+        for cmd in &network_cmds {
+            assert_eq!(exec_io_timeout(cmd), Duration::from_secs(60));
+        }
+
+        let local_cmds = [
+            IpcCommand::SyncStatus,
+            IpcCommand::SyncDevicesList {
+                include_revoked: false,
+            },
+            IpcCommand::SyncWebDavConfig {
+                enabled: None,
+                base_url: None,
+                username: None,
+                password: None,
+                clear_password: false,
+                remote_root: None,
+                auto_sync_interval_sec: None,
+            },
+            IpcCommand::Tags,
+        ];
+        for cmd in &local_cmds {
+            assert_eq!(exec_io_timeout(cmd), Duration::from_secs(10));
+        }
+    }
 }
