@@ -250,14 +250,12 @@ export function StrongAlertWindow() {
     <div
       data-testid="strong-alert-window"
       data-alert-mode={isStrong ? "strong" : "soft"}
-      className="flex h-full w-full flex-col justify-between overflow-hidden p-4"
+      className="liquid-glass flex h-full w-full flex-col justify-between overflow-hidden p-4"
       style={{
         borderRadius: "var(--radius-card)",
         border: `2px solid ${borderColor}`,
         backgroundColor: "var(--bg-glass-strong)",
-        backdropFilter: "blur(calc(var(--blur-radius) + 6px)) saturate(155%)",
-        WebkitBackdropFilter: "blur(calc(var(--blur-radius) + 6px)) saturate(155%)",
-        boxShadow,
+        boxShadow: `var(--glass-rim-top), var(--glass-rim-bottom), ${boxShadow}`,
         color: "var(--text-primary)",
       }}
     >

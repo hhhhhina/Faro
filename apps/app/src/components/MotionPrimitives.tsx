@@ -28,6 +28,93 @@ export const SPRING_BOUNCY: Transition = {
   damping: 22,
 };
 
+export const SPRING_LIQUID: Transition = {
+  type: "spring",
+  stiffness: 320,
+  damping: 28,
+  mass: 0.9,
+};
+
+export interface DeskCalendarFlipProps {
+  flipKey: string | number;
+  direction: -1 | 1;
+  className?: string;
+  children: ReactNode;
+}
+
+export function DeskCalendarFlip({
+  flipKey,
+  direction,
+  className = "",
+  children,
+}: DeskCalendarFlipProps) {
+  return (
+    <div className={className} style={{ perspective: "1200px" }}>
+      <AnimatePresence mode="wait" initial={false} custom={direction}>
+        <motion.div
+          key={flipKey}
+          custom={direction}
+          initial={{
+            opacity: 0,
+            rotateX: direction > 0 ? -7 : 7,
+            y: direction > 0 ? 14 : -14,
+            scale: 0.985,
+          }}
+          animate={{
+            opacity: 1,
+            rotateX: 0,
+            y: 0,
+            scale: 1,
+          }}
+          exit={{
+            opacity: 0,
+            rotateX: direction > 0 ? 6 : -6,
+            y: direction > 0 ? -10 : 10,
+            scale: 0.988,
+            transition: { duration: 0.14, ease: "easeIn" },
+          }}
+          transition={SPRING_LIQUID}
+          className="h-full w-full"
+          style={{
+            transformOrigin: "50% 0%",
+            transformStyle: "preserve-3d",
+          }}
+        >
+          {children}
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  );
+}
+
+export interface RollingClockTextProps {
+  value: string;
+  className?: string;
+  style?: CSSProperties;
+  testId?: string;
+}
+
+export function RollingClockText({
+  value,
+  className = "",
+  style,
+  testId,
+}: RollingClockTextProps) {
+  return (
+    <motion.div
+      key={value}
+      data-testid={testId}
+      initial={{ opacity: 0.65, y: 3 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+      className={className}
+      style={style}
+    >
+      {value}
+    </motion.div>
+  );
+}
+
 export interface AnimatedCheckboxProps {
   checked: boolean;
   onToggle: () => void;

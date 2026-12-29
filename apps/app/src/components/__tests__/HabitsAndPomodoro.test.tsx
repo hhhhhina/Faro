@@ -622,7 +622,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
 
     // Navigate to Habits
-    fireEvent.click(screen.getByRole("button", { name: "习惯" }));
+    const sidebar = within(screen.getByTestId("app-sidebar"));
+    fireEvent.click(sidebar.getByRole("button", { name: "习惯" }));
     await waitFor(() => {
       expect(screen.getByTestId("habits-view")).toBeTruthy();
       expect(screen.getByText("晨跑")).toBeTruthy();
@@ -642,13 +643,13 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
 
     // Navigate to Pomodoro
-    fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
+    fireEvent.click(sidebar.getByRole("button", { name: "番茄专注" }));
     await waitFor(() => {
       expect(screen.getByTestId("pomodoro-view")).toBeTruthy();
     });
 
     // Navigate to Calendar
-    fireEvent.click(screen.getByRole("button", { name: "日历" }));
+    fireEvent.click(sidebar.getByRole("button", { name: "日历" }));
     await waitFor(() => {
       expect(screen.getByTestId("calendar-view")).toBeTruthy();
     });

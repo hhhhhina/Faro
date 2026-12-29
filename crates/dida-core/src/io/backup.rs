@@ -1846,6 +1846,7 @@ mod tests {
                 eisenhower: false,
                 ..VisibleModules::default()
             },
+            ..ThemeConfig::default()
         };
         ThemeRepo::save_theme(&src, &theme).unwrap();
 

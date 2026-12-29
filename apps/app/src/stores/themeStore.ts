@@ -88,6 +88,8 @@ export const DEFAULT_THEME_CONFIG: ThemeConfig = {
     habits: true,
     pomodoro: true,
   },
+  glass_style: "liquid",
+  ambient_mode: "silk",
 };
 
 export const DEFAULT_LOCAL_APPEARANCE: LocalAppearanceConfig = {
@@ -194,11 +196,19 @@ export function applyCssTokensToRoot(
   const dimOpacity = clamp(localAppearance.background_dim_opacity, 0, 1);
   const accentRgb = hexToRgbTuple(theme.accent_color);
 
+  const glassStyle = theme.glass_style === "frosted" ? "frosted" : "liquid";
+  const ambientMode =
+    theme.ambient_mode === "glow" || theme.ambient_mode === "minimal"
+      ? theme.ambient_mode
+      : "silk";
+
   root.setAttribute("data-theme", palettePreset.id);
   root.setAttribute("data-preset-id", preset.id);
   root.setAttribute("data-color-mode", resolvedMode);
   root.setAttribute("data-density", theme.density);
   root.setAttribute("data-corner-radius", theme.corner_radius);
+  root.setAttribute("data-glass-style", glassStyle);
+  root.setAttribute("data-ambient-mode", ambientMode);
 
   root.style.setProperty(
     "--bg-surface",
@@ -423,6 +433,8 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       ...nextRaw,
       font_scale: clamp(nextRaw.font_scale, 0.85, 1.35),
       visible_modules: { ...prev.visible_modules, ...nextRaw.visible_modules },
+      glass_style: nextRaw.glass_style ?? prev.glass_style ?? "liquid",
+      ambient_mode: nextRaw.ambient_mode ?? prev.ambient_mode ?? "silk",
     };
     const debounceMs = options?.debounceMs ?? 0;
     set({ theme: next, error: null });

@@ -86,23 +86,34 @@ export function PomodoroCapsule() {
     <div
       data-testid="pomodoro-capsule"
       data-tauri-drag-region={locked ? undefined : true}
-      className="flex h-full w-full items-center gap-2 overflow-hidden px-3 select-none"
+      className="liquid-pill relative flex h-full w-full items-center gap-2 overflow-hidden px-3 select-none"
       style={{
-        borderRadius: "999px",
-        border: "1px solid var(--border-strong)",
-        backgroundColor: "var(--bg-glass-strong)",
-        backdropFilter: "blur(var(--blur-radius)) saturate(150%)",
-        WebkitBackdropFilter: "blur(var(--blur-radius)) saturate(150%)",
-        boxShadow: "var(--shadow-elevated)",
         color: "var(--text-primary)",
         cursor: locked ? "default" : "grab",
+        boxShadow: isTicking
+          ? `var(--glass-rim-top), var(--glass-rim-bottom), 0 0 0 1px ${
+              isBreak || isOvertime ? "rgba(16, 185, 129, 0.4)" : "rgba(var(--accent-rgb), 0.4)"
+            }, var(--shadow-elevated)`
+          : undefined,
       }}
     >
-      <span
-        aria-hidden="true"
-        className={`h-2 w-2 shrink-0 rounded-full ${isTicking ? "animate-pulse" : ""}`}
-        style={{ backgroundColor: dotColor }}
-      />
+      <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
+        {isTicking && (
+          <span
+            aria-hidden="true"
+            className="focus-breathing-aura absolute inset-0 rounded-full"
+            style={{
+              backgroundColor: dotColor,
+              filter: "blur(3px)",
+            }}
+          />
+        )}
+        <span
+          aria-hidden="true"
+          className={`relative h-2 w-2 rounded-full ${isTicking ? "animate-pulse" : ""}`}
+          style={{ backgroundColor: dotColor }}
+        />
+      </span>
 
       <div
         data-tauri-drag-region={locked ? undefined : true}

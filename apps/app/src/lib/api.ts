@@ -313,6 +313,8 @@ export interface UndoSummary {
 export type ColorMode = "light" | "dark" | "system";
 export type CornerRadius = "sharp" | "standard" | "rounded";
 export type Density = "compact" | "comfortable";
+export type GlassStyle = "liquid" | "frosted";
+export type AmbientMode = "silk" | "glow" | "minimal";
 
 export interface VisibleModules {
   today: boolean;
@@ -344,6 +346,8 @@ export interface ThemeConfig {
   font_scale: number;
   density: Density;
   visible_modules: VisibleModules;
+  glass_style?: GlassStyle;
+  ambient_mode?: AmbientMode;
 }
 
 export interface WidgetStyle {

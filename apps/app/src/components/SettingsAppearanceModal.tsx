@@ -11,11 +11,19 @@ import {
   Palette,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Upload,
   X,
 } from "lucide-react";
-import type { ColorMode, CornerRadius, Density, VisibleModules } from "../lib/api";
+import type {
+  AmbientMode,
+  ColorMode,
+  CornerRadius,
+  Density,
+  GlassStyle,
+  VisibleModules,
+} from "../lib/api";
 import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 import { SPRING_SNAPPY } from "./MotionPrimitives";
@@ -65,6 +73,17 @@ const CORNER_OPTIONS: Array<{ value: CornerRadius; label: string }> = [
 const DENSITY_OPTIONS: Array<{ value: Density; label: string }> = [
   { value: "compact", label: "紧凑" },
   { value: "comfortable", label: "舒展" },
+];
+
+const GLASS_STYLE_OPTIONS: Array<{ value: GlassStyle; label: string }> = [
+  { value: "liquid", label: "液态玻璃" },
+  { value: "frosted", label: "柔和毛玻璃" },
+];
+
+const AMBIENT_MODE_OPTIONS: Array<{ value: AmbientMode; label: string }> = [
+  { value: "silk", label: "丝绸流光" },
+  { value: "glow", label: "柔和微光" },
+  { value: "minimal", label: "极简纯色" },
 ];
 
 const MODULE_TOGGLES: Array<{
@@ -276,7 +295,7 @@ export function SettingsAppearanceModal({
                   设置中心
                 </h2>
                 <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-                  外观预设、桌面小部件、提醒验证、多端同步与数据迁移备份
+                  液态玻璃外观、番茄悬浮胶囊、多端同步与数据备份
                 </p>
               </div>
             </div>
@@ -518,6 +537,93 @@ export function SettingsAppearanceModal({
                   }
                   className="h-7 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
                 />
+              </div>
+            </div>
+          </section>
+
+          {/* Cloudy glass material & ambient silk backdrop */}
+          <section
+            className="space-y-3 pt-4"
+            style={{ borderTop: "1px solid var(--border-subtle)" }}
+          >
+            <h3
+              className="flex items-center gap-1.5 text-xs font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              <Sparkles size={14} style={{ color: "var(--accent)" }} />
+              材质与氛围
+            </h3>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <span
+                  className="block text-[0.6875rem] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  玻璃材质
+                </span>
+                <div className="flex gap-1.5">
+                  {GLASS_STYLE_OPTIONS.map((opt) => {
+                    const current = theme.glass_style ?? "liquid";
+                    const active = current === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          void updateTheme({ glass_style: opt.value }).catch(() => {})
+                        }
+                        className="dida-transition flex-1 border py-1.5 text-xs font-medium"
+                        style={{
+                          borderRadius: "var(--radius-control)",
+                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                          backgroundColor: active
+                            ? "var(--accent-soft)"
+                            : "var(--bg-elevated)",
+                          color: active ? "var(--accent)" : "var(--text-secondary)",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span
+                  className="block text-[0.6875rem] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  氛围背景
+                </span>
+                <div className="flex gap-1.5">
+                  {AMBIENT_MODE_OPTIONS.map((opt) => {
+                    const current = theme.ambient_mode ?? "silk";
+                    const active = current === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          void updateTheme({ ambient_mode: opt.value }).catch(() => {})
+                        }
+                        className="dida-transition flex-1 border py-1.5 text-xs font-medium"
+                        style={{
+                          borderRadius: "var(--radius-control)",
+                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                          backgroundColor: active
+                            ? "var(--accent-soft)"
+                            : "var(--bg-elevated)",
+                          color: active ? "var(--accent)" : "var(--text-secondary)",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </section>

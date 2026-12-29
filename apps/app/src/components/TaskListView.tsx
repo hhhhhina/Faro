@@ -15,6 +15,7 @@ import type { Priority, Task } from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 import { AnimatedCheckbox, SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
+import { DeskCalendarCard } from "./DeskCalendarCard";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
 import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
 
@@ -170,6 +171,10 @@ export function TaskListView() {
   }, [activeView, lists, todayDate]);
 
   const tree = useMemo(() => buildTaskTree(tasks), [tasks]);
+  const completedTodayCount = useMemo(
+    () => tasks.filter((item) => item.status === "done").length,
+    [tasks],
+  );
 
   function toggleCollapse(id: string) {
     setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -265,7 +270,7 @@ export function TaskListView() {
       >
         <div
           data-testid={`task-row-${task.id}`}
-          className="dida-transition group relative flex items-start gap-2.5 px-3 focus-within:z-30"
+          className="dida-transition liquid-glass group relative flex items-start gap-2.5 px-3 focus-within:z-30"
           style={{
             marginLeft: `${Math.min(depth, 6) * 24}px`,
             paddingTop: "var(--density-row-py)",
@@ -629,11 +634,25 @@ export function TaskListView() {
         </span>
       </header>
 
+      {/* Cloudy desk calendar card docked cleanly on Today view */}
+      {activeView.key === "today" && (
+        <DeskCalendarCard
+          todayDate={todayDate}
+          completedCount={completedTodayCount}
+          totalCount={tasks.length}
+          onOpenCalendar={
+            visibleModules.calendar
+              ? () => void setActiveView({ key: "calendar" })
+              : undefined
+          }
+        />
+      )}
+
       {/* Quick add bar */}
       {canQuickAdd && (
         <form onSubmit={(e) => void handleQuickAdd(e)} className="relative z-20 mb-4">
           <div
-            className="glass-card relative flex items-center gap-2 px-3 py-2"
+            className="glass-card liquid-glass relative flex items-center gap-2 px-3 py-2"
             style={{ borderRadius: "var(--radius-card)" }}
           >
             <Plus size={16} style={{ color: "var(--text-tertiary)" }} />
