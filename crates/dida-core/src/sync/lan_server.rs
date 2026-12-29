@@ -660,7 +660,10 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
         )?;
         return Ok(());
     };
-    let path = raw_target.split('?').next().unwrap_or(raw_target);
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
     let headers = parse_headers(lines);
 
     match (method, path) {
@@ -824,7 +827,14 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
                 )?;
                 return Ok(());
             }
-            handle_ws_session(stream, leftover, ws_key, device_id, ctx)?;
+            let requested_since = match parse_ws_since_seq(&headers, query) {
+                Ok(v) => v,
+                Err(msg) => {
+                    write_json_response(&mut stream, 400, "Bad Request", &json!({ "error": msg }))?;
+                    return Ok(());
+                }
+            };
+            handle_ws_session(stream, leftover, ws_key, device_id, requested_since, ctx)?;
         }
         _ => {
             write_json_response(
@@ -839,15 +849,40 @@ fn handle_connection(mut stream: TcpStream, ctx: Arc<ServerContext>) -> Result<(
     Ok(())
 }
 
+fn parse_ws_since_seq(
+    headers: &[(String, String)],
+    query: Option<&str>,
+) -> std::result::Result<Option<i64>, String> {
+    let raw = find_header_value(headers, "X-Dida-Since-Seq").or_else(|| {
+        query.and_then(|q| {
+            q.split('&')
+                .find_map(|pair| pair.strip_prefix("since_seq="))
+        })
+    });
+    match raw {
+        None => Ok(None),
+        Some(val) => val
+            .trim()
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("invalid since_seq value: {val}")),
+    }
+}
+
 fn handle_ws_session(
     mut stream: TcpStream,
     leftover: Vec<u8>,
     ws_key: &str,
     device_id: String,
+    requested_since: Option<i64>,
     ctx: Arc<ServerContext>,
 ) -> Result<()> {
     let accept = derive_accept_key(ws_key.as_bytes());
-    let initial_seq = SyncEngine::latest_seq(&ctx.db)?;
+    let latest_seq = SyncEngine::latest_seq(&ctx.db)?;
+    let initial_seq = match requested_since {
+        Some(seq) => seq.clamp(0, latest_seq),
+        None => latest_seq,
+    };
     let (tx, rx) = mpsc::channel::<WsControlMsg>();
     let conn_id = ctx.ws_hub.register(device_id.clone(), initial_seq, tx);
 
@@ -860,6 +895,10 @@ fn handle_ws_session(
     {
         ctx.ws_hub.unregister(conn_id);
         return Err(e.into());
+    }
+
+    if initial_seq < latest_seq {
+        ctx.broadcaster.notify();
     }
 
     stream.set_read_timeout(Some(Duration::from_millis(50)))?;
@@ -1495,6 +1534,125 @@ mod tests {
             .unwrap();
         assert_eq!(ops_after, ops_before);
         assert!(TaskRepo::get(&host_db, "bad-task").is_err());
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn lan_ws_streams_preexisting_backlog_and_live_ops_without_skipping_seq() {
+        let (host_db, mut server, _hits, host_addr) = start_test_host();
+        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let token = pair_device(&server, &host_addr, &client_db, "Phone", "android");
+
+        // Create pre-existing backlog ops on Host BEFORE connect_ws (client last_pulled_seq = 0).
+        let t1 = TaskRepo::create(&host_db, CreateTaskInput::title("Backlog 1")).unwrap();
+        let t2 = TaskRepo::create(&host_db, CreateTaskInput::title("Backlog 2")).unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let mut ws = LanSyncClient::connect_ws(
+            Arc::clone(&client_db),
+            &host_addr,
+            &token,
+            Arc::new(move || {
+                hits_cb.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+        .unwrap();
+
+        // Create a live op right after connect_ws.
+        let t3 = TaskRepo::create(&host_db, CreateTaskInput::title("Live 3")).unwrap();
+        server.notify_local_change();
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if TaskRepo::get(&client_db, &t1.id).is_ok()
+                && TaskRepo::get(&client_db, &t2.id).is_ok()
+                && TaskRepo::get(&client_db, &t3.id).is_ok()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert_eq!(TaskRepo::get(&client_db, &t1.id).unwrap().title, "Backlog 1");
+        assert_eq!(TaskRepo::get(&client_db, &t2.id).unwrap().title, "Backlog 2");
+        assert_eq!(TaskRepo::get(&client_db, &t3.id).unwrap().title, "Live 3");
+
+        let host_latest = SyncEngine::latest_seq(&host_db).unwrap();
+        let (pulled_seq, _pushed_seq): (i64, i64) = client_db
+            .conn()
+            .query_row(
+                "SELECT last_pulled_seq, last_pushed_seq FROM sync_peers WHERE peer_id = ?1",
+                [host_db.device_id()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pulled_seq, host_latest);
+
+        // Follow-up HTTP sync finds zero skipped ops.
+        let summary = LanSyncClient::sync_once(&client_db, &host_addr, &token).unwrap();
+        assert_eq!(summary.pulled_ops, 0);
+        assert_eq!(summary.applied_ops, 0);
+
+        ws.close();
+        server.shutdown();
+    }
+
+    #[test]
+    fn sync_once_cursor_update_is_monotonic_and_never_regresses_sync_peers() {
+        let (host_db, mut server, _hits, host_addr) = start_test_host();
+        let client_db = DidaDb::open_in_memory().unwrap();
+        let token = pair_device(&server, &host_addr, &client_db, "Tablet", "ios");
+
+        // Advance host + client with a real sync_once first.
+        let task = TaskRepo::create(&host_db, CreateTaskInput::title("Seed")).unwrap();
+        let s1 = LanSyncClient::sync_once(&client_db, &host_addr, &token).unwrap();
+        assert_eq!(s1.pulled_ops, 1);
+        assert_eq!(TaskRepo::get(&client_db, &task.id).unwrap().title, "Seed");
+
+        // Simulate concurrent WS / peer cursor advance beyond what an in-flight sync_once observed.
+        client_db
+            .conn()
+            .execute(
+                "UPDATE sync_peers SET last_pulled_seq = 999, last_pushed_seq = 888 WHERE peer_id = ?1",
+                [host_db.device_id()],
+            )
+            .unwrap();
+
+        // Stale cursor commit from sync_once MUST NOT regress either cursor.
+        crate::sync::lan_client::advance_lan_peer_cursors(
+            &client_db,
+            host_db.device_id(),
+            &host_addr,
+            1,
+            0,
+            Some(1_700_000_000_000),
+        )
+        .unwrap();
+
+        let (pulled, pushed): (i64, i64) = client_db
+            .conn()
+            .query_row(
+                "SELECT last_pulled_seq, last_pushed_seq FROM sync_peers WHERE peer_id = ?1",
+                [host_db.device_id()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pulled, 999);
+        assert_eq!(pushed, 888);
+
+        // Explicit re-pairing resets cursors back to (0, 0).
+        let _new_tok = pair_device(&server, &host_addr, &client_db, "Tablet", "ios");
+        let (reset_pulled, reset_pushed): (i64, i64) = client_db
+            .conn()
+            .query_row(
+                "SELECT last_pulled_seq, last_pushed_seq FROM sync_peers WHERE peer_id = ?1",
+                [host_db.device_id()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((reset_pulled, reset_pushed), (0, 0));
 
         server.shutdown();
     }

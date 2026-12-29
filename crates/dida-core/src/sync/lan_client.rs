@@ -302,14 +302,13 @@ impl LanSyncClient {
         }
 
         let now = Utc::now().timestamp_millis();
-        upsert_lan_peer(
+        advance_lan_peer_cursors(
             db,
             &host_device_id,
             &addr,
             pull_cursor,
             push_cursor,
             Some(now),
-            None,
         )?;
 
         Ok(LanSyncSummary {
@@ -332,6 +331,7 @@ impl LanSyncClient {
         let vault_key = load_installed_vault_key(&db)?;
         let info = fetch_host_info(&addr)?;
         let host_device_id = info.host_device_id;
+        let (since_seq, _) = load_peer_cursors(&db, &host_device_id)?;
 
         let mut stream = connect_tcp(&addr, HTTP_TIMEOUT)?;
         let _ = stream.set_nodelay(true);
@@ -343,7 +343,7 @@ impl LanSyncClient {
             .map_err(|e| DidaError::Sync(format!("csprng error: {e}")))?;
         let ws_key = B64_STANDARD.encode(key_bytes);
         let req = format!(
-            "GET /sync/v1/ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\nX-Dida-Device-Id: {}\r\nAuthorization: Bearer {}\r\n\r\n",
+            "GET /sync/v1/ws?since_seq={since_seq} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\nX-Dida-Device-Id: {}\r\nX-Dida-Since-Seq: {since_seq}\r\nAuthorization: Bearer {}\r\n\r\n",
             db.device_id(),
             device_token.trim(),
         );
@@ -532,6 +532,38 @@ fn upsert_lan_peer(
             last_pushed_seq,
             last_sync_at,
             last_error
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn advance_lan_peer_cursors(
+    db: &DidaDb,
+    host_device_id: &str,
+    endpoint: &str,
+    last_pulled_seq: i64,
+    last_pushed_seq: i64,
+    last_sync_at: Option<i64>,
+) -> Result<()> {
+    // Device-local table: never emits sync_ops or advances HLC.
+    // Monotonic update prevents an in-flight sync_once from regressing cursors advanced by WS.
+    db.conn().execute(
+        "INSERT INTO sync_peers
+         (peer_id, peer_kind, endpoint, last_pulled_seq, last_pushed_seq, last_sync_at, last_error)
+         VALUES (?1, 'lan_host', ?2, ?3, ?4, ?5, NULL)
+         ON CONFLICT(peer_id) DO UPDATE SET
+             peer_kind = 'lan_host',
+             endpoint = excluded.endpoint,
+             last_pulled_seq = MAX(sync_peers.last_pulled_seq, excluded.last_pulled_seq),
+             last_pushed_seq = MAX(sync_peers.last_pushed_seq, excluded.last_pushed_seq),
+             last_sync_at = COALESCE(excluded.last_sync_at, sync_peers.last_sync_at),
+             last_error = NULL",
+        params![
+            host_device_id,
+            endpoint,
+            last_pulled_seq,
+            last_pushed_seq,
+            last_sync_at
         ],
     )?;
     Ok(())
