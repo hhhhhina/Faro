@@ -122,6 +122,11 @@ class StrongAlarmActivity : AppCompatActivity() {
             "稍后提醒将在下次自动升级为强提醒"
         }
 
+        // Cancel the fallback notification as soon as the overlay is genuinely shown so
+        // StrongAlarmActivity is the sole audio source without muting blocked BAL launches.
+        if (fireKey.isNotEmpty()) {
+            cancelNotification(applicationContext, fireKey)
+        }
         startAlertEffects(isStrong)
     }
 
@@ -165,17 +170,19 @@ class StrongAlarmActivity : AppCompatActivity() {
                 }
                 // Keep StrongAlarmActivity alive until startActivity runs so its foreground BAL token applies.
                 runOnUiThread {
-                    val launch = Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
+                    if (!isFinishing && !isDestroyed) {
+                        val launch = Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
+                        }
+                        try {
+                            startActivity(launch)
+                        } catch (_: Throwable) {
+                        }
+                        finish()
                     }
-                    try {
-                        startActivity(launch)
-                    } catch (_: Throwable) {
-                    }
-                    finish()
                 }
             }
         }

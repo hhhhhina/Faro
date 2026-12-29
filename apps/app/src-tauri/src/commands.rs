@@ -1076,27 +1076,38 @@ pub fn hydrate_focus_runtime_from_db(
     db: &DidaDb,
     current: &FocusRuntimeSnapshot,
 ) -> Result<FocusRuntimeSnapshot, String> {
-    let open_row: Option<(String, Option<String>, String, String, i64, i64)> = db
-        .conn()
-        .query_row(
+    let open_row: Option<(String, Option<String>, String, String, i64, i64)> = {
+        let conn = db.conn();
+        let mut stmt = match conn.prepare(
             "SELECT id, task_id, title, mode, started_at, updated_at
              FROM focus_sessions
              WHERE ended_at IS NULL AND deleted_at IS NULL
              ORDER BY started_at DESC, updated_at DESC
              LIMIT 1",
-            [],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
-        .ok();
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return Ok(current.clone()),
+        };
+        let mut rows = match stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        }) {
+            Ok(rows) => rows,
+            Err(_) => return Ok(current.clone()),
+        };
+        match rows.next() {
+            Some(Ok(row)) => Some(row),
+            None => None,
+            // Preserve in-memory state on transient SQLite errors (e.g., SQLITE_BUSY).
+            Some(Err(_)) => return Ok(current.clone()),
+        }
+    };
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     if let Some((open_id, task_id, raw_title, mode_str, started_at, updated_at)) = open_row {

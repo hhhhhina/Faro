@@ -58,7 +58,7 @@ class SyncForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Android 15 dataSync FGS timeout reached (fgsType=$fgsType); stopping cleanly")
-        stopSelf(startId)
+        stopSelf()
     }
 
     override fun onDestroy() {

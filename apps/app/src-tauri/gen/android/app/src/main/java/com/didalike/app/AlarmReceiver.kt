@@ -122,20 +122,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     title = title,
                 )
 
-                // Launch StrongAlarmActivity first so we can mute the notification channel when active
-                // and avoid duplicate alarm audio on unlocked screens.
-                val launchedStrongActivity = if (effectiveStrong) {
-                    try {
-                        appCtx.startActivity(alarmIntent)
-                        true
-                    } catch (err: Throwable) {
-                        Log.d(TAG, "Direct startActivity blocked; relying on fullScreenIntent", err)
-                        false
-                    }
-                } else {
-                    false
-                }
-
+                // Always post the CHANNEL_STRONG notification with sound enabled: Android 10–15 / HyperOS 4
+                // may silently drop background startActivity() without throwing. StrongAlarmActivity cancels
+                // the notification as soon as it actually renders so it becomes the sole audio source.
                 if (canPostNotifications(appCtx)) {
                     val nm = appCtx.getSystemService(NotificationManager::class.java)
                     val notification = if (effectiveStrong) {
@@ -153,7 +142,6 @@ class AlarmReceiver : BroadcastReceiver() {
                             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                             .setOngoing(true)
                             .setAutoCancel(false)
-                            .setSilent(launchedStrongActivity)
                             .setContentIntent(fullScreenPending)
                             .setFullScreenIntent(fullScreenPending, true)
                             .addAction(0, "开始专注", focusAction)
@@ -176,6 +164,14 @@ class AlarmReceiver : BroadcastReceiver() {
                             .build()
                     }
                     nm?.notify(notifId, notification)
+                }
+
+                if (effectiveStrong) {
+                    try {
+                        appCtx.startActivity(alarmIntent)
+                    } catch (err: Throwable) {
+                        Log.d(TAG, "Direct startActivity blocked; relying on fullScreenIntent", err)
+                    }
                 }
 
                 if (!isTest) {

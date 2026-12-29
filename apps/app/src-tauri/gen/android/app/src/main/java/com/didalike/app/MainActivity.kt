@@ -14,10 +14,12 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
-    @Volatile
-    internal var pendingOpenView: String? = null
-
+    private val deepLinkLock = Any()
+    private var pendingOpenView: String? = null
     private var webViewRef: WebView? = null
+
+    @Volatile
+    private var webViewReady: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -33,15 +35,21 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
-        webViewRef = null
+        synchronized(deepLinkLock) {
+            webViewRef = null
+            webViewReady = false
+        }
         super.onDestroy()
     }
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
-        webViewRef = webView
+        synchronized(deepLinkLock) {
+            webViewRef = webView
+            webViewReady = false
+        }
         webView.addJavascriptInterface(AndroidHyperOsJsBridge(this), "DidaAndroidBridge")
-        // Keep pendingOpenView queued so App.tsx consumes it cleanly on mount without race conditions.
+        // Keep pendingOpenView queued until App.tsx mounts and calls consumePendingView().
     }
 
     override fun onResume() {
@@ -56,15 +64,17 @@ class MainActivity : TauriActivity() {
     }
 
     internal fun consumePendingOpenView(): String {
-        val current = pendingOpenView.orEmpty()
-        pendingOpenView = null
-        return current
+        return synchronized(deepLinkLock) {
+            webViewReady = true
+            val current = pendingOpenView.orEmpty()
+            pendingOpenView = null
+            current
+        }
     }
 
     private fun captureOpenView(source: Intent?): String? {
         val raw = source?.getStringExtra(EXTRA_OPEN_VIEW)?.trim()
         if (raw.isNullOrEmpty() || raw !in ALLOWED_OPEN_VIEWS) return null
-        pendingOpenView = raw
         return raw
     }
 
@@ -104,30 +114,38 @@ class MainActivity : TauriActivity() {
                     AlarmScheduler.rescheduleAll(appCtx)
                     WidgetRefresh.refreshAll(appCtx)
                 }
-                // Only enqueue/dispatch "pomodoro" after startFocusFromReminder has committed to SQLite.
-                runOnUiThread {
-                    if (webViewRef != null) {
-                        dispatchOpenViewToWebView("pomodoro")
-                    } else {
-                        pendingOpenView = "pomodoro"
-                    }
-                }
+                // Synchronized handoff: dispatch only once App.tsx has called consumePendingView();
+                // otherwise queue pendingOpenView so cold launch never drops "pomodoro".
+                enqueueOrDispatchOpenView("pomodoro")
             }
             return
         }
 
         val view = captureOpenView(source)
-        if (fromNewIntent && view != null) {
-            dispatchOpenViewToWebView(view)
+        if (view != null) {
+            if (fromNewIntent) {
+                enqueueOrDispatchOpenView(view)
+            } else {
+                synchronized(deepLinkLock) {
+                    pendingOpenView = view
+                }
+            }
         }
     }
 
-    private fun dispatchOpenViewToWebView(view: String) {
+    private fun enqueueOrDispatchOpenView(view: String) {
         if (view !in ALLOWED_OPEN_VIEWS) return
-        val wv = webViewRef ?: return
-        pendingOpenView = null
-        wv.post {
-            wv.evaluateJavascript(
+        val targetWebView = synchronized(deepLinkLock) {
+            if (webViewReady && webViewRef != null) {
+                pendingOpenView = null
+                webViewRef
+            } else {
+                pendingOpenView = view
+                null
+            }
+        }
+        targetWebView?.post {
+            targetWebView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('dida:open-view', { detail: { view: '$view' } }));",
                 null,
             )
