@@ -9,6 +9,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   SlidersHorizontal,
   Sun,
   Upload,
@@ -20,8 +21,9 @@ import { useThemeStore } from "../stores/themeStore";
 import { SPRING_SNAPPY } from "./MotionPrimitives";
 import { SettingsBackupTab } from "./SettingsBackupTab";
 import { SettingsDesktopTab } from "./SettingsDesktopTab";
+import { SettingsSyncTab } from "./SettingsSyncTab";
 
-type SettingsTabId = "appearance" | "desktop" | "backup";
+type SettingsTabId = "appearance" | "desktop" | "sync" | "backup";
 
 const SETTINGS_TABS: Array<{
   id: SettingsTabId;
@@ -30,6 +32,7 @@ const SETTINGS_TABS: Array<{
 }> = [
   { id: "appearance", label: "外观", icon: Palette },
   { id: "desktop", label: "桌面与提醒", icon: BellRing },
+  { id: "sync", label: "同步", icon: RefreshCw },
   { id: "backup", label: "导入与备份", icon: Database },
 ];
 
@@ -273,7 +276,7 @@ export function SettingsAppearanceModal({
                   设置中心
                 </h2>
                 <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-                  外观预设、桌面小部件、提醒验证与数据迁移备份
+                  外观预设、桌面小部件、提醒验证、多端同步与数据迁移备份
                 </p>
               </div>
             </div>
@@ -329,6 +332,7 @@ export function SettingsAppearanceModal({
         {/* Scrollable body */}
         <div className="custom-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-4">
           {activeTab === "desktop" && <SettingsDesktopTab />}
+          {activeTab === "sync" && <SettingsSyncTab />}
           {activeTab === "backup" && <SettingsBackupTab />}
           {activeTab === "appearance" && (
             <>

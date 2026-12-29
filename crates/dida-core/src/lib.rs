@@ -9,6 +9,7 @@ pub mod planning;
 pub mod recurrence;
 pub mod reminders;
 pub mod repo;
+pub mod sync;
 pub mod theme;
 
 pub use db::DidaDb;
@@ -40,6 +41,23 @@ pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
     DEFAULT_MIN_PERSIST_SEC,
+};
+pub use sync::{
+    constant_time_eq, derive_pairing_key, discover_lan_hosts, generate_random_hex,
+    hash_token_sha256, local_ipv4_addresses, pair_resp_aad, parse_propfind_xml, DeviceRegistry,
+    DiscoveredHost, EncryptedEnvelope, HttpWebDavTransport, LanClientConfig, LanClientConfigRepo,
+    LanSyncClient, LanSyncServer, LanSyncServerConfig, LanSyncStatus, LanSyncSummary,
+    LanWsClientHandle, MdnsAdvertiser, PairedDevice, PairedHostResult, PairingBundle,
+    PairingManager, PairingRedeemInner, PairingRedeemRequest, PairingRedeemResponse,
+    PairingSessionPublic, SyncApplyReport, SyncEngine, SyncExchangeRequest, SyncExchangeResponse,
+    SyncInfoResponse, SyncOpRecord, VaultCrypto, VaultKey, WebDavConfig, WebDavConfigRepo,
+    WebDavEntry, WebDavGetResult, WebDavPublicConfig, WebDavPutOutcome, WebDavSyncAdapter,
+    WebDavSyncSummary, WebDavTransport, WsClientMessage, WsServerMessage, DEFAULT_EXCHANGE_LIMIT,
+    DEFAULT_PAIRING_TTL_MS, DEFAULT_WEBDAV_REMOTE_ROOT, DEFAULT_WEBDAV_SYNC_INTERVAL_SEC,
+    EXCHANGE_AAD, LAN_CLIENT_CONFIG_META_KEY, LAN_EXCLUDED_SEQS_META_KEY, MAX_PAIRING_ATTEMPTS,
+    MDNS_SERVICE_TYPE, PAIR_AAD, PAIR_REQ_AAD, PAIR_RESP_AAD_PREFIX, SYNC_PROTOCOL_VERSION,
+    SYNC_VAULT_KEY_META_KEY, WEBDAV_CONFIG_META_KEY, WEBDAV_EXCLUDED_SEQS_META_KEY,
+    WEBDAV_INGESTED_CHUNKS_META_KEY, WS_AAD,
 };
 pub use theme::{
     ColorMode, CornerRadius, Density, LocalAppearanceConfig, ThemeConfig, ThemePreset, ThemeRepo,

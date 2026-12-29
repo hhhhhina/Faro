@@ -23,6 +23,12 @@ pub enum DidaError {
     #[error("already undone: {0}")]
     AlreadyUndone(String),
 
+    #[error("sync error: {0}")]
+    Sync(String),
+
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 

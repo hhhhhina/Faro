@@ -5,7 +5,10 @@ mod output;
 use clap::error::ErrorKind;
 use clap::Parser;
 
-use commands::{build_command, BackupCommands, Cli, Commands};
+use commands::{
+    build_command, BackupCommands, Cli, Commands, OutputKind, SyncCommands, SyncLanCommands,
+};
+use dida_core::{discover_lan_hosts, CliEnvelope, IpcExecOutcome};
 use ipc_client::execute_command;
 use output::{write_error, write_outcome};
 
@@ -30,6 +33,36 @@ fn main() {
         }
     };
 
+    if let Commands::Sync {
+        command:
+            SyncCommands::Lan {
+                command: SyncLanCommands::Discover { timeout_ms },
+            },
+    } = &cli.command
+    {
+        let outcome = match discover_lan_hosts(*timeout_ms) {
+            Ok(hosts) => match serde_json::to_value(hosts) {
+                Ok(data) => IpcExecOutcome {
+                    envelope: CliEnvelope::ok(data),
+                    mutated: false,
+                    exit_code: 0,
+                },
+                Err(err) => IpcExecOutcome {
+                    envelope: CliEnvelope::err_msg(format!("serialization error: {err}")),
+                    mutated: false,
+                    exit_code: 1,
+                },
+            },
+            Err(err) => IpcExecOutcome {
+                envelope: CliEnvelope::err_msg(err.to_string()),
+                mutated: false,
+                exit_code: 1,
+            },
+        };
+        write_outcome(&outcome, cli.json, OutputKind::SyncLanDiscover);
+        std::process::exit(outcome.exit_code);
+    }
+
     let (command, output_kind) = match build_command(&cli) {
         Ok(res) => res,
         Err(msg) => {
@@ -37,6 +70,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    let recovery_hint_only = matches!(
+        &cli.command,
+        Commands::Sync {
+            command: SyncCommands::RecoveryCode {
+                show: false,
+                import: None,
+            },
+        }
+    );
 
     let export_out_path = match &cli.command {
         Commands::Backup {
@@ -46,6 +89,21 @@ fn main() {
     };
 
     let mut outcome = execute_command(cli.db.as_deref(), command);
+    if outcome.envelope.ok && recovery_hint_only {
+        let fp = outcome
+            .envelope
+            .data
+            .as_ref()
+            .and_then(|v| v.get("vault_fingerprint"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        outcome.envelope.data = Some(serde_json::json!({
+            "vault_fingerprint": fp,
+            "revealed": false,
+            "hint": "Pass --show to reveal the recovery code, or --import <CODE> to import an existing recovery code.",
+        }));
+    }
     if outcome.envelope.ok {
         if let Some(out_path) = export_out_path {
             let json_text = match outcome

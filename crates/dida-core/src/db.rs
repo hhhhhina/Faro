@@ -11,9 +11,10 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_m2_indexes_and_reminders.sql");
+const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_m3_sync_engine.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -90,6 +91,10 @@ impl DidaDb {
             if current_version < 2 {
                 tx.execute_batch(MIGRATION_0002_SQL)?;
             }
+            if current_version < 3 {
+                tx.execute_batch(MIGRATION_0003_SQL)?;
+                backfill_sync_field_clocks(&tx)?;
+            }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
                     "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
@@ -152,7 +157,11 @@ impl DidaDb {
         let now = Utc::now().timestamp_millis();
         let mut current = self.hlc_clock.load(Ordering::Relaxed);
         loop {
-            let next = if now > current { now } else { current + 1 };
+            let next = if now > current {
+                now
+            } else {
+                current.saturating_add(1)
+            };
             match self.hlc_clock.compare_exchange_weak(
                 current,
                 next,
@@ -168,11 +177,19 @@ impl DidaDb {
     pub(crate) fn peek_next_hlc(&self) -> i64 {
         let now = Utc::now().timestamp_millis();
         let current = self.hlc_clock.load(Ordering::Relaxed);
-        if now > current { now } else { current + 1 }
+        if now > current {
+            now
+        } else {
+            current.saturating_add(1)
+        }
     }
 
     pub(crate) fn commit_hlc(&self, last_used_hlc: i64) {
         self.hlc_clock.fetch_max(last_used_hlc, Ordering::AcqRel);
+    }
+
+    pub fn observe_hlc(&self, remote_hlc: i64) {
+        self.hlc_clock.fetch_max(remote_hlc, Ordering::AcqRel);
     }
 
     #[cfg(test)]
@@ -194,6 +211,7 @@ impl DidaDb {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![op_id, device_id, entity_type, entity_id, patch_json, hlc_ts],
         )?;
+        update_sync_field_clocks_for_patch(tx, entity_type, entity_id, patch_json, hlc_ts, device_id)?;
         Ok(())
     }
 
@@ -219,6 +237,79 @@ impl DidaDb {
         )?;
         Ok(count > 0)
     }
+}
+
+pub(crate) fn upsert_field_clock(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+    field_name: &str,
+    hlc_ts: i64,
+    device_id: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_field_clocks (entity_type, entity_id, field_name, hlc_ts, device_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(entity_type, entity_id, field_name) DO UPDATE SET
+             hlc_ts = excluded.hlc_ts,
+             device_id = excluded.device_id
+         WHERE excluded.hlc_ts > sync_field_clocks.hlc_ts
+            OR (excluded.hlc_ts = sync_field_clocks.hlc_ts
+                AND excluded.device_id > sync_field_clocks.device_id)",
+        params![entity_type, entity_id, field_name, hlc_ts, device_id],
+    )?;
+    Ok(())
+}
+
+fn update_sync_field_clocks_for_patch(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+    patch_json: &str,
+    hlc_ts: i64,
+    device_id: &str,
+) -> Result<()> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(patch_json)
+    else {
+        return Ok(());
+    };
+    for field_name in map.keys() {
+        upsert_field_clock(tx, entity_type, entity_id, field_name, hlc_ts, device_id)?;
+    }
+    Ok(())
+}
+
+fn backfill_sync_field_clocks(tx: &Transaction<'_>) -> Result<()> {
+    let ops: Vec<(String, String, String, i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT entity_type, entity_id, patch_json, hlc_ts, device_id
+             FROM sync_ops
+             ORDER BY hlc_ts ASC, device_id ASC, op_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (entity_type, entity_id, patch_json, hlc_ts, device_id) in ops {
+        update_sync_field_clocks_for_patch(
+            tx,
+            &entity_type,
+            &entity_id,
+            &patch_json,
+            hlc_ts,
+            &device_id,
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,18 +339,24 @@ mod tests {
             "sync_ops",
             "app_meta",
             "reminder_fires",
+            "sync_field_clocks",
+            "sync_paired_devices",
+            "sync_peers",
+            "sync_tag_aliases",
         ] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
         }
-        let idx_count: i64 = db
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_tags_tag'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(idx_count, 1);
+        for index in ["idx_task_tags_tag", "idx_sync_ops_device_hlc"] {
+            let idx_count: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx_count, 1, "missing index {index}");
+        }
         let schema_version: String = db
             .conn()
             .query_row(
@@ -268,7 +365,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "2");
+        assert_eq!(schema_version, "3");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -494,11 +591,113 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "2");
+        assert_eq!(ver, "3");
+        for table in [
+            "sync_field_clocks",
+            "sync_paired_devices",
+            "sync_peers",
+            "sync_tag_aliases",
+        ] {
+            assert!(db.table_exists(table).unwrap(), "missing table {table}");
+        }
         drop(db);
 
         let db2 = DidaDb::open(&db_path).unwrap();
         assert!(db2.table_exists("reminder_fires").unwrap());
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_v2_database_to_v3_and_backfills_field_clocks_idempotently() {
+        let dir = std::env::temp_dir().join(format!("dida-v2-upgrade-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("dida.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(BOOTSTRAP_META_SQL).unwrap();
+            conn.execute_batch(INIT_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0002_SQL).unwrap();
+            let now = 1_700_000_000_000_i64;
+            conn.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('schema_version', '2', ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+            // Seed out-of-order sync_ops including an equal-HLC tie to verify deterministic backfill.
+            conn.execute(
+                "INSERT INTO sync_ops (op_id, device_id, entity_type, entity_id, patch_json, hlc_ts)
+                 VALUES ('op-1', 'dev-a', 'task', 't1', '{\"title\":\"old\",\"notes_md\":\"from-a\"}', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sync_ops (op_id, device_id, entity_type, entity_id, patch_json, hlc_ts)
+                 VALUES ('op-2', 'dev-b', 'task', 't1', '{\"title\":\"tie-win\"}', 200)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sync_ops (op_id, device_id, entity_type, entity_id, patch_json, hlc_ts)
+                 VALUES ('op-3', 'dev-a', 'task', 't1', '{\"title\":\"tie-lose\",\"priority\":2}', 200)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = DidaDb::open(&db_path).unwrap();
+        for table in [
+            "sync_field_clocks",
+            "sync_paired_devices",
+            "sync_peers",
+            "sync_tag_aliases",
+        ] {
+            assert!(db.table_exists(table).unwrap(), "missing table {table}");
+        }
+        let idx_exists: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_ops_device_hlc'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 1);
+
+        let ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, "3");
+
+        let read_clock = |field: &str| -> (i64, String) {
+            db.conn()
+                .query_row(
+                    "SELECT hlc_ts, device_id FROM sync_field_clocks
+                     WHERE entity_type = 'task' AND entity_id = 't1' AND field_name = ?1",
+                    [field],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(read_clock("title"), (200, "dev-b".to_string()));
+        assert_eq!(read_clock("notes_md"), (100, "dev-a".to_string()));
+        assert_eq!(read_clock("priority"), (200, "dev-a".to_string()));
+        drop(db);
+
+        // Re-opening is idempotent and preserves clocks.
+        let db2 = DidaDb::open(&db_path).unwrap();
+        let clock_count: i64 = db2
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_field_clocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(clock_count, 3);
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }

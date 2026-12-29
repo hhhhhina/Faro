@@ -28,6 +28,18 @@ pub enum OutputKind {
     BackupRestore,
     ImportPreview,
     ImportResult,
+    SyncStatus,
+    SyncRecoveryHint,
+    SyncRecoveryExport,
+    SyncRecoveryImport,
+    SyncDevicesList,
+    SyncDeviceRevoke,
+    SyncLanPair,
+    SyncLanSync,
+    SyncLanDiscover,
+    SyncWebDavConfig,
+    SyncWebDavTest,
+    SyncNow,
 }
 
 #[derive(Debug, Parser)]
@@ -233,6 +245,95 @@ pub enum Commands {
         #[command(subcommand)]
         command: ImportCommands,
     },
+    /// Configure and run offline-first LAN and WebDAV sync.
+    Sync {
+        #[command(subcommand)]
+        command: SyncCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncCommands {
+    /// Show sync device identity, vault fingerprint, LAN pairing, and WebDAV status.
+    Status,
+    /// Inspect vault fingerprint, reveal the recovery code (--show), or import one (--import).
+    RecoveryCode {
+        #[arg(long, group = "rc_action")]
+        show: bool,
+        #[arg(long, group = "rc_action")]
+        import: Option<String>,
+    },
+    /// List paired LAN devices or revoke a paired device.
+    Devices {
+        #[arg(long, group = "dev_action")]
+        all: bool,
+        #[arg(long, group = "dev_action")]
+        revoke: Option<String>,
+    },
+    /// LAN host discovery, pairing, and sync commands.
+    Lan {
+        #[command(subcommand)]
+        command: SyncLanCommands,
+    },
+    /// WebDAV encrypted sync configuration and connection testing.
+    Webdav {
+        #[command(subcommand)]
+        command: SyncWebDavCommands,
+    },
+    /// Run enabled LAN and/or WebDAV sync immediately.
+    Now,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncLanCommands {
+    /// Pair this device with a LAN sync host using a 6-digit pairing code.
+    Pair {
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        secret: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        platform: Option<String>,
+    },
+    /// Sync bidirectionally with the paired LAN host.
+    Sync {
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Discover DidaLike LAN sync hosts on the local network via mDNS.
+    Discover {
+        #[arg(long, default_value_t = 1500)]
+        timeout_ms: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncWebDavCommands {
+    /// Configure WebDAV encrypted sync settings (preserves existing password unless replaced or cleared).
+    Config {
+        #[arg(long, group = "wd_enable")]
+        enable: bool,
+        #[arg(long, group = "wd_enable")]
+        disable: bool,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long, group = "wd_password")]
+        password: Option<String>,
+        #[arg(long, group = "wd_password")]
+        clear_password: bool,
+        #[arg(long)]
+        root: Option<String>,
+        #[arg(long)]
+        interval: Option<u64>,
+    },
+    /// Verify connectivity and credentials against the configured WebDAV endpoint.
+    Test,
 }
 
 #[derive(Debug, Subcommand)]
@@ -719,7 +820,116 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                 ))
             }
         },
+        Commands::Sync { command } => match command {
+            SyncCommands::Status => Ok((IpcCommand::SyncStatus, OutputKind::SyncStatus)),
+            SyncCommands::RecoveryCode { show, import } => {
+                if *show {
+                    Ok((
+                        IpcCommand::SyncRecoveryCodeExport,
+                        OutputKind::SyncRecoveryExport,
+                    ))
+                } else if let Some(code) = import.as_deref() {
+                    Ok((
+                        IpcCommand::SyncRecoveryCodeImport {
+                            code: code.to_string(),
+                        },
+                        OutputKind::SyncRecoveryImport,
+                    ))
+                } else {
+                    Ok((IpcCommand::SyncStatus, OutputKind::SyncRecoveryHint))
+                }
+            }
+            SyncCommands::Devices { all, revoke } => {
+                if let Some(device_id) = revoke.as_deref() {
+                    Ok((
+                        IpcCommand::SyncDeviceRevoke {
+                            device_id: device_id.to_string(),
+                        },
+                        OutputKind::SyncDeviceRevoke,
+                    ))
+                } else {
+                    Ok((
+                        IpcCommand::SyncDevicesList {
+                            include_revoked: *all,
+                        },
+                        OutputKind::SyncDevicesList,
+                    ))
+                }
+            }
+            SyncCommands::Lan { command } => match command {
+                SyncLanCommands::Pair {
+                    host,
+                    code,
+                    secret,
+                    name,
+                    platform,
+                } => Ok((
+                    IpcCommand::SyncLanPair {
+                        host: host.clone(),
+                        code_6: code.clone(),
+                        secret: secret.clone(),
+                        device_name: name.clone().unwrap_or_else(default_device_name),
+                        platform: platform
+                            .clone()
+                            .unwrap_or_else(|| std::env::consts::OS.to_string()),
+                    },
+                    OutputKind::SyncLanPair,
+                )),
+                SyncLanCommands::Sync { host } => Ok((
+                    IpcCommand::SyncLanSync { host: host.clone() },
+                    OutputKind::SyncLanSync,
+                )),
+                SyncLanCommands::Discover { .. } => {
+                    Err("sync lan discover must be executed directly".into())
+                }
+            },
+            SyncCommands::Webdav { command } => match command {
+                SyncWebDavCommands::Config {
+                    enable,
+                    disable,
+                    url,
+                    username,
+                    password,
+                    clear_password,
+                    root,
+                    interval,
+                } => {
+                    let enabled = if *enable {
+                        Some(true)
+                    } else if *disable {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    Ok((
+                        IpcCommand::SyncWebDavConfig {
+                            enabled,
+                            base_url: url.clone(),
+                            username: username.clone(),
+                            password: password.clone(),
+                            clear_password: *clear_password,
+                            remote_root: root.clone(),
+                            auto_sync_interval_sec: *interval,
+                        },
+                        OutputKind::SyncWebDavConfig,
+                    ))
+                }
+                SyncWebDavCommands::Test => {
+                    Ok((IpcCommand::SyncWebDavTest, OutputKind::SyncWebDavTest))
+                }
+            },
+            SyncCommands::Now => Ok((IpcCommand::SyncNow, OutputKind::SyncNow)),
+        },
     }
+}
+
+fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "DidaLike CLI".to_string())
 }
 
 struct ParsedTemporal {

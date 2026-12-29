@@ -2,23 +2,26 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use dida_core::{
     compute_quadrant, export_full_backup_json, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
     BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo, FocusSession,
-    FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
-    ImportPreview, ImportResult, List, ListRepo, ListTree, LocalAppearanceConfig,
-    OccurrenceCompletionResult, PlanningEngine, Priority, Quadrant, QuickCaptureDraft,
-    RecurrenceEngine, ReminderMode, ReminderScheduler, TagWithCount, Task, TaskFilter,
-    TaskReminderInput, TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput,
-    UpdateListInput, UpdateTaskInput, DEFAULT_MIN_PERSIST_SEC,
+    CreateTaskInput, DeviceRegistry, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo,
+    FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
+    HolidayCalendar, ImportPreview, ImportResult, List, ListRepo, ListTree,
+    LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
+    PlanningEngine, Priority, Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode,
+    ReminderScheduler, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
+    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput, VaultCrypto,
+    VaultKey, WebDavConfigRepo, WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary,
+    DEFAULT_MIN_PERSIST_SEC,
 };
 
 use crate::reminders::{self, OngoingReminders};
+use crate::sync_service::{resolve_webdav_config, DesktopSyncStatus, SyncService, WebDavConfigInput};
 use crate::windows::{self, WidgetRuntimeInfo};
 use crate::{desktop_win, tray};
 
@@ -188,6 +191,7 @@ impl Default for FocusRuntimeSnapshot {
 pub struct AppState {
     pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
+    pub sync_service: Arc<SyncService>,
     pub active_alert: Mutex<Option<DueReminder>>,
     pub ongoing_reminders: Mutex<OngoingReminders>,
     pub focus_runtime: Mutex<FocusRuntimeSnapshot>,
@@ -571,13 +575,23 @@ pub fn theme_get(state: State<'_, AppState>) -> Result<ThemeConfig, String> {
     ThemeRepo::load_theme(&state.db).map_err(err_to_string)
 }
 
+fn persist_theme_and_notify(
+    db: &DidaDb,
+    sync_service: &SyncService,
+    config: &ThemeConfig,
+) -> Result<ThemeConfig, String> {
+    let saved = ThemeRepo::save_theme(db, config).map_err(err_to_string)?;
+    sync_service.notify_local_change();
+    Ok(saved)
+}
+
 #[tauri::command]
 pub fn theme_save(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ThemeConfig,
 ) -> Result<ThemeConfig, String> {
-    let saved = ThemeRepo::save_theme(&state.db, &config).map_err(err_to_string)?;
+    let saved = persist_theme_and_notify(&state.db, &state.sync_service, &config)?;
     let _ = app.emit("dida://widget-style-changed", ());
     Ok(saved)
 }
@@ -596,7 +610,7 @@ pub fn theme_import_json(
     raw: String,
 ) -> Result<ThemeConfig, String> {
     let cfg = ThemeConfig::import_json(&raw).map_err(err_to_string)?;
-    let saved = ThemeRepo::save_theme(&state.db, &cfg).map_err(err_to_string)?;
+    let saved = persist_theme_and_notify(&state.db, &state.sync_service, &cfg)?;
     let _ = app.emit("dida://widget-style-changed", ());
     Ok(saved)
 }
@@ -627,6 +641,9 @@ fn resolve_tz_arg(tz: Option<String>) -> String {
 
 fn emit_data_changed(app: &AppHandle) {
     let _ = app.emit("dida://data-changed", ());
+    if let Some(state) = app.try_state::<AppState>() {
+        state.sync_service.notify_local_change();
+    }
 }
 
 fn clear_active_alert_if_match(state: &AppState, fire_key: &str) {
@@ -908,10 +925,187 @@ pub fn focus_runtime_sync(
     Ok(())
 }
 
+#[tauri::command]
+pub fn sync_status(state: State<'_, AppState>) -> Result<DesktopSyncStatus, String> {
+    state.sync_service.status(&state.db)
+}
+
+#[tauri::command]
+pub fn sync_recovery_code_export(state: State<'_, AppState>) -> Result<String, String> {
+    VaultCrypto::ensure_vault_key(&state.db)
+        .map(|key| key.to_recovery_code())
+        .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_recovery_code_import(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<DesktopSyncStatus, String> {
+    let key = VaultKey::from_recovery_code(&code).map_err(err_to_string)?;
+    VaultCrypto::set_vault_key(&state.db, &key).map_err(err_to_string)?;
+    state.sync_service.on_vault_key_changed();
+    state.sync_service.status(&state.db)
+}
+
+#[tauri::command]
+pub fn sync_pairing_start(state: State<'_, AppState>) -> Result<PairingSessionPublic, String> {
+    state.sync_service.start_pairing()
+}
+
+#[tauri::command]
+pub fn sync_pairing_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    state.sync_service.cancel_pairing()
+}
+
+#[tauri::command]
+pub fn sync_devices_list(state: State<'_, AppState>) -> Result<Vec<PairedDevice>, String> {
+    DeviceRegistry::list_devices(&state.db, false).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_device_revoke(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    state.sync_service.revoke_device(&state.db, &device_id)
+}
+
+#[tauri::command]
+pub fn sync_webdav_get(state: State<'_, AppState>) -> Result<WebDavPublicConfig, String> {
+    WebDavConfigRepo::load_public(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn sync_webdav_save(
+    state: State<'_, AppState>,
+    input: WebDavConfigInput,
+) -> Result<WebDavPublicConfig, String> {
+    let existing = WebDavConfigRepo::load(&state.db).map_err(err_to_string)?;
+    let resolved = resolve_webdav_config(&existing, &input)?;
+    WebDavConfigRepo::save(&state.db, &resolved).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub async fn sync_webdav_test(
+    state: State<'_, AppState>,
+    input: Option<WebDavConfigInput>,
+) -> Result<(), String> {
+    let cfg = match input {
+        Some(input) => {
+            let existing = WebDavConfigRepo::load(&state.db).map_err(err_to_string)?;
+            resolve_webdav_config(&existing, &input)?
+        }
+        None => WebDavConfigRepo::load(&state.db).map_err(err_to_string)?,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        WebDavSyncAdapter::test_connection(&cfg).map_err(err_to_string)
+    })
+    .await
+    .map_err(|err| format!("WebDAV connection test task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn sync_webdav_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WebDavSyncSummary, String> {
+    let db = Arc::clone(&state.db);
+    let sync_service = Arc::clone(&state.sync_service);
+    let summary =
+        tauri::async_runtime::spawn_blocking(move || sync_service.webdav_sync_now(&db))
+            .await
+            .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
+    if summary.applied_ops > 0 {
+        emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
+    }
+    Ok(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dida_core::TaskView;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use dida_core::{LanSyncClient, TaskView};
+
+    #[test]
+    fn persist_theme_and_notify_pushes_theme_change_live_over_ws() {
+        let host_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let service = SyncService::start_with_bind_addr(
+            Arc::clone(&host_db),
+            "127.0.0.1:0",
+            false,
+            false,
+            Arc::new(|| {}),
+        );
+
+        let port = service.lan_port().expect("LAN server must bind loopback");
+        let host_addr = format!("127.0.0.1:{port}");
+        let pairing = service.start_pairing().expect("start_pairing must succeed");
+        let paired = LanSyncClient::pair_with_host(
+            &client_db,
+            &host_addr,
+            &pairing.code_6,
+            None,
+            "Theme Test Client",
+            "android",
+        )
+        .expect("pair_with_host must succeed");
+
+        let client_applied = Arc::new(AtomicUsize::new(0));
+        let client_cb = Arc::clone(&client_applied);
+        let mut ws = LanSyncClient::connect_ws(
+            Arc::clone(&client_db),
+            &host_addr,
+            &paired.device_token,
+            Arc::new(move || {
+                client_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .expect("connect_ws must succeed");
+
+        let reg_deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < reg_deadline {
+            if service
+                .status(&host_db)
+                .unwrap()
+                .lan
+                .connected_ws_devices
+                .iter()
+                .any(|id| id == client_db.device_id())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let mut updated = ThemeRepo::load_theme(&host_db).unwrap();
+        updated.accent_color = "#123456".to_string();
+        persist_theme_and_notify(&host_db, &service, &updated).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut received = false;
+        while Instant::now() < deadline {
+            if client_applied.load(Ordering::SeqCst) > 0
+                && ThemeRepo::load_theme(&client_db).unwrap().accent_color == "#123456"
+            {
+                received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            received,
+            "WS client must receive live theme_config sync op within 1s"
+        );
+
+        ws.close();
+        service.shutdown();
+    }
 
     #[test]
     fn update_patches_distinguish_omitted_from_explicit_null() {

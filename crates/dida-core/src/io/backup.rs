@@ -521,7 +521,7 @@ pub fn import_full_backup_json(
         let mut used_hlc = false;
         let mut alloc_hlc = || {
             let h = next_hlc;
-            next_hlc += 1;
+            next_hlc = next_hlc.saturating_add(1);
             used_hlc = true;
             h
         };
@@ -608,6 +608,7 @@ pub fn import_full_backup_json(
                 "key": THEME_CONFIG_META_KEY,
                 "value": serialized,
                 "updated_at": now,
+                "deleted_at": serde_json::Value::Null,
             })
             .to_string();
             DidaDb::record_sync_op(
@@ -2161,7 +2162,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_ver, "2");
+        assert_eq!(schema_ver, "3");
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
         let fire_count: i64 = db
             .conn()
