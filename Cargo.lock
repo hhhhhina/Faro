@@ -810,6 +810,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dida-core",
+ "dida-ffi",
  "getrandom 0.4.4",
  "serde",
  "serde_json",
@@ -854,6 +855,19 @@ dependencies = [
  "tyme4rs",
  "ureq",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "dida-ffi"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "dida-core",
+ "jni",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

@@ -24,10 +24,10 @@ if (-not (Test-Path $NdkBin)) {
     throw "Android NDK toolchain bin directory not found: $NdkBin"
 }
 
-# Bypass dead local Windows proxy when fetching npm/Cargo dependencies if needed.
+# Bypass dead local Windows proxy when fetching npm/Cargo/Gradle dependencies if needed.
 Remove-Item Env:*PROXY* -ErrorAction SilentlyContinue
-$env:NO_PROXY = "rsproxy.cn,registry.npmmirror.com"
-$env:no_proxy = "rsproxy.cn,registry.npmmirror.com"
+$env:NO_PROXY = "rsproxy.cn,registry.npmmirror.com,maven.aliyun.com,mirrors.cloud.tencent.com,dl.google.com"
+$env:no_proxy = $env:NO_PROXY
 
 $env:JAVA_HOME = $JavaHome
 $env:ANDROID_HOME = $AndroidHome
@@ -41,7 +41,7 @@ $env:RANLIB_aarch64_linux_android = Join-Path $NdkBin "llvm-ranlib.exe"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $NdkBin "aarch64-linux-android26-clang.cmd"
 
 if (-not $env:CARGO_TARGET_DIR) {
-    $env:CARGO_TARGET_DIR = "d:\didalike\target"
+    $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "target"
 }
 
 $extraPaths = @(
@@ -52,6 +52,10 @@ $extraPaths = @(
     "D:\Develop\mingw64\bin"
 ) | Where-Object { Test-Path $_ }
 $env:PATH = (($extraPaths -join ";") + ";" + $env:PATH)
+
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+    throw "cmake not found on PATH (required for Android native dependencies such as aws-lc-sys / ring / sqlite)."
+}
 
 Push-Location $AppDir
 try {

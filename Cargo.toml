@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/dida-core", "crates/dida-cli", "apps/app/src-tauri"]
+members = ["crates/dida-core", "crates/dida-cli", "crates/dida-ffi", "apps/app/src-tauri"]
 
 [workspace.package]
 edition = "2021"

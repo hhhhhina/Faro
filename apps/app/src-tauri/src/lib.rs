@@ -7,6 +7,9 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 use dida_core::{DidaDb, HolidayCalendar};
 
+#[cfg(target_os = "android")]
+pub use dida_ffi::android_jni::*;
+
 pub mod commands;
 #[cfg(desktop)]
 pub mod desktop_win;
