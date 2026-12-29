@@ -79,6 +79,17 @@ impl FocusRepo {
         mode: FocusMode,
         started_at_ms: i64,
     ) -> Result<FocusSession> {
+        db.with_immediate_tx(|tx| Self::start_in_tx(db, tx, task_id, title, mode, started_at_ms))
+    }
+
+    pub fn start_in_tx(
+        db: &DidaDb,
+        tx: &Transaction<'_>,
+        task_id: Option<&str>,
+        title: &str,
+        mode: FocusMode,
+        started_at_ms: i64,
+    ) -> Result<FocusSession> {
         let trimmed = title.trim();
         if trimmed.is_empty() {
             return Err(DidaError::Validation(
@@ -89,49 +100,47 @@ impl FocusRepo {
         let now = Utc::now().timestamp_millis();
         let id = Uuid::now_v7().to_string();
 
-        db.with_immediate_tx(|tx| {
-            if let Some(tid) = task_id {
-                ensure_active_task(tx, tid)?;
-            }
-            let hlc = db.next_hlc();
+        if let Some(tid) = task_id {
+            ensure_active_task(tx, tid)?;
+        }
+        let hlc = db.next_hlc();
 
-            tx.execute(
-                "INSERT INTO focus_sessions (
-                    id, task_id, title, mode, started_at, ended_at, duration_sec, note,
-                    created_at, updated_at, deleted_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?6, NULL)",
-                params![id, task_id, trimmed, mode.as_str(), started_at_ms, now],
-            )?;
+        tx.execute(
+            "INSERT INTO focus_sessions (
+                id, task_id, title, mode, started_at, ended_at, duration_sec, note,
+                created_at, updated_at, deleted_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6, ?6, NULL)",
+            params![id, task_id, trimmed, mode.as_str(), started_at_ms, now],
+        )?;
 
-            let patch = json!({
-                "id": id,
-                "task_id": task_id,
-                "title": trimmed,
-                "mode": mode.as_str(),
-                "started_at": started_at_ms,
-                "ended_at": Value::Null,
-                "duration_sec": Value::Null,
-                "note": Value::Null,
-                "created_at": now,
-                "updated_at": now,
-                "deleted_at": Value::Null,
-            })
-            .to_string();
-            DidaDb::record_sync_op(tx, db.device_id(), hlc, "focus_session", &id, &patch)?;
+        let patch = json!({
+            "id": id,
+            "task_id": task_id,
+            "title": trimmed,
+            "mode": mode.as_str(),
+            "started_at": started_at_ms,
+            "ended_at": Value::Null,
+            "duration_sec": Value::Null,
+            "note": Value::Null,
+            "created_at": now,
+            "updated_at": now,
+            "deleted_at": Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(tx, db.device_id(), hlc, "focus_session", &id, &patch)?;
 
-            Ok(FocusSession {
-                id,
-                task_id: task_id.map(str::to_string),
-                title: trimmed.to_string(),
-                mode,
-                started_at: started_at_ms,
-                ended_at: None,
-                duration_sec: None,
-                note: None,
-                created_at: now,
-                updated_at: now,
-                deleted_at: None,
-            })
+        Ok(FocusSession {
+            id,
+            task_id: task_id.map(str::to_string),
+            title: trimmed.to_string(),
+            mode,
+            started_at: started_at_ms,
+            ended_at: None,
+            duration_sec: None,
+            note: None,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
         })
     }
 
@@ -180,73 +189,83 @@ impl FocusRepo {
         min_persist_sec: u32,
         note: Option<&str>,
     ) -> Result<Option<FocusSession>> {
-        let now = Utc::now().timestamp_millis();
-
         db.with_immediate_tx(|tx| {
-            let mut session = fetch_session_row(tx, session_id)?;
-            if session.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot finish deleted focus session {session_id}"
-                )));
-            }
-            if session.ended_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "focus session {session_id} is already finished"
-                )));
-            }
-            if ended_at_ms < session.started_at {
-                return Err(DidaError::Validation(format!(
-                    "ended_at ({ended_at_ms}) cannot be before started_at ({})",
-                    session.started_at
-                )));
-            }
+            Self::finish_in_tx(db, tx, session_id, ended_at_ms, min_persist_sec, note)
+        })
+    }
 
-            let duration_sec = (ended_at_ms - session.started_at) / 1000;
-            let hlc = db.next_hlc();
+    pub fn finish_in_tx(
+        db: &DidaDb,
+        tx: &Transaction<'_>,
+        session_id: &str,
+        ended_at_ms: i64,
+        min_persist_sec: u32,
+        note: Option<&str>,
+    ) -> Result<Option<FocusSession>> {
+        let now = Utc::now().timestamp_millis();
+        let mut session = fetch_session_row(tx, session_id)?;
+        if session.deleted_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "cannot finish deleted focus session {session_id}"
+            )));
+        }
+        if session.ended_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "focus session {session_id} is already finished"
+            )));
+        }
+        if ended_at_ms < session.started_at {
+            return Err(DidaError::Validation(format!(
+                "ended_at ({ended_at_ms}) cannot be before started_at ({})",
+                session.started_at
+            )));
+        }
 
-            if duration_sec < i64::from(min_persist_sec) {
-                tx.execute(
-                    "UPDATE focus_sessions SET deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![hlc, now, session_id],
-                )?;
-                let patch = json!({
-                    "deleted_at": hlc,
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(
-                    tx,
-                    db.device_id(),
-                    hlc,
-                    "focus_session",
-                    session_id,
-                    &patch,
-                )?;
-                return Ok(None);
-            }
+        let duration_sec = (ended_at_ms - session.started_at) / 1000;
+        let hlc = db.next_hlc();
 
-            session.ended_at = Some(ended_at_ms);
-            session.duration_sec = Some(duration_sec);
-            session.note = note.map(str::to_string);
-            session.updated_at = now;
-
+        if duration_sec < i64::from(min_persist_sec) {
             tx.execute(
-                "UPDATE focus_sessions
-                 SET ended_at = ?1, duration_sec = ?2, note = ?3, updated_at = ?4
-                 WHERE id = ?5",
-                params![ended_at_ms, duration_sec, note, now, session_id],
+                "UPDATE focus_sessions SET deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![hlc, now, session_id],
             )?;
             let patch = json!({
-                "ended_at": ended_at_ms,
-                "duration_sec": duration_sec,
-                "note": note,
+                "deleted_at": hlc,
                 "updated_at": now,
             })
             .to_string();
-            DidaDb::record_sync_op(tx, db.device_id(), hlc, "focus_session", session_id, &patch)?;
+            DidaDb::record_sync_op(
+                tx,
+                db.device_id(),
+                hlc,
+                "focus_session",
+                session_id,
+                &patch,
+            )?;
+            return Ok(None);
+        }
 
-            Ok(Some(session))
+        session.ended_at = Some(ended_at_ms);
+        session.duration_sec = Some(duration_sec);
+        session.note = note.map(str::to_string);
+        session.updated_at = now;
+
+        tx.execute(
+            "UPDATE focus_sessions
+             SET ended_at = ?1, duration_sec = ?2, note = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![ended_at_ms, duration_sec, note, now, session_id],
+        )?;
+        let patch = json!({
+            "ended_at": ended_at_ms,
+            "duration_sec": duration_sec,
+            "note": note,
+            "updated_at": now,
         })
+        .to_string();
+        DidaDb::record_sync_op(tx, db.device_id(), hlc, "focus_session", session_id, &patch)?;
+
+        Ok(Some(session))
     }
 
     pub fn list_range(db: &DidaDb, from_ms: i64, to_ms: i64) -> Result<Vec<FocusSession>> {

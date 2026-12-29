@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::{NaiveTime, Utc};
 use chrono_tz::Tz;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::db::DidaDb;
@@ -349,9 +349,29 @@ impl ReminderScheduler {
         reminder_id: &str,
         dismissed_at_ms: i64,
     ) -> Result<()> {
+        db.with_immediate_tx(|tx| {
+            Self::dismiss_in_tx(
+                tx,
+                fire_key,
+                task_id,
+                occurrence_key,
+                reminder_id,
+                dismissed_at_ms,
+            )
+        })
+    }
+
+    pub fn dismiss_in_tx(
+        tx: &Transaction<'_>,
+        fire_key: &str,
+        task_id: &str,
+        occurrence_key: &str,
+        reminder_id: &str,
+        dismissed_at_ms: i64,
+    ) -> Result<()> {
         validate_fire_identity(fire_key, task_id, occurrence_key, reminder_id)?;
         // Device-local only: never allocate HLC or insert into sync_ops.
-        db.conn().execute(
+        tx.execute(
             "INSERT INTO reminder_fires (
                 fire_key, task_id, occurrence_key, reminder_id,
                 fired_at, snooze_until, dismissed_at, updated_at
