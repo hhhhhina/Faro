@@ -457,6 +457,17 @@ fn compute_task_depths(ops: &[SyncOpRecord]) -> HashMap<&str, i64> {
     depths
 }
 
+fn is_per_op_data_error(err: &crate::error::DidaError) -> bool {
+    matches!(
+        err,
+        crate::error::DidaError::Db(rusqlite::Error::SqliteFailure(ffi_err, _))
+            if matches!(
+                ffi_err.code,
+                rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TypeMismatch
+            )
+    )
+}
+
 fn apply_single_op_with_savepoint(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome> {
     tx.execute_batch("SAVEPOINT dida_sync_op;")?;
     match apply_single_op(tx, op) {
@@ -474,8 +485,10 @@ fn apply_single_op_with_savepoint(tx: &Transaction<'_>, op: &SyncOpRecord) -> Re
             let _ = tx.execute_batch(
                 "ROLLBACK TO SAVEPOINT dida_sync_op; RELEASE SAVEPOINT dida_sync_op;",
             );
-            // Constraint or datatype errors on a single malformed remote op reject only that op.
-            if matches!(err, crate::error::DidaError::Db(rusqlite::Error::SqliteFailure(_, _))) {
+            // Only per-op data/constraint errors reject a single malformed remote op.
+            // Fatal storage errors (SQLITE_FULL, SQLITE_IOERR, SQLITE_CORRUPT,
+            // SQLITE_BUSY, SQLITE_READONLY, SQLITE_NOMEM, etc.) must propagate.
+            if is_per_op_data_error(&err) {
                 Ok(OpOutcome::Rejected)
             } else {
                 Err(err)
@@ -835,20 +848,148 @@ fn record_tag_alias_and_migrate_links(
         params![losing_id, canonical_id],
     )?;
 
-    // Migrate task_tags referencing losing_id -> canonical_id and soft-delete old link.
-    tx.execute(
-        "INSERT OR IGNORE INTO task_tags (task_id, tag_id, created_at, updated_at, deleted_at)
-         SELECT task_id, ?2, created_at, updated_at, deleted_at
-         FROM task_tags
-         WHERE tag_id = ?1",
-        params![losing_id, canonical_id],
-    )?;
+    // Migrate task_tags referencing losing_id -> canonical_id while reconciling
+    // columns and merging sync_field_clocks via LWW (hlc_ts, device_id).
+    let losing_links: Vec<(String, i64, i64, Option<i64>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT task_id, created_at, updated_at, deleted_at
+             FROM task_tags
+             WHERE tag_id = ?1",
+        )?;
+        let rows = stmt
+            .query_map([losing_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    for (task_id, l_created, l_updated, l_deleted) in losing_links {
+        merge_tag_link_into_canonical(
+            tx,
+            &task_id,
+            losing_id,
+            canonical_id,
+            l_created,
+            l_updated,
+            l_deleted,
+        )?;
+    }
+
     tx.execute(
         "UPDATE task_tags
          SET deleted_at = COALESCE(deleted_at, ?2), updated_at = MAX(updated_at, ?2)
          WHERE tag_id = ?1 AND deleted_at IS NULL",
         params![losing_id, ts],
     )?;
+    Ok(())
+}
+
+fn read_field_clock(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+    field_name: &str,
+) -> Result<Option<(i64, String)>> {
+    tx.query_row(
+        "SELECT hlc_ts, device_id FROM sync_field_clocks
+         WHERE entity_type = ?1 AND entity_id = ?2 AND field_name = ?3",
+        params![entity_type, entity_id, field_name],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn merge_tag_link_into_canonical(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    losing_id: &str,
+    canonical_id: &str,
+    l_created: i64,
+    l_updated: i64,
+    l_deleted: Option<i64>,
+) -> Result<()> {
+    let losing_entity_id = format!("{task_id}:{losing_id}");
+    let canonical_entity_id = format!("{task_id}:{canonical_id}");
+
+    let existing: Option<(i64, i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT created_at, updated_at, deleted_at
+             FROM task_tags
+             WHERE task_id = ?1 AND tag_id = ?2",
+            params![task_id, canonical_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let losing_clocks: Vec<(String, i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT field_name, hlc_ts, device_id
+             FROM sync_field_clocks
+             WHERE entity_type = 'task_tag' AND entity_id = ?1",
+        )?;
+        let rows = stmt
+            .query_map([losing_entity_id.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    match existing {
+        None => {
+            tx.execute(
+                "INSERT INTO task_tags (task_id, tag_id, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![task_id, canonical_id, l_created, l_updated, l_deleted],
+            )?;
+        }
+        Some((mut c_created, mut c_updated, mut c_deleted)) => {
+            let losing_wins = |field: &str, fallback: bool| -> Result<bool> {
+                let lc = losing_clocks
+                    .iter()
+                    .find(|(name, _, _)| name == field)
+                    .map(|(_, hlc, dev)| (*hlc, dev.as_str()));
+                let cc = read_field_clock(tx, "task_tag", &canonical_entity_id, field)?;
+                Ok(match (lc, cc.as_ref().map(|(h, d)| (*h, d.as_str()))) {
+                    (Some(l), Some(c)) => l > c,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => fallback,
+                })
+            };
+
+            if losing_wins("created_at", l_created < c_created)? {
+                c_created = l_created;
+            }
+            if losing_wins("updated_at", l_updated > c_updated)? {
+                c_updated = l_updated;
+            }
+            if losing_wins("deleted_at", l_updated > c_updated)? {
+                c_deleted = l_deleted;
+            }
+
+            tx.execute(
+                "UPDATE task_tags
+                 SET created_at = ?1, updated_at = ?2, deleted_at = ?3
+                 WHERE task_id = ?4 AND tag_id = ?5",
+                params![c_created, c_updated, c_deleted, task_id, canonical_id],
+            )?;
+        }
+    }
+
+    for (field_name, hlc_ts, device_id) in losing_clocks {
+        upsert_field_clock(
+            tx,
+            "task_tag",
+            &canonical_entity_id,
+            &field_name,
+            hlc_ts,
+            &device_id,
+        )?;
+    }
+
     Ok(())
 }
 
@@ -1820,5 +1961,356 @@ mod tests {
         assert_eq!(dev_remote.len(), 1);
         assert_eq!(dev_remote[0].op_id, "op-old-hlc");
         assert_eq!(dev_rem_cur, latest);
+    }
+
+    #[test]
+    fn savepoint_propagates_fatal_sqlite_errors_and_rejects_only_data_errors() {
+        use crate::error::DidaError;
+        use rusqlite::ErrorCode;
+
+        let mk_ffi_err = |raw_code: std::ffi::c_int| {
+            DidaError::Db(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(raw_code),
+                None,
+            ))
+        };
+        assert!(is_per_op_data_error(&mk_ffi_err(rusqlite::ffi::SQLITE_CONSTRAINT)));
+        assert!(is_per_op_data_error(&mk_ffi_err(rusqlite::ffi::SQLITE_MISMATCH)));
+        for fatal in [
+            rusqlite::ffi::SQLITE_FULL,
+            rusqlite::ffi::SQLITE_IOERR,
+            rusqlite::ffi::SQLITE_CORRUPT,
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_READONLY,
+            rusqlite::ffi::SQLITE_NOMEM,
+        ] {
+            assert!(
+                !is_per_op_data_error(&mk_ffi_err(fatal)),
+                "fatal sqlite code {fatal} must not be swallowed as per-op rejection"
+            );
+        }
+
+        // End-to-end: ConstraintViolation rejects only the bad op; valid sibling commits.
+        let db = DidaDb::open_in_memory().unwrap();
+        let bad_priority = mk_op(
+            "op-bad-priority",
+            "dev-b",
+            "task",
+            "t-bad",
+            json!({
+                "id": "t-bad",
+                "title": "Bad priority",
+                "notes_md": "",
+                "priority": 99,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 100,
+                "updated_at": 100,
+                "deleted_at": null
+            }),
+            100,
+        );
+        let good_task = mk_op(
+            "op-good-task",
+            "dev-b",
+            "task",
+            "t-good",
+            json!({
+                "id": "t-good",
+                "title": "Valid",
+                "notes_md": "",
+                "priority": 1,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 101,
+                "updated_at": 101,
+                "deleted_at": null
+            }),
+            101,
+        );
+        let rep = SyncEngine::apply_remote_ops(&db, &[bad_priority, good_task]).unwrap();
+        assert_eq!(rep.applied, 1);
+        assert_eq!(rep.rejected_ops, 1);
+        assert!(TaskRepo::get(&db, "t-good").is_ok());
+        assert!(TaskRepo::get(&db, "t-bad").is_err());
+
+        // End-to-end: SQLITE_READONLY (PRAGMA query_only = ON) MUST propagate as Err.
+        let ro_db = DidaDb::open_in_memory().unwrap();
+        ro_db.conn().execute_batch("PRAGMA query_only = ON;").unwrap();
+        let ro_op = mk_op(
+            "op-ro",
+            "dev-b",
+            "task",
+            "t-ro",
+            json!({
+                "id": "t-ro",
+                "title": "Should fail",
+                "notes_md": "",
+                "priority": 0,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 100,
+                "updated_at": 100,
+                "deleted_at": null
+            }),
+            100,
+        );
+        let err = SyncEngine::apply_remote_ops(&ro_db, &[ro_op]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DidaError::Db(rusqlite::Error::SqliteFailure(ffi_err, _))
+                    if ffi_err.code == ErrorCode::ReadOnly
+            ),
+            "expected SQLITE_READONLY propagation, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn tag_alias_migration_merges_field_clocks_and_preserves_newer_task_tag_state() {
+        // Part 1: Cross-device tag collision where canonical tag has an older tombstone (hlc=200)
+        // and losing tag has a newer active link (hlc=300), followed by a stale delete (hlc=250).
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+
+        let task_op = mk_op(
+            "op-shared-task",
+            "dev-0",
+            "task",
+            "t-shared",
+            json!({
+                "id": "t-shared",
+                "title": "Shared",
+                "notes_md": "",
+                "priority": 0,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 50,
+                "updated_at": 50,
+                "deleted_at": null
+            }),
+            50,
+        );
+        let ops_a = vec![
+            task_op.clone(),
+            mk_op(
+                "op-tag-a",
+                "dev-a",
+                "tag",
+                "aaa-work",
+                json!({ "id": "aaa-work", "name": "work", "color": "#111111", "created_at": 100, "updated_at": 100, "deleted_at": null }),
+                100,
+            ),
+            mk_op(
+                "op-tt-a-create",
+                "dev-a",
+                "task_tag",
+                "t-shared:aaa-work",
+                json!({ "task_id": "t-shared", "tag_id": "aaa-work", "created_at": 101, "updated_at": 101, "deleted_at": null }),
+                101,
+            ),
+            mk_op(
+                "op-tt-a-del",
+                "dev-a",
+                "task_tag",
+                "t-shared:aaa-work",
+                json!({ "task_id": "t-shared", "tag_id": "aaa-work", "updated_at": 200, "deleted_at": 200 }),
+                200,
+            ),
+        ];
+        let ops_b = vec![
+            task_op,
+            mk_op(
+                "op-tag-b",
+                "dev-b",
+                "tag",
+                "bbb-work",
+                json!({ "id": "bbb-work", "name": "work", "color": "#222222", "created_at": 100, "updated_at": 100, "deleted_at": null }),
+                100,
+            ),
+            mk_op(
+                "op-tt-b-active",
+                "dev-b",
+                "task_tag",
+                "t-shared:bbb-work",
+                json!({ "task_id": "t-shared", "tag_id": "bbb-work", "created_at": 300, "updated_at": 300, "deleted_at": null }),
+                300,
+            ),
+        ];
+
+        SyncEngine::apply_remote_ops(&db_a, &ops_a).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &ops_b).unwrap();
+
+        let (all_a, _) = SyncEngine::list_ops_since(&db_a, 0, 100).unwrap();
+        let (all_b, _) = SyncEngine::list_ops_since(&db_b, 0, 100).unwrap();
+        SyncEngine::apply_remote_ops(&db_a, &all_b).unwrap();
+        SyncEngine::apply_remote_ops(&db_b, &all_a).unwrap();
+
+        // Stale delete arriving after convergence MUST lose to (300, "dev-b") on BOTH devices.
+        let stale_del = mk_op(
+            "op-tt-stale-del",
+            "dev-c",
+            "task_tag",
+            "t-shared:bbb-work",
+            json!({ "task_id": "t-shared", "tag_id": "bbb-work", "updated_at": 250, "deleted_at": 250 }),
+            250,
+        );
+        let rep_a_stale = SyncEngine::apply_remote_ops(&db_a, &[stale_del.clone()]).unwrap();
+        let rep_b_stale = SyncEngine::apply_remote_ops(&db_b, &[stale_del]).unwrap();
+        assert_eq!(rep_a_stale.ignored_stale_fields, 4);
+        assert_eq!(rep_b_stale.ignored_stale_fields, 4);
+
+        for (label, db) in [("A", &db_a), ("B", &db_b)] {
+            let (updated_at, deleted_at): (i64, Option<i64>) = db
+                .conn()
+                .query_row(
+                    "SELECT updated_at, deleted_at FROM task_tags WHERE task_id = 't-shared' AND tag_id = 'aaa-work'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((updated_at, deleted_at), (300, None), "device {label}");
+
+            let del_clock: (i64, String) = db
+                .conn()
+                .query_row(
+                    "SELECT hlc_ts, device_id FROM sync_field_clocks
+                     WHERE entity_type = 'task_tag' AND entity_id = 't-shared:aaa-work' AND field_name = 'deleted_at'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(del_clock, (300, "dev-b".to_string()), "device {label}");
+        }
+
+        // Part 2: In-place conflict inside record_tag_alias_and_migrate_links where BOTH
+        // task_tags(t-local, aaa-tag) (older tombstone hlc=200) and task_tags(t-local, bbb-tag)
+        // (newer active link hlc=300) already exist before aaa-tag is renamed to collide.
+        let db_local = DidaDb::open_in_memory().unwrap();
+        SyncEngine::apply_remote_ops(
+            &db_local,
+            &[
+                mk_op(
+                    "op-l-task",
+                    "dev-0",
+                    "task",
+                    "t-local",
+                    json!({
+                        "id": "t-local",
+                        "title": "Local",
+                        "notes_md": "",
+                        "priority": 0,
+                        "status": "todo",
+                        "is_all_day": false,
+                        "depth": 0,
+                        "sort_order": 0,
+                        "created_at": 10,
+                        "updated_at": 10,
+                        "deleted_at": null
+                    }),
+                    10,
+                ),
+                mk_op(
+                    "op-l-tag-a",
+                    "dev-a",
+                    "tag",
+                    "aaa-tag",
+                    json!({ "id": "aaa-tag", "name": "work-old", "created_at": 100, "updated_at": 100, "deleted_at": null }),
+                    100,
+                ),
+                mk_op(
+                    "op-l-tag-b",
+                    "dev-b",
+                    "tag",
+                    "bbb-tag",
+                    json!({ "id": "bbb-tag", "name": "work", "created_at": 100, "updated_at": 100, "deleted_at": null }),
+                    100,
+                ),
+                mk_op(
+                    "op-l-tt-a-del",
+                    "dev-a",
+                    "task_tag",
+                    "t-local:aaa-tag",
+                    json!({ "task_id": "t-local", "tag_id": "aaa-tag", "created_at": 100, "updated_at": 200, "deleted_at": 200 }),
+                    200,
+                ),
+                mk_op(
+                    "op-l-tt-b-live",
+                    "dev-b",
+                    "task_tag",
+                    "t-local:bbb-tag",
+                    json!({ "task_id": "t-local", "tag_id": "bbb-tag", "created_at": 150, "updated_at": 300, "deleted_at": null }),
+                    300,
+                ),
+            ],
+        )
+        .unwrap();
+
+        // Now rename aaa-tag -> "work", colliding with active bbb-tag; aaa-tag wins canonical ID.
+        SyncEngine::apply_remote_ops(
+            &db_local,
+            &[mk_op(
+                "op-l-rename-collide",
+                "dev-a",
+                "tag",
+                "aaa-tag",
+                json!({ "name": "work", "updated_at": 350 }),
+                350,
+            )],
+        )
+        .unwrap();
+
+        let (created_at, updated_at, deleted_at): (i64, i64, Option<i64>) = db_local
+            .conn()
+            .query_row(
+                "SELECT created_at, updated_at, deleted_at FROM task_tags WHERE task_id = 't-local' AND tag_id = 'aaa-tag'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((created_at, updated_at, deleted_at), (150, 300, None));
+
+        let clock_row: (i64, String) = db_local
+            .conn()
+            .query_row(
+                "SELECT hlc_ts, device_id FROM sync_field_clocks
+                 WHERE entity_type = 'task_tag' AND entity_id = 't-local:aaa-tag' AND field_name = 'deleted_at'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(clock_row, (300, "dev-b".to_string()));
+
+        // A subsequent stale delete (hlc=250) on canonical tag must be ignored.
+        let stale_local = SyncEngine::apply_remote_ops(
+            &db_local,
+            &[mk_op(
+                "op-l-stale-del",
+                "dev-c",
+                "task_tag",
+                "t-local:aaa-tag",
+                json!({ "task_id": "t-local", "tag_id": "aaa-tag", "updated_at": 250, "deleted_at": 250 }),
+                250,
+            )],
+        )
+        .unwrap();
+        assert_eq!(stale_local.ignored_stale_fields, 4);
+        let still_active: Option<i64> = db_local
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM task_tags WHERE task_id = 't-local' AND tag_id = 'aaa-tag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still_active, None);
     }
 }
