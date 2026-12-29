@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,7 +15,7 @@ import {
   type Task,
 } from "../../lib/api";
 import { useAppStore } from "../../stores/appStore";
-import { SPRING_SNAPPY } from "../MotionPrimitives";
+import { DeskCalendarFlip, SPRING_SNAPPY } from "../MotionPrimitives";
 import { HabitStrip } from "./HabitStrip";
 import { MonthGrid } from "./MonthGrid";
 import { WeekTimeline } from "./WeekTimeline";
@@ -50,6 +50,12 @@ const MODE_OPTIONS: Array<{ key: CalendarMode; label: string }> = [
   { key: "month", label: "月" },
 ];
 
+const MODE_ORDER: Record<CalendarMode, number> = {
+  day: 0,
+  week: 1,
+  month: 2,
+};
+
 export function CalendarView({
   initialMode = "week",
   initialDate,
@@ -63,6 +69,13 @@ export function CalendarView({
 
   const [mode, setMode] = useState<CalendarMode>(initialMode);
   const [anchorDate, setAnchorDate] = useState<string>(initialDate ?? todayDate);
+  const [flipDirection, setFlipDirection] = useState<-1 | 1>(1);
+
+  useEffect(() => {
+    if (initialDate) {
+      setAnchorDate(initialDate);
+    }
+  }, [initialDate]);
   const [selectedMonthDate, setSelectedMonthDate] = useState<string | null>(null);
   const [showActual, setShowActual] = useState(false);
   const [showHabitStrip, setShowHabitStrip] = useState(false);
@@ -185,6 +198,7 @@ export function CalendarView({
   const habitStripItems = calendarData.habit_strips[habitStripDate] ?? [];
 
   function handleNavigate(direction: -1 | 1) {
+    setFlipDirection(direction);
     if (mode === "day") {
       setAnchorDate((d) => addDays(d, direction));
     } else if (mode === "week") {
@@ -196,6 +210,7 @@ export function CalendarView({
   }
 
   function handleJumpToday() {
+    setFlipDirection(todayDate < anchorDate ? -1 : 1);
     setAnchorDate(todayDate);
     if (mode === "month") {
       setSelectedMonthDate(todayDate);
@@ -203,6 +218,7 @@ export function CalendarView({
   }
 
   function handleModeChange(next: CalendarMode) {
+    setFlipDirection(MODE_ORDER[next] < MODE_ORDER[mode] ? -1 : 1);
     setMode(next);
     if (next !== "month") {
       setSelectedMonthDate(null);
@@ -546,47 +562,42 @@ export function CalendarView({
         />
       )}
 
-      {/* Main calendar canvas */}
+      {/* Main calendar canvas with desk-calendar page flip */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={mode}
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
-            className="h-full w-full"
-          >
-            {mode === "month" ? (
-              <MonthGrid
-                anchorDate={anchorDate}
-                todayDate={todayDate}
-                selectedDate={activeMonthSelectedDate}
-                showLunar={showLunar}
-                scheduledItems={calendarData.scheduled_items}
-                allDayItems={calendarData.all_day_items}
-                taskMap={taskMap}
-                onSelectDate={setSelectedMonthDate}
-                onSelectTask={handleSelectTask}
-              />
-            ) : (
-              <WeekTimeline
-                mode={mode}
-                dates={visibleDates}
-                scheduledItems={calendarData.scheduled_items}
-                allDayItems={calendarData.all_day_items}
-                focusSessions={calendarData.focus_sessions}
-                taskMap={taskMap}
-                showActual={showActual}
-                todayDate={todayDate}
-                onSelectTask={handleSelectTask}
-                onCreateTimeblock={handleCreateTimeblock}
-                onMoveOrResizeBlock={handleMoveOrResizeBlock}
-                onToggleComplete={handleToggleComplete}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
+        <DeskCalendarFlip
+          flipKey={`${mode}:${rangeFrom}`}
+          direction={flipDirection}
+          className="h-full w-full"
+        >
+          {mode === "month" ? (
+            <MonthGrid
+              anchorDate={anchorDate}
+              todayDate={todayDate}
+              selectedDate={activeMonthSelectedDate}
+              showLunar={showLunar}
+              scheduledItems={calendarData.scheduled_items}
+              allDayItems={calendarData.all_day_items}
+              taskMap={taskMap}
+              onSelectDate={setSelectedMonthDate}
+              onSelectTask={handleSelectTask}
+            />
+          ) : (
+            <WeekTimeline
+              mode={mode}
+              dates={visibleDates}
+              scheduledItems={calendarData.scheduled_items}
+              allDayItems={calendarData.all_day_items}
+              focusSessions={calendarData.focus_sessions}
+              taskMap={taskMap}
+              showActual={showActual}
+              todayDate={todayDate}
+              onSelectTask={handleSelectTask}
+              onCreateTimeblock={handleCreateTimeblock}
+              onMoveOrResizeBlock={handleMoveOrResizeBlock}
+              onToggleComplete={handleToggleComplete}
+            />
+          )}
+        </DeskCalendarFlip>
       </div>
     </section>
   );

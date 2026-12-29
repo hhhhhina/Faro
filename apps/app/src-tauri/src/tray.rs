@@ -27,9 +27,6 @@ pub fn format_ongoing_tooltip(titles: &[String]) -> String {
 
 pub fn widget_kind_from_menu_id(id: &str) -> Option<&'static str> {
     match id {
-        "widget-today" => Some("today"),
-        "widget-calendar" => Some("calendar"),
-        "widget-habits" => Some("habits"),
         "widget-capsule" => Some("capsule"),
         _ => None,
     }
@@ -76,30 +73,6 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
     )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
-    let widget_today = CheckMenuItem::with_id(
-        app,
-        "widget-today",
-        "今日待办小部件",
-        true,
-        windows::is_widget_open(app, "today"),
-        None::<&str>,
-    )?;
-    let widget_calendar = CheckMenuItem::with_id(
-        app,
-        "widget-calendar",
-        "日历小部件",
-        true,
-        windows::is_widget_open(app, "calendar"),
-        None::<&str>,
-    )?;
-    let widget_habits = CheckMenuItem::with_id(
-        app,
-        "widget-habits",
-        "习惯打卡小部件",
-        true,
-        windows::is_widget_open(app, "habits"),
-        None::<&str>,
-    )?;
     let widget_capsule = CheckMenuItem::with_id(
         app,
         "widget-capsule",
@@ -122,9 +95,6 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
             &open_main,
             &quick_capture,
             &sep1,
-            &widget_today,
-            &widget_calendar,
-            &widget_habits,
             &widget_capsule,
             &sep2,
             &autostart_item,
@@ -134,9 +104,6 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
     )?;
 
     let mut widget_items = HashMap::new();
-    widget_items.insert("today", widget_today);
-    widget_items.insert("calendar", widget_calendar);
-    widget_items.insert("habits", widget_habits);
     widget_items.insert("capsule", widget_capsule);
 
     app.manage(TrayMenuState {
@@ -240,9 +207,9 @@ mod tests {
         assert!(!resolve_check_state_after_toggle(Err("boom"), false));
         assert!(resolve_check_state_after_toggle(Err("boom"), true));
 
-        assert_eq!(widget_kind_from_menu_id("widget-today"), Some("today"));
-        assert_eq!(widget_kind_from_menu_id("widget-calendar"), Some("calendar"));
-        assert_eq!(widget_kind_from_menu_id("widget-habits"), Some("habits"));
+        assert_eq!(widget_kind_from_menu_id("widget-today"), None);
+        assert_eq!(widget_kind_from_menu_id("widget-calendar"), None);
+        assert_eq!(widget_kind_from_menu_id("widget-habits"), None);
         assert_eq!(widget_kind_from_menu_id("widget-capsule"), Some("capsule"));
         assert_eq!(widget_kind_from_menu_id("autostart"), None);
     }

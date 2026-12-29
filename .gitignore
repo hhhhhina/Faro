@@ -14,6 +14,8 @@ dist-ssr/
 apps/app/src-tauri/target/
 apps/app/src-tauri/gen/schemas/
 apps/app/src-tauri/gen/android/app/build/
+apps/app/src-tauri/gen/android/app/src/main/jniLibs/
+apps/app/src-tauri/gen/android/app/src/main/assets/
 apps/app/src-tauri/gen/android/.gradle/
 apps/app/src-tauri/gen/android/local.properties
 *.apk

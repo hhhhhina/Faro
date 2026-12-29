@@ -1,18 +1,35 @@
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(desktop)]
 use std::thread::{self, JoinHandle};
+#[cfg(desktop)]
 use std::time::Duration;
 
+#[cfg(desktop)]
 use chrono::Utc;
+#[cfg(desktop)]
 use tauri::{AppHandle, Manager};
+#[cfg(not(desktop))]
+use tauri::AppHandle;
 
-use dida_core::{DidaDb, DueReminder, HolidayCalendar, ReminderMode, ReminderScheduler};
+#[cfg(desktop)]
+use dida_core::{
+    DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb, DueReminder, HolidayCalendar,
+    ReminderMode, ReminderScheduler,
+};
+#[cfg(not(desktop))]
+use dida_core::{DeviceReminderPolicy, DidaDb, DueReminder, ReminderMode};
 
 use crate::commands::AppState;
+#[cfg(desktop)]
 use crate::{desktop_win, tray, windows};
 
+#[cfg(desktop)]
 const POLL_INTERVAL_SECS: u64 = 15;
+#[cfg(desktop)]
 const SLEEP_SLICE: Duration = Duration::from_millis(250);
+#[cfg(desktop)]
 const LOOKBACK_MS: i64 = 5 * 60 * 1000;
 
 pub fn should_spawn_background_daemons_from_val(val: Option<&str>) -> bool {
@@ -94,7 +111,10 @@ pub fn remove_ongoing_and_refresh_tooltip(app: &AppHandle, state: &AppState, fir
         Err(_) => None,
     };
     if let Some(titles) = updated_titles {
+        #[cfg(desktop)]
         tray::update_ongoing_tooltip(app, &titles);
+        #[cfg(not(desktop))]
+        let _ = (app, titles);
     }
 }
 
@@ -115,15 +135,20 @@ pub fn prune_ongoing_for_task(
         Err(_) => None,
     };
     if let Some(titles) = updated_titles {
+        #[cfg(desktop)]
         tray::update_ongoing_tooltip(app, &titles);
+        #[cfg(not(desktop))]
+        let _ = (app, titles);
     }
 }
 
+#[cfg(desktop)]
 pub struct ReminderWorker {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
+#[cfg(desktop)]
 impl ReminderWorker {
     pub fn start(app: AppHandle, db: Arc<DidaDb>, cal: Arc<HolidayCalendar>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -182,43 +207,95 @@ impl ReminderWorker {
     }
 }
 
+#[cfg(desktop)]
 impl Drop for ReminderWorker {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
+pub fn apply_device_reminder_policy(
+    policy: DeviceReminderPolicy,
+    due: &DueReminder,
+) -> Option<DueReminder> {
+    match policy {
+        DeviceReminderPolicy::Silent => None,
+        DeviceReminderPolicy::SoftOnly => {
+            let mut adjusted = due.clone();
+            if adjusted.mode == ReminderMode::Strong || adjusted.escalated_strong {
+                adjusted.mode = ReminderMode::Soft;
+                adjusted.escalated_strong = false;
+            }
+            Some(adjusted)
+        }
+        DeviceReminderPolicy::All => Some(due.clone()),
+    }
+}
+
+pub fn should_skip_soft_over_strong(
+    existing_active: Option<&DueReminder>,
+    alert_window_open: bool,
+    incoming: &DueReminder,
+) -> bool {
+    if !alert_window_open {
+        return false;
+    }
+    let incoming_is_soft = incoming.mode == ReminderMode::Soft && !incoming.escalated_strong;
+    let existing_is_strong = existing_active
+        .is_some_and(|active| active.mode == ReminderMode::Strong || active.escalated_strong);
+    incoming_is_soft && existing_is_strong
+}
+
+#[cfg(desktop)]
+fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut guard) = state.active_alert.lock() {
+            let alert_window_open = app
+                .get_webview_window(windows::ALERT_WINDOW_LABEL)
+                .is_some();
+            if should_skip_soft_over_strong(guard.as_ref(), alert_window_open, due) {
+                return;
+            }
+            *guard = Some(due.clone());
+        }
+    }
+    let app_for_ui = app.clone();
+    let db_for_ui = Arc::clone(db);
+    let due_for_ui = due.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if let Err(open_err) = windows::open_reminder_alert(&app_for_ui, &db_for_ui, &due_for_ui) {
+            eprintln!("[dida-app] warning: failed to open reminder alert window: {open_err}");
+        }
+    }) {
+        eprintln!("[dida-app] warning: failed to dispatch reminder alert to main thread: {err}");
+    }
+}
+
+#[cfg(desktop)]
 pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
-    match due.mode {
+    let policy = DeviceReminderPolicyRepo::load(db).unwrap_or(DeviceReminderPolicy::All);
+    let Some(effective_due) = apply_device_reminder_policy(policy, due) else {
+        return;
+    };
+
+    match effective_due.mode {
         ReminderMode::Soft => {
-            desktop_win::show_windows_toast("DidaLike 提醒", &due.title);
+            desktop_win::show_windows_toast("DidaLike 提醒", &effective_due.title);
+            open_alert_window(app, db, &effective_due);
         }
         ReminderMode::Strong => {
-            if let Some(state) = app.try_state::<AppState>() {
-                if let Ok(mut guard) = state.active_alert.lock() {
-                    *guard = Some(due.clone());
-                }
-            }
-            let app_for_ui = app.clone();
-            let db_for_ui = Arc::clone(db);
-            let due_for_ui = due.clone();
-            if let Err(err) = app.run_on_main_thread(move || {
-                if let Err(open_err) =
-                    windows::open_strong_alert(&app_for_ui, &db_for_ui, &due_for_ui)
-                {
-                    eprintln!("[dida-app] warning: failed to open strong alert window: {open_err}");
-                }
-            }) {
-                eprintln!("[dida-app] warning: failed to dispatch strong alert to main thread: {err}");
-            }
+            open_alert_window(app, db, &effective_due);
         }
         ReminderMode::Ongoing => {
             let updated_titles = app.try_state::<AppState>().and_then(|state| {
                 let mut guard = state.ongoing_reminders.lock().ok()?;
-                if due.fire_key.starts_with("test::") {
-                    guard.replace_test_entry(due.fire_key.clone(), due.title.clone());
+                if effective_due.fire_key.starts_with("test::") {
+                    guard.replace_test_entry(
+                        effective_due.fire_key.clone(),
+                        effective_due.title.clone(),
+                    );
                     Some(guard.titles())
-                } else if guard.upsert(due.fire_key.clone(), due.title.clone()) {
+                } else if guard.upsert(effective_due.fire_key.clone(), effective_due.title.clone()) {
                     Some(guard.titles())
                 } else {
                     None
@@ -236,26 +313,36 @@ pub fn trigger_test_reminder(
     db: &Arc<DidaDb>,
     mode: ReminderMode,
 ) -> Result<(), String> {
-    let now_ms = Utc::now().timestamp_millis();
-    let mode_tag = match mode {
-        ReminderMode::Soft => "soft",
-        ReminderMode::Strong => "strong",
-        ReminderMode::Ongoing => "ongoing",
-    };
-    let sample = DueReminder {
-        fire_key: format!("test::{mode_tag}::{now_ms}"),
-        task_id: format!("test-task-{mode_tag}"),
-        occurrence_key: "test".to_string(),
-        reminder_id: format!("test-reminder-{mode_tag}"),
-        title: "测试提醒：站起来活动一下，喝杯水".to_string(),
-        mode,
-        fire_at_ms: now_ms,
-        start_at: Some(now_ms),
-        start_date: None,
-        is_all_day: false,
-    };
-    dispatch_due_reminder(app, db, &sample);
-    Ok(())
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, db, mode);
+        return Ok(());
+    }
+    #[cfg(desktop)]
+    {
+        let now_ms = Utc::now().timestamp_millis();
+        let mode_tag = match mode {
+            ReminderMode::Soft => "soft",
+            ReminderMode::Strong => "strong",
+            ReminderMode::Ongoing => "ongoing",
+        };
+        let sample = DueReminder {
+            fire_key: format!("test::{mode_tag}::{now_ms}"),
+            task_id: format!("test-task-{mode_tag}"),
+            occurrence_key: "test".to_string(),
+            reminder_id: format!("test-reminder-{mode_tag}"),
+            title: "测试提醒：站起来活动一下，喝杯水".to_string(),
+            mode,
+            fire_at_ms: now_ms,
+            start_at: Some(now_ms),
+            start_date: None,
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+        dispatch_due_reminder(app, db, &sample);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -322,5 +409,89 @@ mod tests {
         assert!(tracker.remove_by_task("t1", None));
         assert!(!tracker.remove_by_task("t1", None));
         assert_eq!(tracker.titles(), vec!["无关任务"]);
+    }
+
+    #[test]
+    fn apply_device_reminder_policy_handles_all_soft_only_and_silent() {
+        let strong = DueReminder {
+            fire_key: "t1::2026-12-25::r1".into(),
+            task_id: "t1".into(),
+            occurrence_key: "2026-12-25".into(),
+            reminder_id: "r1".into(),
+            title: "站会".into(),
+            mode: ReminderMode::Strong,
+            fire_at_ms: 1_700_000_000_000,
+            start_at: Some(1_700_000_000_000),
+            start_date: Some("2026-12-25".into()),
+            is_all_day: false,
+            snooze_count: 1,
+            escalated_strong: true,
+        };
+
+        let all = apply_device_reminder_policy(DeviceReminderPolicy::All, &strong)
+            .expect("All must emit reminder");
+        assert_eq!(all.mode, ReminderMode::Strong);
+        assert!(all.escalated_strong);
+        assert_eq!(all.snooze_count, 1);
+
+        let soft_only = apply_device_reminder_policy(DeviceReminderPolicy::SoftOnly, &strong)
+            .expect("SoftOnly must emit downgraded soft reminder");
+        assert_eq!(soft_only.mode, ReminderMode::Soft);
+        assert!(!soft_only.escalated_strong);
+        assert_eq!(soft_only.snooze_count, 1);
+
+        assert!(apply_device_reminder_policy(DeviceReminderPolicy::Silent, &strong).is_none());
+    }
+
+    #[test]
+    fn soft_alert_does_not_replace_active_strong_alert() {
+        let strong = DueReminder {
+            fire_key: "t1::2026-12-29::r1".into(),
+            task_id: "t1".into(),
+            occurrence_key: "2026-12-29".into(),
+            reminder_id: "r1".into(),
+            title: "重要强提醒".into(),
+            mode: ReminderMode::Strong,
+            fire_at_ms: 1_700_000_000_000,
+            start_at: Some(1_700_000_000_000),
+            start_date: Some("2026-12-29".into()),
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+        let escalated = DueReminder {
+            mode: ReminderMode::Soft,
+            escalated_strong: true,
+            ..strong.clone()
+        };
+        let soft = DueReminder {
+            fire_key: "t2::2026-12-29::r2".into(),
+            task_id: "t2".into(),
+            occurrence_key: "2026-12-29".into(),
+            reminder_id: "r2".into(),
+            title: "普通轻提醒".into(),
+            mode: ReminderMode::Soft,
+            fire_at_ms: 1_700_000_001_000,
+            start_at: Some(1_700_000_001_000),
+            start_date: Some("2026-12-29".into()),
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+        };
+
+        // Incoming soft alert must NOT silence/overwrite an open strong or escalated-strong alert.
+        assert!(should_skip_soft_over_strong(Some(&strong), true, &soft));
+        assert!(should_skip_soft_over_strong(Some(&escalated), true, &soft));
+
+        // If the alert window is already closed, soft alert may open cleanly.
+        assert!(!should_skip_soft_over_strong(Some(&strong), false, &soft));
+
+        // Incoming strong or escalated alert may replace an active strong alert.
+        assert!(!should_skip_soft_over_strong(Some(&strong), true, &strong));
+        assert!(!should_skip_soft_over_strong(Some(&strong), true, &escalated));
+
+        // Incoming soft or strong alert may replace an active soft alert.
+        assert!(!should_skip_soft_over_strong(Some(&soft), true, &soft));
+        assert!(!should_skip_soft_over_strong(Some(&soft), true, &strong));
     }
 }

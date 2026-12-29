@@ -36,7 +36,10 @@ pub use recurrence::{
     HolidayCalendar, LunarDate, MonthlyMode, OccurrenceCompletionResult, OccurrenceStatus,
     ProjectedOccurrence, RecurrenceEngine, RecurrenceRule,
 };
-pub use reminders::{DueReminder, ReminderScheduler};
+pub use reminders::{
+    DeviceReminderPolicy, DeviceReminderPolicyRepo, DueReminder, ReminderScheduler,
+    DEVICE_REMINDER_POLICY_META_KEY, SNOOZE_PRESET_MINUTES,
+};
 pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
@@ -60,7 +63,7 @@ pub use sync::{
     WEBDAV_INGESTED_CHUNKS_META_KEY, WS_AAD,
 };
 pub use theme::{
-    ColorMode, CornerRadius, Density, LocalAppearanceConfig, ThemeConfig, ThemePreset, ThemeRepo,
-    VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY, MAX_FONT_SCALE, MIN_FONT_SCALE,
-    THEME_CONFIG_META_KEY,
+    AmbientMode, ColorMode, CornerRadius, Density, GlassStyle, LocalAppearanceConfig, ThemeConfig,
+    ThemePreset, ThemeRepo, VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY, MAX_FONT_SCALE,
+    MIN_FONT_SCALE, THEME_CONFIG_META_KEY,
 };

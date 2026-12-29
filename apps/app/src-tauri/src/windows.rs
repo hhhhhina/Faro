@@ -1,18 +1,27 @@
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+#[cfg(desktop)]
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+#[cfg(not(desktop))]
+use tauri::{AppHandle, Emitter};
 
+#[cfg(desktop)]
 use dida_core::{DidaDb, DueReminder, ThemeRepo, WidgetStyle};
+#[cfg(not(desktop))]
+use dida_core::{DidaDb, ThemeRepo, WidgetStyle};
 
+#[cfg(desktop)]
 use crate::{desktop_win, tray};
 
+#[cfg(desktop)]
 pub const MAIN_WINDOW_LABEL: &str = "main";
-pub const TOGGLEABLE_WIDGET_KINDS: [&str; 4] = ["today", "calendar", "habits", "capsule"];
+pub const ALERT_WINDOW_LABEL: &str = "strong-alert";
+pub const TOGGLEABLE_WIDGET_KINDS: [&str; 1] = ["capsule"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetLayer {
-    Desktop,
     AlwaysOnTop,
     Spotlight,
     Alert,
@@ -48,16 +57,19 @@ pub struct WidgetRuntimeInfo {
 /// Tracks whether the application should exit when the last window (e.g., `"main"`) closes.
 /// Closing `"main"` destroys its WebView2 instance to release RAM while keeping the tray alive;
 /// only explicit tray quit flips `allow_exit` to `true`.
+#[cfg(desktop)]
 pub struct TrayLifecycle {
     allow_exit: AtomicBool,
 }
 
+#[cfg(desktop)]
 impl Default for TrayLifecycle {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(desktop)]
 impl TrayLifecycle {
     pub fn new() -> Self {
         Self {
@@ -80,36 +92,6 @@ impl TrayLifecycle {
 
 pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String> {
     match kind {
-        "today" => Ok(WidgetDescriptor {
-            kind: "today",
-            label: "widget-today",
-            url: "widget.html?kind=today",
-            title: "DidaLike · 今日待办",
-            default_width: 340,
-            default_height: 480,
-            layer: WidgetLayer::Desktop,
-            resizable: true,
-        }),
-        "calendar" => Ok(WidgetDescriptor {
-            kind: "calendar",
-            label: "widget-calendar",
-            url: "widget.html?kind=calendar",
-            title: "DidaLike · 日历",
-            default_width: 420,
-            default_height: 420,
-            layer: WidgetLayer::Desktop,
-            resizable: true,
-        }),
-        "habits" => Ok(WidgetDescriptor {
-            kind: "habits",
-            label: "widget-habits",
-            url: "widget.html?kind=habits",
-            title: "DidaLike · 习惯打卡",
-            default_width: 340,
-            default_height: 380,
-            layer: WidgetLayer::Desktop,
-            resizable: true,
-        }),
         "capsule" => Ok(WidgetDescriptor {
             kind: "capsule",
             label: "widget-capsule",
@@ -134,9 +116,9 @@ pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String>
             kind: "strong-alert",
             label: "strong-alert",
             url: "widget.html?kind=alert",
-            title: "DidaLike · 强提醒",
-            default_width: 420,
-            default_height: 260,
+            title: "DidaLike · 日程提醒",
+            default_width: 440,
+            default_height: 340,
             layer: WidgetLayer::Alert,
             resizable: false,
         }),
@@ -155,24 +137,20 @@ fn info_from_style(desc: WidgetDescriptor, style: &WidgetStyle, open: bool) -> W
         blur_px: style.blur_px,
         x: style.x,
         y: style.y,
-        width: style.width.unwrap_or(desc.default_width),
-        height: style.height.unwrap_or(desc.default_height),
+        width: if desc.layer == WidgetLayer::Alert {
+            desc.default_width
+        } else {
+            style.width.unwrap_or(desc.default_width)
+        },
+        height: if desc.layer == WidgetLayer::Alert {
+            desc.default_height
+        } else {
+            style.height.unwrap_or(desc.default_height)
+        },
     }
 }
 
-fn attach_desktop_layer(win: &WebviewWindow) {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(hwnd) = win.hwnd() {
-            desktop_win::attach_widget_to_desktop(hwnd.0 as isize);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = win;
-    }
-}
-
+#[cfg(desktop)]
 pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.show();
@@ -201,6 +179,7 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(win)
 }
 
+#[cfg(desktop)]
 pub fn is_widget_open(app: &AppHandle, kind: &str) -> bool {
     let Ok(desc) = resolve_widget_descriptor(kind) else {
         return false;
@@ -211,19 +190,27 @@ pub fn is_widget_open(app: &AppHandle, kind: &str) -> bool {
 }
 
 pub fn list_widgets_state(app: &AppHandle, db: &DidaDb) -> Result<Vec<WidgetRuntimeInfo>, String> {
-    let appearance = ThemeRepo::load_local_appearance(db).map_err(|err| err.to_string())?;
-    let default_style = WidgetStyle::default();
-    let mut items = Vec::with_capacity(TOGGLEABLE_WIDGET_KINDS.len());
-    for kind in TOGGLEABLE_WIDGET_KINDS {
-        let desc = resolve_widget_descriptor(kind)?;
-        let style = appearance.widget_styles.get(kind).unwrap_or(&default_style);
-        let open = app
-            .get_webview_window(desc.label)
-            .and_then(|win| win.is_visible().ok())
-            .unwrap_or(false);
-        items.push(info_from_style(desc, style, open));
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, db);
+        return Ok(Vec::new());
     }
-    Ok(items)
+    #[cfg(desktop)]
+    {
+        let appearance = ThemeRepo::load_local_appearance(db).map_err(|err| err.to_string())?;
+        let default_style = WidgetStyle::default();
+        let mut items = Vec::with_capacity(TOGGLEABLE_WIDGET_KINDS.len());
+        for kind in TOGGLEABLE_WIDGET_KINDS {
+            let desc = resolve_widget_descriptor(kind)?;
+            let style = appearance.widget_styles.get(kind).unwrap_or(&default_style);
+            let open = app
+                .get_webview_window(desc.label)
+                .and_then(|win| win.is_visible().ok())
+                .unwrap_or(false);
+            items.push(info_from_style(desc, style, open));
+        }
+        Ok(items)
+    }
 }
 
 pub fn open_or_toggle_widget(
@@ -240,126 +227,133 @@ pub fn open_or_toggle_widget(
         .cloned()
         .unwrap_or_default();
 
-    let existing = app.get_webview_window(desc.label);
-    let currently_open = existing
-        .as_ref()
-        .and_then(|win| win.is_visible().ok())
-        .unwrap_or(false);
-    let should_open = open.unwrap_or(!currently_open);
-
-    if !should_open {
-        if let Some(win) = existing {
-            if desc.layer == WidgetLayer::Spotlight {
-                let _ = win.hide();
-            } else {
-                let _ = win.close();
-            }
-        }
-        tray::sync_widget_check(app, desc.kind, false);
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, open);
         return Ok(info_from_style(desc, &style, false));
     }
 
-    if let Some(win) = existing {
-        let _ = win.show();
-        let _ = win.unminimize();
-        match desc.layer {
-            WidgetLayer::Desktop => {
-                attach_desktop_layer(&win);
-                let _ = win.set_ignore_cursor_events(style.locked);
+    #[cfg(desktop)]
+    {
+        let existing = app.get_webview_window(desc.label);
+        let currently_open = existing
+            .as_ref()
+            .and_then(|win| win.is_visible().ok())
+            .unwrap_or(false);
+        let should_open = open.unwrap_or(!currently_open);
+
+        if !should_open {
+            if let Some(win) = existing {
+                if desc.layer == WidgetLayer::Spotlight {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.close();
+                }
             }
-            WidgetLayer::AlwaysOnTop | WidgetLayer::Spotlight | WidgetLayer::Alert => {
+            tray::sync_widget_check(app, desc.kind, false);
+            return Ok(info_from_style(desc, &style, false));
+        }
+
+        if let Some(win) = existing {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            tray::sync_widget_check(app, desc.kind, true);
+            return Ok(info_from_style(desc, &style, true));
+        }
+
+        let (width, height) = if desc.layer == WidgetLayer::Alert {
+            (desc.default_width, desc.default_height)
+        } else {
+            (
+                style.width.unwrap_or(desc.default_width),
+                style.height.unwrap_or(desc.default_height),
+            )
+        };
+
+        let mut builder =
+            WebviewWindowBuilder::new(app, desc.label, WebviewUrl::App(desc.url.into()))
+                .title(desc.title)
+                .inner_size(f64::from(width), f64::from(height))
+                .decorations(false)
+                .transparent(true)
+                .resizable(desc.resizable)
+                .shadow(true)
+                .skip_taskbar(true)
+                .always_on_top(true);
+
+        match desc.layer {
+            WidgetLayer::Spotlight | WidgetLayer::Alert => {
+                builder = builder.center();
+            }
+            WidgetLayer::AlwaysOnTop => {
+                if let (Some(x), Some(y)) = (style.x, style.y) {
+                    builder = builder.position(f64::from(x), f64::from(y));
+                }
+            }
+        }
+
+        let win = builder
+            .build()
+            .map_err(|err| format!("failed to open widget window '{}': {err}", desc.label))?;
+
+        desktop_win::apply_soft_vibrancy(&win);
+
+        match desc.layer {
+            WidgetLayer::Spotlight => {
+                let win_for_event = win.clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        let _ = win_for_event.hide();
+                    }
+                });
                 let _ = win.set_focus();
             }
-        }
-        tray::sync_widget_check(app, desc.kind, true);
-        return Ok(info_from_style(desc, &style, true));
-    }
-
-    let width = style.width.unwrap_or(desc.default_width);
-    let height = style.height.unwrap_or(desc.default_height);
-    let always_on_top = matches!(
-        desc.layer,
-        WidgetLayer::AlwaysOnTop | WidgetLayer::Spotlight | WidgetLayer::Alert
-    );
-
-    let mut builder = WebviewWindowBuilder::new(app, desc.label, WebviewUrl::App(desc.url.into()))
-        .title(desc.title)
-        .inner_size(f64::from(width), f64::from(height))
-        .decorations(false)
-        .transparent(true)
-        .resizable(desc.resizable)
-        .shadow(desc.layer != WidgetLayer::Desktop)
-        .skip_taskbar(true)
-        .always_on_top(always_on_top);
-
-    match desc.layer {
-        WidgetLayer::Spotlight | WidgetLayer::Alert => {
-            builder = builder.center();
-        }
-        WidgetLayer::Desktop | WidgetLayer::AlwaysOnTop => {
-            if let (Some(x), Some(y)) = (style.x, style.y) {
-                builder = builder.position(f64::from(x), f64::from(y));
-            }
-        }
-    }
-
-    let win = builder
-        .build()
-        .map_err(|err| format!("failed to open widget window '{}': {err}", desc.label))?;
-
-    desktop_win::apply_soft_vibrancy(&win);
-
-    match desc.layer {
-        WidgetLayer::Desktop => {
-            attach_desktop_layer(&win);
-            if style.locked {
-                let _ = win.set_ignore_cursor_events(true);
-            }
-        }
-        WidgetLayer::Spotlight => {
-            let win_for_event = win.clone();
-            win.on_window_event(move |event| {
-                if let WindowEvent::Focused(false) = event {
-                    let _ = win_for_event.hide();
-                }
-            });
-            let _ = win.set_focus();
-        }
-        WidgetLayer::Alert => {
-            let app_for_alert = app.clone();
-            win.on_window_event(move |event| {
-                if matches!(event, WindowEvent::Destroyed) {
-                    if let Some(state) = app_for_alert.try_state::<crate::commands::AppState>() {
-                        if let Ok(mut guard) = state.active_alert.lock() {
-                            *guard = None;
+            WidgetLayer::Alert => {
+                let app_for_alert = app.clone();
+                win.on_window_event(move |event| {
+                    if matches!(event, WindowEvent::Destroyed) {
+                        if let Some(state) = app_for_alert.try_state::<crate::commands::AppState>() {
+                            if let Ok(mut guard) = state.active_alert.lock() {
+                                *guard = None;
+                            }
                         }
                     }
+                });
+                let _ = win.set_focus();
+            }
+            WidgetLayer::AlwaysOnTop => {}
+        }
+
+        if TOGGLEABLE_WIDGET_KINDS.contains(&desc.kind) {
+            let app_for_destroy = app.clone();
+            let kind_owned = desc.kind;
+            win.on_window_event(move |event| {
+                if matches!(event, WindowEvent::Destroyed) {
+                    tray::sync_widget_check(&app_for_destroy, kind_owned, false);
                 }
             });
-            let _ = win.set_focus();
         }
-        WidgetLayer::AlwaysOnTop => {}
-    }
 
-    if TOGGLEABLE_WIDGET_KINDS.contains(&desc.kind) {
-        let app_for_destroy = app.clone();
-        let kind_owned = desc.kind;
-        win.on_window_event(move |event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                tray::sync_widget_check(&app_for_destroy, kind_owned, false);
-            }
-        });
+        tray::sync_widget_check(app, desc.kind, true);
+        Ok(info_from_style(desc, &style, true))
     }
-
-    tray::sync_widget_check(app, desc.kind, true);
-    Ok(info_from_style(desc, &style, true))
 }
 
 pub fn toggle_quick_capture(app: &AppHandle, db: &DidaDb) -> Result<(), String> {
-    open_or_toggle_widget(app, db, "quick-capture", None).map(|_| ())
+    #[cfg(desktop)]
+    {
+        open_or_toggle_widget(app, db, "quick-capture", None).map(|_| ())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, db);
+        Ok(())
+    }
 }
 
-pub fn open_strong_alert(
+#[cfg(desktop)]
+pub fn open_reminder_alert(
     app: &AppHandle,
     db: &DidaDb,
     payload: &DueReminder,
@@ -385,13 +379,13 @@ pub fn set_widget_locked(
     let updated_style = style.clone();
     ThemeRepo::save_local_appearance(db, &appearance).map_err(|err| err.to_string())?;
 
-    let mut open = false;
-    if let Some(win) = app.get_webview_window(desc.label) {
-        open = win.is_visible().unwrap_or(false);
-        if desc.layer == WidgetLayer::Desktop {
-            let _ = win.set_ignore_cursor_events(locked);
-        }
-    }
+    #[cfg(desktop)]
+    let open = app
+        .get_webview_window(desc.label)
+        .and_then(|win| win.is_visible().ok())
+        .unwrap_or(false);
+    #[cfg(not(desktop))]
+    let open = false;
     let _ = app.emit("dida://widget-style-changed", desc.kind);
     Ok(info_from_style(desc, &updated_style, open))
 }
@@ -424,6 +418,7 @@ pub fn save_widget_geometry(
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
     #[test]
     fn tray_lifecycle_prevents_exit_on_main_close_and_allows_exit_only_after_explicit_quit() {
         let lifecycle = TrayLifecycle::new();
@@ -437,13 +432,11 @@ mod tests {
 
     #[test]
     fn widget_kind_maps_to_expected_label_url_and_default_dimensions() {
+        assert_eq!(TOGGLEABLE_WIDGET_KINDS, ["capsule"]);
         let cases = [
-            ("today", "widget-today", "widget.html?kind=today", 340, 480, WidgetLayer::Desktop, true),
-            ("calendar", "widget-calendar", "widget.html?kind=calendar", 420, 420, WidgetLayer::Desktop, true),
-            ("habits", "widget-habits", "widget.html?kind=habits", 340, 380, WidgetLayer::Desktop, true),
             ("capsule", "widget-capsule", "widget.html?kind=capsule", 260, 64, WidgetLayer::AlwaysOnTop, false),
             ("quick-capture", "quick-capture", "widget.html?kind=quick-capture", 560, 140, WidgetLayer::Spotlight, false),
-            ("strong-alert", "strong-alert", "widget.html?kind=alert", 420, 260, WidgetLayer::Alert, false),
+            ("strong-alert", "strong-alert", "widget.html?kind=alert", 440, 340, WidgetLayer::Alert, false),
         ];
 
         for (kind, label, url, w, h, layer, resizable) in cases {
@@ -457,6 +450,11 @@ mod tests {
             assert_eq!(desc.resizable, resizable);
         }
 
-        assert!(resolve_widget_descriptor("unknown").is_err());
+        for removed in ["today", "calendar", "habits", "unknown"] {
+            assert!(
+                resolve_widget_descriptor(removed).is_err(),
+                "widget kind '{removed}' must be rejected"
+            );
+        }
     }
 }

@@ -1,10 +1,24 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { MotionConfig, motion } from "motion/react";
-import { X } from "lucide-react";
-import { onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import {
+  Calendar,
+  CheckSquare,
+  Menu,
+  Repeat2,
+  SlidersHorizontal,
+  Timer,
+  X,
+} from "lucide-react";
+import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import {
+  consumeAndroidPendingView,
+  isAndroidNative,
+  rescheduleAndroidAlarms,
+} from "./lib/androidBridge";
 import { useAppStore } from "./stores/appStore";
-import { initFocusSync } from "./stores/focusStore";
+import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
+import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { SPRING_SNAPPY } from "./components/MotionPrimitives";
 import { Sidebar } from "./components/Sidebar";
 import { TaskListView } from "./components/TaskListView";
@@ -21,7 +35,11 @@ export function App() {
   const error = useAppStore((s) => s.error);
   const clearError = useAppStore((s) => s.clearError);
   const dataVersion = useAppStore((s) => s.dataVersion);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const colorMode = useThemeStore((s) => s.theme.color_mode);
+  const visibleModules = useThemeStore((s) => s.theme.visible_modules);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
@@ -31,11 +49,92 @@ export function App() {
     let active = true;
     let unlistenData: (() => void) | undefined;
     let unlistenStyle: (() => void) | undefined;
+    let rescheduleTimer: number | undefined;
+
+    const scheduleAndroidReschedule = () => {
+      if (!isAndroidNative()) return;
+      if (rescheduleTimer !== undefined) {
+        window.clearTimeout(rescheduleTimer);
+      }
+      rescheduleTimer = window.setTimeout(() => {
+        rescheduleTimer = undefined;
+        rescheduleAndroidAlarms();
+      }, 250);
+    };
+
+    const applyDeepLinkView = (raw: string | null | undefined) => {
+      const view = raw?.trim();
+      if (!view) return;
+      switch (view) {
+        case "pomodoro":
+          void useAppStore.getState().setActiveView({ key: "pomodoro" });
+          useAppStore.getState().bumpDataVersion();
+          if (hasTauriRuntime()) {
+            void api
+              .focusRuntimeGet()
+              .then((snapshot) => {
+                if (active && snapshot) {
+                  useFocusStore.getState().applyRemoteSnapshot(snapshot);
+                }
+              })
+              .catch(() => {});
+          }
+          break;
+        case "calendar":
+          void useAppStore.getState().setActiveView({ key: "calendar" });
+          break;
+        case "habits":
+          void useAppStore.getState().setActiveView({ key: "habits" });
+          break;
+        case "quick_add":
+          void useAppStore.getState().setActiveView({ key: "today" });
+          window.requestAnimationFrame(() => {
+            document
+              .querySelector<HTMLInputElement>('[data-testid="quick-add-input"]')
+              ?.focus();
+          });
+          break;
+        case "today":
+          void useAppStore.getState().setActiveView({ key: "today" });
+          break;
+        default:
+          break;
+      }
+    };
+
+    applyDeepLinkView(consumeAndroidPendingView());
+    const handleOpenViewEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: string }>).detail;
+      applyDeepLinkView(detail?.view);
+    };
+    const handleAndroidResume = () => {
+      if (!active) return;
+      useAppStore.getState().bumpDataVersion();
+      void useAppStore.getState().refreshAll();
+      void useThemeStore.getState().loadAppearance();
+      if (
+        useAppStore.getState().activeView.key === "pomodoro" &&
+        hasTauriRuntime()
+      ) {
+        void api
+          .focusRuntimeGet()
+          .then((snapshot) => {
+            if (active && snapshot) {
+              useFocusStore.getState().applyRemoteSnapshot(snapshot);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    window.addEventListener("dida:open-view", handleOpenViewEvent);
+    window.addEventListener("dida:android-resume", handleAndroidResume);
+
     void onDataChanged(() => {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
+      scheduleAndroidReschedule();
     })
       .then((fn) => {
         if (!active) {
@@ -61,6 +160,11 @@ export function App() {
 
     return () => {
       active = false;
+      window.removeEventListener("dida:open-view", handleOpenViewEvent);
+      window.removeEventListener("dida:android-resume", handleAndroidResume);
+      if (rescheduleTimer !== undefined) {
+        window.clearTimeout(rescheduleTimer);
+      }
       unlistenData?.();
       unlistenStyle?.();
       unlistenFocus();
@@ -86,7 +190,12 @@ export function App() {
   function renderActiveView() {
     switch (activeView.key) {
       case "calendar":
-        return <CalendarView refreshSignal={dataVersion} />;
+        return (
+          <CalendarView
+            refreshSignal={dataVersion}
+            initialDate={activeView.initialDate}
+          />
+        );
       case "eisenhower":
         return <EisenhowerView />;
       case "habits":
@@ -114,18 +223,117 @@ export function App() {
           ? `tag:${activeView.tag}`
           : activeView.key;
 
+  const isTaskActive =
+    activeView.key === "inbox" ||
+    activeView.key === "today" ||
+    activeView.key === "next7" ||
+    activeView.key === "list" ||
+    activeView.key === "tag" ||
+    activeView.key === "completed" ||
+    activeView.key === "trash";
+
+  const mobileTabs = [
+    {
+      id: "tasks",
+      label: "任务",
+      icon: CheckSquare,
+      active: isTaskActive,
+      visible: true,
+      onClick: () =>
+        void setActiveView({ key: visibleModules.today ? "today" : "inbox" }),
+    },
+    {
+      id: "calendar",
+      label: "日历",
+      icon: Calendar,
+      active: activeView.key === "calendar",
+      visible: visibleModules.calendar,
+      onClick: () => void setActiveView({ key: "calendar" }),
+    },
+    {
+      id: "pomodoro",
+      label: "专注",
+      icon: Timer,
+      active: activeView.key === "pomodoro",
+      visible: visibleModules.pomodoro,
+      onClick: () => void setActiveView({ key: "pomodoro" }),
+    },
+    {
+      id: "habits",
+      label: "习惯",
+      icon: Repeat2,
+      active: activeView.key === "habits",
+      visible: visibleModules.habits,
+      onClick: () => void setActiveView({ key: "habits" }),
+    },
+    {
+      id: "settings",
+      label: "设置",
+      icon: SlidersHorizontal,
+      active: false,
+      visible: true,
+      onClick: () => setSettingsDrawerOpen(true),
+    },
+  ].filter((tab) => tab.visible);
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell-root flex h-screen w-screen">
-        {/* Device-local wallpaper & dim layers */}
+        {/* Device-local wallpaper, dim & pure-GPU Cloudy ambient layers */}
         <div className="app-wallpaper-layer" aria-hidden="true" />
         <div className="app-dim-layer" aria-hidden="true" />
+        <AmbientBackdrop />
 
         {/* Main translucent shell */}
-        <div className="relative z-10 flex h-full w-full min-w-0">
-          <Sidebar />
+        <div
+          data-testid="app-main-shell"
+          className="relative z-10 flex h-full w-full min-w-0"
+        >
+          <Sidebar
+            mobileDrawerOpen={mobileDrawerOpen}
+            onCloseMobileDrawer={() => setMobileDrawerOpen(false)}
+          />
 
-          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden pb-20 md:pb-0">
+            {/* Compact HyperOS 4 mobile top bar */}
+            <header
+              className="glass-surface flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 md:hidden"
+              style={{ borderBottomColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                aria-label="打开导航抽屉"
+                onClick={() => setMobileDrawerOpen(true)}
+                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-primary)" }}
+              >
+                <Menu size={18} />
+              </button>
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  D
+                </span>
+                <span
+                  className="text-sm font-semibold tracking-tight"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  DidaLike
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="打开设置"
+                onClick={() => setSettingsDrawerOpen(true)}
+                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <SlidersHorizontal size={16} />
+              </button>
+            </header>
+
             {error && (
               <div
                 role="alert"
@@ -157,6 +365,46 @@ export function App() {
               {renderActiveView()}
             </motion.div>
           </main>
+
+          {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}
+          <div className="safe-bottom-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 md:hidden">
+            <nav
+              data-testid="mobile-bottom-nav"
+              aria-label="底部主导航"
+              className="liquid-pill pointer-events-auto flex w-full max-w-md items-center justify-around px-1.5 py-1.5"
+            >
+              {mobileTabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.label}
+                    onClick={tab.onClick}
+                    className="dida-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
+                    style={{
+                      color: tab.active ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {tab.active && (
+                      <motion.span
+                        layoutId="mobile-bottom-nav-pill"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 -z-10 rounded-full"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.45)",
+                        }}
+                      />
+                    )}
+                    <Icon size={17} />
+                    <span className="truncate leading-none">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
           <TaskDetailDrawer />
         </div>

@@ -20,17 +20,97 @@ import {
 import {
   api,
   type DesktopSyncStatus,
+  type LanClientStatus,
   type PairingSessionPublic,
   type WebDavConfigInput,
   type WebDavPublicConfig,
   type WebDavSyncSummary,
 } from "../lib/api";
+import { isAndroidNative, rescheduleAndroidAlarms } from "../lib/androidBridge";
 import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 
 const JIANGUOYUN_WEBDAV_URL = "https://dav.jianguoyun.com/dav/";
 const DEFAULT_REMOTE_ROOT = "/DidaLike/sync";
 const DEFAULT_INTERVAL_SEC = 300;
+
+function parsePairingPayload(raw: string): {
+  hostAddr?: string;
+  code6?: string;
+  secret?: string;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("didalike://")) {
+    try {
+      const normalized = trimmed.replace(/^didalike:\/\//i, "https://");
+      const url = new URL(normalized);
+      const host = url.searchParams.get("host")?.trim();
+      const port = url.searchParams.get("port")?.trim();
+      const code = (
+        url.searchParams.get("code") ?? url.searchParams.get("code_6")
+      )?.trim();
+      const secret = url.searchParams.get("secret")?.trim();
+      const hostAddr = host
+        ? port && !host.includes(":")
+          ? `${host}:${port}`
+          : host
+        : undefined;
+      if (hostAddr || code) {
+        return {
+          hostAddr,
+          code6: code || undefined,
+          secret: secret || undefined,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const directAddr =
+        typeof parsed.host_addr === "string" ? parsed.host_addr.trim() : "";
+      const host =
+        typeof parsed.host === "string"
+          ? parsed.host.trim()
+          : Array.isArray(parsed.host_addresses) &&
+              typeof parsed.host_addresses[0] === "string"
+            ? parsed.host_addresses[0].trim()
+            : "";
+      const port =
+        typeof parsed.port === "number" || typeof parsed.port === "string"
+          ? String(parsed.port).trim()
+          : "";
+      const hostAddr =
+        directAddr ||
+        (host ? (port && !host.includes(":") ? `${host}:${port}` : host) : "");
+      const codeRaw =
+        typeof parsed.code_6 === "string"
+          ? parsed.code_6
+          : typeof parsed.code === "string"
+            ? parsed.code
+            : "";
+      const code6 = codeRaw.trim();
+      const secret =
+        typeof parsed.secret === "string" ? parsed.secret.trim() : "";
+      if (hostAddr || code6) {
+        return {
+          hostAddr: hostAddr || undefined,
+          code6: code6 || undefined,
+          secret: secret || undefined,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -64,6 +144,7 @@ function formatTimestamp(ms: number | null, fallback: string): string {
 }
 
 export function SettingsSyncTab() {
+  const androidMode = isAndroidNative();
   const mountedRef = useRef(true);
   const statusSeqRef = useRef(0);
   const pairingSeqRef = useRef(0);
@@ -76,6 +157,14 @@ export function SettingsSyncTab() {
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Android LAN client state
+  const [lanClientStatus, setLanClientStatus] = useState<LanClientStatus | null>(null);
+  const [lanQrDraft, setLanQrDraft] = useState("");
+  const [lanHostAddrDraft, setLanHostAddrDraft] = useState("");
+  const [lanCodeDraft, setLanCodeDraft] = useState("");
+  const [lanDeviceNameDraft, setLanDeviceNameDraft] = useState("");
+  const [lanPairSecret, setLanPairSecret] = useState<string | null>(null);
 
   function addBusy(key: string) {
     setBusyKeys((prev) => {
@@ -144,9 +233,15 @@ export function SettingsSyncTab() {
       const pairingSeq = pairingSeqRef.current;
       inFlightStatusCountRef.current += 1;
       try {
-        const next = await api.syncStatus();
+        const [next, nextLanClient] = await Promise.all([
+          api.syncStatus(),
+          androidMode ? api.syncLanClientStatus() : Promise.resolve(null),
+        ]);
         if (!mountedRef.current || statusSeq !== statusSeqRef.current) return null;
         setStatus(next);
+        if (androidMode) {
+          setLanClientStatus(nextLanClient);
+        }
         const currentNow = Date.now();
         setNowMs(currentNow);
         if (pairingSeq === pairingSeqRef.current) {
@@ -167,7 +262,7 @@ export function SettingsSyncTab() {
         inFlightStatusCountRef.current = Math.max(0, inFlightStatusCountRef.current - 1);
       }
     },
-    [applyWebdavConfig],
+    [androidMode, applyWebdavConfig],
   );
 
   useEffect(() => {
@@ -444,7 +539,125 @@ export function SettingsSyncTab() {
     }
   }
 
+  function handleQrPayloadChange(nextRaw: string) {
+    setLanQrDraft(nextRaw);
+    const parsed = parsePairingPayload(nextRaw);
+    if (!parsed) {
+      if (!nextRaw.trim()) setLanPairSecret(null);
+      return;
+    }
+    if (parsed.hostAddr) setLanHostAddrDraft(parsed.hostAddr);
+    if (parsed.code6) setLanCodeDraft(parsed.code6);
+    setLanPairSecret(parsed.secret ?? null);
+    setError(null);
+    setStatusMessage("已自动解析配对二维码中的主机地址与 6 位码");
+  }
+
+  async function handleLanPairWithHost() {
+    const addr = lanHostAddrDraft.trim();
+    const code = lanCodeDraft.trim();
+    if (!addr) {
+      setError("请输入 Windows 主机局域网地址（例如 192.168.1.100:47821）");
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      setError("请输入 6 位数字配对码");
+      return;
+    }
+    addBusy("lan-client-pair");
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await api.syncLanPairWithHost(
+        addr,
+        code,
+        lanDeviceNameDraft.trim() || null,
+        lanPairSecret,
+      );
+      if (!mountedRef.current) return;
+      setLanClientStatus({
+        paired: res.paired,
+        host_device_id: res.host_device_id,
+        host_addr: res.host_addr,
+      });
+      setLanQrDraft("");
+      setLanCodeDraft("");
+      setLanPairSecret(null);
+      rescheduleAndroidAlarms();
+      if (res.applied_ops > 0) {
+        useAppStore.getState().bumpDataVersion();
+        await Promise.all([
+          useAppStore.getState().refreshAll(),
+          useThemeStore.getState().loadAppearance(),
+        ]);
+      }
+      if (mountedRef.current) {
+        setStatusMessage(
+          res.applied_ops > 0
+            ? `已配对主机 ${res.host_addr}，同步应用 ${res.applied_ops} 条变更`
+            : `已成功配对主机 ${res.host_addr}`,
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err));
+    } finally {
+      if (mountedRef.current) removeBusy("lan-client-pair");
+    }
+  }
+
+  async function handleLanClientSyncNow() {
+    addBusy("lan-client-sync");
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const summary = await api.syncLanSyncNow();
+      if (!mountedRef.current) return;
+      rescheduleAndroidAlarms();
+      if (summary.applied_ops > 0) {
+        useAppStore.getState().bumpDataVersion();
+        await Promise.all([
+          useAppStore.getState().refreshAll(),
+          useThemeStore.getState().loadAppearance(),
+        ]);
+      }
+      if (mountedRef.current) {
+        setStatusMessage(
+          `局域网同步完成：推送 ${summary.pushed_ops} 条 · 拉取 ${summary.pulled_ops} 条 · 应用 ${summary.applied_ops} 条`,
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err));
+    } finally {
+      if (mountedRef.current) removeBusy("lan-client-sync");
+    }
+  }
+
+  async function handleLanClientUnpair() {
+    addBusy("lan-client-unpair");
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await api.syncLanUnpair();
+      if (!mountedRef.current) return;
+      setLanClientStatus({
+        paired: false,
+        host_device_id: null,
+        host_addr: null,
+      });
+      rescheduleAndroidAlarms();
+      setStatusMessage("已解除 Windows 局域网主机配对");
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err));
+    } finally {
+      if (mountedRef.current) removeBusy("lan-client-unpair");
+    }
+  }
+
   const lan = status?.lan ?? null;
+  const lanClientBusy =
+    busyKeys.has("lan-client-pair") ||
+    busyKeys.has("lan-client-sync") ||
+    busyKeys.has("lan-client-unpair");
   const pairingBusy = busyKeys.has("pairing-start") || busyKeys.has("pairing-cancel");
   pairingRef.current = pairing;
   pairingBusyRef.current = pairingBusy;
@@ -506,8 +719,202 @@ export function SettingsSyncTab() {
         </div>
       )}
 
-      {/* Section 1: LAN Real-time Sync & Pairing */}
-      <section data-testid="lan-sync-section" className="space-y-3">
+      {androidMode ? (
+        /* Android LAN Sync Client Pairing Section */
+        <section
+          data-testid="android-lan-client-card"
+          className="space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3
+                className="flex items-center gap-1.5 text-xs font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                <Wifi size={14} style={{ color: "var(--accent)" }} />
+                连接 Windows 局域网同步主机
+              </h3>
+              <p
+                className="mt-0.5 text-[0.6875rem]"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                与同一 Wi-Fi 下的 Windows 桌面端配对后，将自动加密双向同步并刷新桌面小组件
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="刷新同步状态"
+              disabled={loading || busyKeys.has("status-refresh")}
+              onClick={() => void handleRefreshStatus()}
+              className="dida-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--bg-hover)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <RefreshCw
+                size={11}
+                className={busyKeys.has("status-refresh") ? "animate-spin" : ""}
+              />
+              刷新
+            </button>
+          </div>
+
+          <div
+            className="space-y-3 border p-3.5"
+            style={{
+              borderRadius: "var(--radius-control)",
+              borderColor: lanClientStatus?.paired ? "var(--accent)" : "var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+            }}
+          >
+            {lanClientStatus?.paired ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-1">
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.6875rem] font-medium"
+                      style={{
+                        backgroundColor: "rgba(16, 185, 129, 0.14)",
+                        color: "#059669",
+                      }}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      已配对主机: {lanClientStatus.host_addr}
+                    </span>
+                    {lanClientStatus.host_device_id && (
+                      <p
+                        className="text-[0.6875rem]"
+                        style={{ color: "var(--text-tertiary)" }}
+                      >
+                        主机设备 ID：
+                        <code className="font-mono">{lanClientStatus.host_device_id}</code>
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={lanClientBusy}
+                    onClick={() => void handleLanClientSyncNow()}
+                    className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    style={{
+                      borderRadius: "var(--radius-control)",
+                      backgroundColor: "var(--accent)",
+                    }}
+                  >
+                    <RefreshCw
+                      size={12}
+                      className={busyKeys.has("lan-client-sync") ? "animate-spin" : ""}
+                    />
+                    立即同步
+                  </button>
+                  <button
+                    type="button"
+                    disabled={lanClientBusy}
+                    onClick={() => void handleLanClientUnpair()}
+                    className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    style={{
+                      borderRadius: "var(--radius-control)",
+                      borderColor: "rgba(239, 68, 68, 0.35)",
+                      backgroundColor: "rgba(239, 68, 68, 0.08)",
+                      color: "#ef4444",
+                    }}
+                  >
+                    <Trash2 size={12} />
+                    解除配对
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <label className="block space-y-1 text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    粘贴配对二维码内容（可选）
+                  </span>
+                  <input
+                    type="text"
+                    aria-label="粘贴配对二维码内容"
+                    value={lanQrDraft}
+                    onChange={(e) => handleQrPayloadChange(e.target.value)}
+                    placeholder="粘贴 didalike://pair?... 或 JSON 自动填入地址与 6 位码"
+                    className="control-surface w-full px-3 py-1.5 font-mono text-xs"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span style={{ color: "var(--text-secondary)" }}>主机地址</span>
+                    <input
+                      type="text"
+                      aria-label="主机地址"
+                      value={lanHostAddrDraft}
+                      onChange={(e) => {
+                        setLanHostAddrDraft(e.target.value);
+                        setLanPairSecret(null);
+                      }}
+                      placeholder="192.168.1.100:47821"
+                      className="control-surface w-full px-3 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-xs">
+                    <span style={{ color: "var(--text-secondary)" }}>6 位配对码</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      aria-label="6 位配对码"
+                      value={lanCodeDraft}
+                      onChange={(e) => {
+                        setLanCodeDraft(e.target.value.replace(/\D/g, "").slice(0, 6));
+                        setLanPairSecret(null);
+                      }}
+                      placeholder="例如 482913"
+                      className="control-surface w-full px-3 py-1.5 font-mono text-xs tracking-widest"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-xs sm:col-span-2">
+                    <span style={{ color: "var(--text-secondary)" }}>本机设备名称（可选）</span>
+                    <input
+                      type="text"
+                      aria-label="本机设备名称"
+                      value={lanDeviceNameDraft}
+                      onChange={(e) => setLanDeviceNameDraft(e.target.value)}
+                      placeholder="例如 小米手机 / Xiaomi Pad"
+                      className="control-surface w-full px-3 py-1.5 text-xs"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={loading || lanClientBusy}
+                    onClick={() => void handleLanPairWithHost()}
+                    className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    style={{
+                      borderRadius: "var(--radius-control)",
+                      backgroundColor: "var(--accent)",
+                    }}
+                  >
+                    <QrCode size={13} />
+                    配对并同步
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Section 1: LAN Real-time Sync & Pairing */}
+          <section data-testid="lan-sync-section" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3
@@ -867,6 +1274,8 @@ export function SettingsSyncTab() {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* Section 3: Vault Recovery Code */}
       <section

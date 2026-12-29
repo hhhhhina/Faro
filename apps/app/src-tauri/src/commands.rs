@@ -9,9 +9,11 @@ use dida_core::{
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
     BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DeviceRegistry, DidaDb, DidaError, DueReminder, FocusMode, FocusRepo,
+    CreateTaskInput, DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb,
+    DidaError, DueReminder, FocusMode, FocusRepo,
     FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
-    HolidayCalendar, ImportPreview, ImportResult, List, ListRepo, ListTree,
+    HolidayCalendar, ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, List,
+    ListRepo, ListTree,
     LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
     PlanningEngine, Priority, Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode,
     ReminderScheduler, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
@@ -23,6 +25,7 @@ use dida_core::{
 use crate::reminders::{self, OngoingReminders};
 use crate::sync_service::{resolve_webdav_config, DesktopSyncStatus, SyncService, WebDavConfigInput};
 use crate::windows::{self, WidgetRuntimeInfo};
+#[cfg(desktop)]
 use crate::{desktop_win, tray};
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -817,14 +820,29 @@ pub fn quick_capture_toggle(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub fn autostart_get() -> Result<bool, String> {
-    desktop_win::autostart_is_enabled()
+    #[cfg(desktop)]
+    {
+        desktop_win::autostart_is_enabled()
+    }
+    #[cfg(not(desktop))]
+    {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
 pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    let actual = desktop_win::set_autostart(enabled)?;
-    tray::sync_autostart_check(&app, actual);
-    Ok(actual)
+    #[cfg(desktop)]
+    {
+        let actual = desktop_win::set_autostart(enabled)?;
+        tray::sync_autostart_check(&app, actual);
+        Ok(actual)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, enabled);
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -896,13 +914,274 @@ pub fn reminder_active_alert(state: State<'_, AppState>) -> Result<Option<DueRem
         .map_err(|_| "failed to lock active_alert state".to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn start_focus_for_reminder_in_db(
+    db: &DidaDb,
+    focus_runtime: &Mutex<FocusRuntimeSnapshot>,
+    fire_key: &str,
+    task_id: &str,
+    occurrence_key: &str,
+    reminder_id: &str,
+    title: &str,
+    target_minutes: Option<u32>,
+) -> Result<(FocusSession, FocusRuntimeSnapshot), String> {
+    let is_test = fire_key.starts_with("test::");
+    if !is_test
+        && (fire_key.trim().is_empty()
+            || task_id.trim().is_empty()
+            || occurrence_key.trim().is_empty()
+            || reminder_id.trim().is_empty())
+    {
+        return Err("reminder fire identity fields cannot be empty".into());
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    let resolved_task_id = if is_test || task_id.trim().is_empty() {
+        None
+    } else {
+        Some(task_id.trim())
+    };
+    let resolved_title = {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            trimmed
+        } else if is_test {
+            "专注测试"
+        } else {
+            "专注任务"
+        }
+    };
+    let safe_target_minutes = target_minutes.unwrap_or(25).clamp(1, 180);
+
+    // Hold focus_runtime before opening the DB write tx (consistent lock order: focus_runtime -> db).
+    // All DB writes (finish prior active session + start new session + dismiss reminder) commit atomically.
+    let mut guard = focus_runtime
+        .lock()
+        .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+    let prior_session_id = guard.active_session_id.clone();
+    let prior_started_at = guard.started_at_ms;
+
+    let session = db
+        .with_immediate_tx(|tx| {
+            if let Some(prev_id) = prior_session_id.as_deref() {
+                let finish_at_ms = now_ms.max(prior_started_at.unwrap_or(now_ms));
+                match FocusRepo::finish_in_tx(
+                    db,
+                    tx,
+                    prev_id,
+                    finish_at_ms,
+                    DEFAULT_MIN_PERSIST_SEC,
+                    None,
+                ) {
+                    Ok(_) | Err(DidaError::NotFound(_)) => {}
+                    Err(DidaError::Validation(msg))
+                        if msg.contains("already finished")
+                            || msg.contains("deleted focus session") => {}
+                    Err(err) => return Err(err),
+                }
+            }
+
+            let new_session = FocusRepo::start_in_tx(
+                db,
+                tx,
+                resolved_task_id,
+                resolved_title,
+                FocusMode::Countdown,
+                now_ms,
+            )?;
+
+            if !is_test {
+                ReminderScheduler::dismiss_in_tx(
+                    tx,
+                    fire_key,
+                    task_id,
+                    occurrence_key,
+                    reminder_id,
+                    now_ms,
+                )?;
+            }
+
+            Ok(new_session)
+        })
+        .map_err(err_to_string)?;
+
+    let next_ts = now_ms.max(guard.updated_at_ms.saturating_add(1));
+    let snapshot = FocusRuntimeSnapshot {
+        active_session_id: Some(session.id.clone()),
+        task_id: session.task_id.clone(),
+        title: session.title.clone(),
+        mode: FocusMode::Countdown,
+        phase: "focus".to_string(),
+        target_minutes: safe_target_minutes,
+        started_at_ms: Some(now_ms),
+        is_running: true,
+        updated_at_ms: next_ts,
+        break_kind: None,
+        break_target_minutes: None,
+    };
+    *guard = snapshot.clone();
+    drop(guard);
+
+    Ok((session, snapshot))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn reminder_start_focus(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fire_key: String,
+    task_id: String,
+    occurrence_key: String,
+    reminder_id: String,
+    title: String,
+    target_minutes: Option<u32>,
+) -> Result<FocusSession, String> {
+    let (session, snapshot) = start_focus_for_reminder_in_db(
+        &state.db,
+        &state.focus_runtime,
+        &fire_key,
+        &task_id,
+        &occurrence_key,
+        &reminder_id,
+        &title,
+        target_minutes,
+    )?;
+    clear_active_alert_if_match(&state, &fire_key);
+    reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
+    let _ = app.emit("dida://focus-sync", &snapshot);
+    emit_data_changed(&app);
+    #[cfg(desktop)]
+    if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
+        eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
+    }
+    Ok(session)
+}
+
+#[tauri::command]
+pub fn device_reminder_policy_get(
+    state: State<'_, AppState>,
+) -> Result<DeviceReminderPolicy, String> {
+    DeviceReminderPolicyRepo::load(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn device_reminder_policy_set(
+    state: State<'_, AppState>,
+    policy: DeviceReminderPolicy,
+) -> Result<DeviceReminderPolicy, String> {
+    DeviceReminderPolicyRepo::save(&state.db, policy).map_err(err_to_string)
+}
+
+pub fn hydrate_focus_runtime_from_db(
+    db: &DidaDb,
+    current: &FocusRuntimeSnapshot,
+) -> Result<FocusRuntimeSnapshot, String> {
+    let open_row: Option<(String, Option<String>, String, String, i64, i64)> = {
+        let conn = db.conn();
+        let mut stmt = match conn.prepare(
+            "SELECT id, task_id, title, mode, started_at, updated_at
+             FROM focus_sessions
+             WHERE ended_at IS NULL AND deleted_at IS NULL
+             ORDER BY started_at DESC, updated_at DESC
+             LIMIT 1",
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return Ok(current.clone()),
+        };
+        let mut rows = match stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        }) {
+            Ok(rows) => rows,
+            Err(_) => return Ok(current.clone()),
+        };
+        match rows.next() {
+            Some(Ok(row)) => Some(row),
+            None => None,
+            // Preserve in-memory state on transient SQLite errors (e.g., SQLITE_BUSY).
+            Some(Err(_)) => return Ok(current.clone()),
+        }
+    };
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if let Some((open_id, task_id, raw_title, mode_str, started_at, updated_at)) = open_row {
+        if current.is_running
+            && current.phase == "focus"
+            && current.active_session_id.as_deref() == Some(open_id.as_str())
+        {
+            return Ok(current.clone());
+        }
+
+        let resolved_title = if !raw_title.trim().is_empty() {
+            raw_title
+        } else if let Some(tid) = task_id.as_deref() {
+            db.conn()
+                .query_row("SELECT title FROM tasks WHERE id = ?1", [tid], |r| r.get(0))
+                .unwrap_or_else(|_| "专注任务".to_string())
+        } else {
+            "自由专注".to_string()
+        };
+        let mode = match mode_str.as_str() {
+            "countup" => FocusMode::Countup,
+            _ => FocusMode::Countdown,
+        };
+        let next_updated = now_ms
+            .max(updated_at)
+            .max(current.updated_at_ms.saturating_add(1));
+
+        return Ok(FocusRuntimeSnapshot {
+            active_session_id: Some(open_id),
+            task_id,
+            title: resolved_title,
+            mode,
+            phase: "focus".to_string(),
+            target_minutes: current.target_minutes.max(1),
+            started_at_ms: Some(started_at),
+            is_running: true,
+            updated_at_ms: next_updated,
+            break_kind: None,
+            break_target_minutes: None,
+        });
+    }
+
+    // Only clear when pointing to a DB-backed focus session that was closed/deleted externally;
+    // preserve purely in-memory break/idle states pushed via `focus_runtime_sync`.
+    if current.active_session_id.is_some() {
+        return Ok(FocusRuntimeSnapshot {
+            active_session_id: None,
+            task_id: None,
+            title: String::new(),
+            mode: current.mode,
+            phase: "focus".to_string(),
+            target_minutes: current.target_minutes.max(1),
+            started_at_ms: None,
+            is_running: false,
+            updated_at_ms: now_ms.max(current.updated_at_ms.saturating_add(1)),
+            break_kind: None,
+            break_target_minutes: None,
+        });
+    }
+
+    Ok(current.clone())
+}
+
 #[tauri::command]
 pub fn focus_runtime_get(state: State<'_, AppState>) -> Result<FocusRuntimeSnapshot, String> {
-    state
+    // Hold focus_runtime before querying SQLite (consistent lock order: focus_runtime -> db).
+    let mut guard = state
         .focus_runtime
         .lock()
-        .map(|guard| guard.clone())
-        .map_err(|_| "failed to lock focus_runtime state".to_string())
+        .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+    let hydrated = hydrate_focus_runtime_from_db(&state.db, &guard)?;
+    *guard = hydrated.clone();
+    Ok(hydrated)
 }
 
 #[tauri::command]
@@ -1003,6 +1282,149 @@ pub async fn sync_webdav_test(
     })
     .await
     .map_err(|err| format!("WebDAV connection test task failed: {err}"))?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanClientStatusResponse {
+    pub paired: bool,
+    pub host_device_id: Option<String>,
+    pub host_addr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanPairResult {
+    pub paired: bool,
+    pub host_device_id: String,
+    pub host_addr: String,
+    pub applied_ops: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanClientSyncResult {
+    pub paired: bool,
+    pub pushed_ops: usize,
+    pub pulled_ops: usize,
+    pub applied_ops: usize,
+    pub latest_host_seq: i64,
+}
+
+pub(crate) fn load_lan_client_status(db: &DidaDb) -> Result<LanClientStatusResponse, String> {
+    let cfg = LanClientConfigRepo::load(db).map_err(err_to_string)?;
+    // Never expose device_token over IPC.
+    Ok(LanClientStatusResponse {
+        paired: cfg.is_some(),
+        host_device_id: cfg.as_ref().map(|c| c.host_device_id.clone()),
+        host_addr: cfg.as_ref().map(|c| c.host_addr.clone()),
+    })
+}
+
+#[tauri::command]
+pub fn sync_lan_client_status(
+    state: State<'_, AppState>,
+) -> Result<LanClientStatusResponse, String> {
+    load_lan_client_status(&state.db)
+}
+
+#[tauri::command]
+pub async fn sync_lan_pair_with_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_addr: String,
+    code_6: String,
+    device_name: Option<String>,
+    secret: Option<String>,
+) -> Result<LanPairResult, String> {
+    let trimmed_addr = host_addr.trim().to_string();
+    if trimmed_addr.is_empty() {
+        return Err("主机地址不能为空".to_string());
+    }
+    let trimmed_code = code_6.trim().to_string();
+    if trimmed_code.len() != 6 || !trimmed_code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("请输入 6 位数字配对码".to_string());
+    }
+    let resolved_name = device_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android Device".to_string()
+            } else {
+                "DidaLike Client".to_string()
+            }
+        });
+    let resolved_secret = secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let platform = if cfg!(target_os = "android") {
+        "android"
+    } else {
+        std::env::consts::OS
+    };
+
+    let db = Arc::clone(&state.db);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let paired = LanSyncClient::pair_with_host(
+            &db,
+            &trimmed_addr,
+            &trimmed_code,
+            resolved_secret.as_deref(),
+            &resolved_name,
+            platform,
+        )
+        .map_err(err_to_string)?;
+        let applied_ops = LanSyncClient::sync_once(&db, &paired.host_addr, &paired.device_token)
+            .map(|summary| summary.applied_ops)
+            .unwrap_or(0);
+        // Never leak device_token in IPC response.
+        Ok::<LanPairResult, String>(LanPairResult {
+            paired: true,
+            host_device_id: paired.host_device_id,
+            host_addr: paired.host_addr,
+            applied_ops,
+        })
+    })
+    .await
+    .map_err(|err| format!("LAN pairing task failed: {err}"))??;
+
+    if result.applied_ops > 0 {
+        emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn sync_lan_unpair(state: State<'_, AppState>) -> Result<bool, String> {
+    LanClientConfigRepo::clear(&state.db).map_err(err_to_string)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn sync_lan_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LanClientSyncResult, String> {
+    let cfg = LanClientConfigRepo::load(&state.db)
+        .map_err(err_to_string)?
+        .ok_or_else(|| "尚未配对局域网同步主机".to_string())?;
+    let db = Arc::clone(&state.db);
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        LanSyncClient::sync_once(&db, &cfg.host_addr, &cfg.device_token).map_err(err_to_string)
+    })
+    .await
+    .map_err(|err| format!("LAN sync task failed: {err}"))??;
+
+    if summary.applied_ops > 0 {
+        emit_data_changed(&app);
+        let _ = app.emit("dida://widget-style-changed", ());
+    }
+    Ok(LanClientSyncResult {
+        paired: true,
+        pushed_ops: summary.pushed_ops,
+        pulled_ops: summary.pulled_ops,
+        applied_ops: summary.applied_ops,
+        latest_host_seq: summary.latest_host_seq,
+    })
 }
 
 #[tauri::command]
@@ -1171,5 +1593,435 @@ mod tests {
         let decoded: FocusRuntimeSnapshot = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.break_kind.as_deref(), Some("long"));
         assert_eq!(decoded.break_target_minutes, Some(15));
+    }
+
+    #[test]
+    fn start_focus_for_reminder_in_db_binds_task_updates_runtime_and_dismisses() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "写周报".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("09:00".into()),
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rem_id = task.reminders[0].id.clone();
+        let fire_key = format!("{}::2026-12-25::{}", task.id, rem_id);
+        let focus_runtime = Mutex::new(FocusRuntimeSnapshot::default());
+
+        let (session, snapshot) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            &fire_key,
+            &task.id,
+            "2026-12-25",
+            &rem_id,
+            "写周报",
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(session.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(session.title, "写周报");
+        assert_eq!(session.mode, FocusMode::Countdown);
+        assert_eq!(snapshot.active_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(snapshot.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(snapshot.phase, "focus");
+        assert_eq!(snapshot.target_minutes, 25);
+        assert!(snapshot.is_running);
+
+        let dismissed: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT dismissed_at FROM reminder_fires WHERE fire_key = ?1",
+                [&fire_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(dismissed.is_some());
+
+        // Synthetic test:: reminder starts a free-focus session with task_id = None.
+        let (test_session, test_snapshot) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            "test::soft::123",
+            "test-task-soft",
+            "test",
+            "test-reminder-soft",
+            "",
+            Some(15),
+        )
+        .unwrap();
+        assert_eq!(test_session.task_id, None);
+        assert_eq!(test_session.title, "专注测试");
+        assert_eq!(test_snapshot.task_id, None);
+        assert_eq!(test_snapshot.target_minutes, 15);
+        assert!(test_snapshot.updated_at_ms > snapshot.updated_at_ms);
+
+        // Dismissed real reminder no longer appears in upcoming.
+        let upcoming = ReminderScheduler::list_upcoming(
+            &db,
+            &cal,
+            Utc::now().timestamp_millis(),
+            3_600_000,
+            "Asia/Shanghai",
+        )
+        .unwrap();
+        assert!(upcoming.is_empty());
+    }
+
+    #[test]
+    fn start_focus_for_reminder_in_db_finishes_prior_active_session_without_orphaning() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let task_a = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "任务 A".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task_b = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "任务 B".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("09:00".into()),
+                    mode: ReminderMode::Strong,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Case A: Prior session ran >= DEFAULT_MIN_PERSIST_SEC (180s) -> persisted with ended_at & duration_sec.
+        let started_a = Utc::now().timestamp_millis() - 180_000;
+        let session_a = FocusRepo::start(
+            &db,
+            Some(&task_a.id),
+            "任务 A",
+            FocusMode::Countdown,
+            started_a,
+        )
+        .unwrap();
+        let focus_runtime = Mutex::new(FocusRuntimeSnapshot {
+            active_session_id: Some(session_a.id.clone()),
+            task_id: Some(task_a.id.clone()),
+            title: "任务 A".into(),
+            mode: FocusMode::Countdown,
+            phase: "focus".into(),
+            target_minutes: 25,
+            started_at_ms: Some(started_a),
+            is_running: true,
+            updated_at_ms: started_a,
+            break_kind: None,
+            break_target_minutes: None,
+        });
+
+        let rem_b_id = task_b.reminders[0].id.clone();
+        let fire_key_b = format!("{}::2026-12-25::{}", task_b.id, rem_b_id);
+        let (session_b, snap_b) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            &fire_key_b,
+            &task_b.id,
+            "2026-12-25",
+            &rem_b_id,
+            "任务 B",
+            None,
+        )
+        .unwrap();
+
+        let (ended_a, dur_a, deleted_a): (Option<i64>, Option<i64>, Option<i64>) = db
+            .conn()
+            .query_row(
+                "SELECT ended_at, duration_sec, deleted_at FROM focus_sessions WHERE id = ?1",
+                [&session_a.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(ended_a.is_some(), "prior >=60s session must be finished");
+        assert!(dur_a.unwrap_or(0) >= 179, "elapsed duration must be saved");
+        assert_eq!(deleted_a, None);
+        assert_eq!(snap_b.active_session_id.as_deref(), Some(session_b.id.as_str()));
+
+        // Case B: Switching again immediately (< DEFAULT_MIN_PERSIST_SEC) soft-deletes session_b instead of stranding it.
+        let (session_c, snap_c) = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            "test::strong::456",
+            "test-task-strong",
+            "test",
+            "test-reminder-strong",
+            "紧急切换",
+            Some(10),
+        )
+        .unwrap();
+        let (ended_b, deleted_b): (Option<i64>, Option<i64>) = db
+            .conn()
+            .query_row(
+                "SELECT ended_at, deleted_at FROM focus_sessions WHERE id = ?1",
+                [&session_b.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(ended_b, None);
+        assert!(deleted_b.is_some(), "short <60s prior session must be soft-deleted");
+
+        let open_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM focus_sessions WHERE ended_at IS NULL AND deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open_count, 1);
+        assert_eq!(snap_c.active_session_id.as_deref(), Some(session_c.id.as_str()));
+    }
+
+    #[test]
+    fn start_focus_for_reminder_in_db_rolls_back_atomically_on_invalid_fire_key_or_dismiss_failure() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "重要任务".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("09:00".into()),
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let started_prior = Utc::now().timestamp_millis() - 120_000;
+        let prior = FocusRepo::start(
+            &db,
+            Some(&task.id),
+            "原有专注",
+            FocusMode::Countdown,
+            started_prior,
+        )
+        .unwrap();
+        let initial_snap = FocusRuntimeSnapshot {
+            active_session_id: Some(prior.id.clone()),
+            task_id: Some(task.id.clone()),
+            title: "原有专注".into(),
+            mode: FocusMode::Countdown,
+            phase: "focus".into(),
+            target_minutes: 25,
+            started_at_ms: Some(started_prior),
+            is_running: true,
+            updated_at_ms: started_prior,
+            break_kind: None,
+            break_target_minutes: None,
+        };
+        let focus_runtime = Mutex::new(initial_snap.clone());
+
+        let sessions_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM focus_sessions", [], |r| r.get(0))
+            .unwrap();
+        let sync_ops_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+
+        // 1. Invalid empty fire_key rejects cleanly before mutating DB or focus_runtime.
+        let err = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            "",
+            &task.id,
+            "2026-12-25",
+            &task.reminders[0].id,
+            "重要任务",
+            None,
+        );
+        assert!(err.is_err());
+
+        let sessions_after_empty: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM focus_sessions", [], |r| r.get(0))
+            .unwrap();
+        let sync_ops_after_empty: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sessions_after_empty, sessions_before);
+        assert_eq!(sync_ops_after_empty, sync_ops_before);
+        assert_eq!(focus_runtime.lock().unwrap().clone(), initial_snap);
+
+        // 2. DB failure during dismiss_in_tx rolls back both finish_in_tx and start_in_tx atomically.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_dismiss_insert BEFORE INSERT ON reminder_fires
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated dismiss failure');
+                 END;",
+            )
+            .unwrap();
+        let valid_key = format!("{}::2026-12-25::{}", task.id, task.reminders[0].id);
+        let tx_err = start_focus_for_reminder_in_db(
+            &db,
+            &focus_runtime,
+            &valid_key,
+            &task.id,
+            "2026-12-25",
+            &task.reminders[0].id,
+            "重要任务",
+            None,
+        );
+        assert!(tx_err.is_err());
+
+        let sessions_after_tx: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM focus_sessions", [], |r| r.get(0))
+            .unwrap();
+        let sync_ops_after_tx: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        let (prior_ended, prior_deleted): (Option<i64>, Option<i64>) = db
+            .conn()
+            .query_row(
+                "SELECT ended_at, deleted_at FROM focus_sessions WHERE id = ?1",
+                [&prior.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sessions_after_tx, sessions_before);
+        assert_eq!(sync_ops_after_tx, sync_ops_before);
+        assert_eq!(prior_ended, None);
+        assert_eq!(prior_deleted, None);
+        assert_eq!(focus_runtime.lock().unwrap().clone(), initial_snap);
+    }
+
+    #[test]
+    fn hydrate_focus_runtime_from_db_picks_up_external_open_session_and_preserves_memory_break() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "dida-hydrate-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = DidaDb::open(&dir.join("dida.db")).unwrap();
+
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "深度写作".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Pure in-memory break state (no DB session) must stay untouched when DB has no open session.
+        let break_snap = FocusRuntimeSnapshot {
+            active_session_id: None,
+            task_id: None,
+            title: String::new(),
+            mode: FocusMode::Countdown,
+            phase: "break".to_string(),
+            target_minutes: 25,
+            started_at_ms: Some(1_735_000_000_000),
+            is_running: true,
+            updated_at_ms: 1_735_000_000_123,
+            break_kind: Some("short".to_string()),
+            break_target_minutes: Some(5),
+        };
+        let preserved = hydrate_focus_runtime_from_db(&db, &break_snap).unwrap();
+        assert_eq!(preserved, break_snap);
+
+        // Simulate Android JNI `startFocusFromReminder` writing directly to SQLite.
+        let started_ms = chrono::Utc::now().timestamp_millis() - 5_000;
+        let session = FocusRepo::start(
+            &db,
+            Some(&task.id),
+            "深度写作",
+            FocusMode::Countdown,
+            started_ms,
+        )
+        .unwrap();
+
+        let idle = FocusRuntimeSnapshot::default();
+        let hydrated = hydrate_focus_runtime_from_db(&db, &idle).unwrap();
+        assert!(hydrated.is_running);
+        assert_eq!(hydrated.phase, "focus");
+        assert_eq!(hydrated.active_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(hydrated.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(hydrated.title, "深度写作");
+        assert_eq!(hydrated.started_at_ms, Some(started_ms));
+        assert!(hydrated.updated_at_ms > idle.updated_at_ms);
+
+        // When the DB session finishes externally, hydration reconciles back to idle.
+        FocusRepo::finish(&db, &session.id, started_ms + 90_000, 60, None).unwrap();
+        let cleared = hydrate_focus_runtime_from_db(&db, &hydrated).unwrap();
+        assert!(!cleared.is_running);
+        assert_eq!(cleared.active_session_id, None);
+        assert!(cleared.updated_at_ms > hydrated.updated_at_ms);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_lan_client_status_redacts_device_token() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let unpaired = load_lan_client_status(&db).unwrap();
+        assert!(!unpaired.paired);
+        assert_eq!(unpaired.host_device_id, None);
+        assert_eq!(unpaired.host_addr, None);
+
+        let secret_token = "super-secret-lan-bearer-token-99999";
+        dida_core::LanClientConfigRepo::save(
+            &db,
+            &dida_core::LanClientConfig {
+                host_device_id: "win-host-device-01".to_string(),
+                host_addr: "192.168.1.88:47821".to_string(),
+                device_token: secret_token.to_string(),
+            },
+        )
+        .unwrap();
+
+        let status = load_lan_client_status(&db).unwrap();
+        assert!(status.paired);
+        assert_eq!(status.host_device_id.as_deref(), Some("win-host-device-01"));
+        assert_eq!(status.host_addr.as_deref(), Some("192.168.1.88:47821"));
+
+        let serialized = serde_json::to_string(&status).unwrap();
+        assert!(
+            !serialized.contains(secret_token),
+            "device_token leaked in serialized LanClientStatusResponse: {serialized}"
+        );
+        assert!(!serialized.contains("device_token"));
+
+        dida_core::LanClientConfigRepo::clear(&db).unwrap();
+        let after_clear = load_lan_client_status(&db).unwrap();
+        assert!(!after_clear.paired);
     }
 }

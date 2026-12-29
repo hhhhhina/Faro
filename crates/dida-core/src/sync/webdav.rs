@@ -206,8 +206,12 @@ impl HttpWebDavTransport {
             None
         };
 
+        #[cfg(not(target_os = "android"))]
+        let tls_provider = TlsProvider::NativeTls;
+        #[cfg(target_os = "android")]
+        let tls_provider = TlsProvider::Rustls;
         let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
+            .provider(tls_provider)
             .build();
         // Direct connections avoid accidental local dead-proxy interception (e.g. loopback tests
         // and domestic Jianguoyun endpoints).

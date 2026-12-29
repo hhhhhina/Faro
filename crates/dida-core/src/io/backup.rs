@@ -1846,6 +1846,7 @@ mod tests {
                 eisenhower: false,
                 ..VisibleModules::default()
             },
+            ..ThemeConfig::default()
         };
         ThemeRepo::save_theme(&src, &theme).unwrap();
 
@@ -2162,7 +2163,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_ver, "3");
+        assert_eq!(schema_ver, "4");
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
         let fire_count: i64 = db
             .conn()

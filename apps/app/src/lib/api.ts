@@ -313,6 +313,8 @@ export interface UndoSummary {
 export type ColorMode = "light" | "dark" | "system";
 export type CornerRadius = "sharp" | "standard" | "rounded";
 export type Density = "compact" | "comfortable";
+export type GlassStyle = "liquid" | "frosted";
+export type AmbientMode = "silk" | "glow" | "minimal";
 
 export interface VisibleModules {
   today: boolean;
@@ -344,6 +346,8 @@ export interface ThemeConfig {
   font_scale: number;
   density: Density;
   visible_modules: VisibleModules;
+  glass_style?: GlassStyle;
+  ambient_mode?: AmbientMode;
 }
 
 export interface WidgetStyle {
@@ -405,13 +409,9 @@ export interface ImportResult {
   warnings: string[];
 }
 
-export type WidgetKind =
-  | "today"
-  | "calendar"
-  | "habits"
-  | "capsule"
-  | "quick-capture"
-  | "strong-alert";
+export type WidgetKind = "capsule" | "quick-capture" | "strong-alert";
+
+export type DeviceReminderPolicy = "all" | "soft_only" | "silent";
 
 export interface WidgetRuntimeInfo {
   kind: string;
@@ -438,6 +438,8 @@ export interface DueReminder {
   start_at: number | null;
   start_date: string | null;
   is_all_day: boolean;
+  snooze_count: number;
+  escalated_strong: boolean;
 }
 
 export interface FocusRuntimeSnapshot {
@@ -524,6 +526,27 @@ export interface DesktopSyncStatus {
   lan: LanSyncStatus;
   paired_devices: PairedDevice[];
   webdav: WebDavPublicConfig;
+}
+
+export interface LanClientStatus {
+  paired: boolean;
+  host_device_id: string | null;
+  host_addr: string | null;
+}
+
+export interface LanPairResult {
+  paired: boolean;
+  host_device_id: string;
+  host_addr: string;
+  applied_ops: number;
+}
+
+export interface LanClientSyncResult {
+  paired: boolean;
+  pushed_ops: number;
+  pulled_ops: number;
+  applied_ops: number;
+  latest_host_seq: number;
 }
 
 export type MonthlyMode =
@@ -953,6 +976,28 @@ export const api = {
     invoke<void>("reminder_test", { mode }),
   reminderActiveAlert: (): Promise<DueReminder | null> =>
     invoke<DueReminder | null>("reminder_active_alert"),
+  reminderStartFocus: (
+    fireKey: string,
+    taskId: string,
+    occurrenceKey: string,
+    reminderId: string,
+    title: string,
+    targetMinutes?: number,
+  ): Promise<FocusSession> =>
+    invoke<FocusSession>("reminder_start_focus", {
+      fireKey,
+      taskId,
+      occurrenceKey,
+      reminderId,
+      title,
+      targetMinutes: targetMinutes ?? null,
+    }),
+  deviceReminderPolicyGet: (): Promise<DeviceReminderPolicy> =>
+    invoke<DeviceReminderPolicy>("device_reminder_policy_get"),
+  deviceReminderPolicySet: (
+    policy: DeviceReminderPolicy,
+  ): Promise<DeviceReminderPolicy> =>
+    invoke<DeviceReminderPolicy>("device_reminder_policy_set", { policy }),
 
   focusRuntimeGet: (): Promise<FocusRuntimeSnapshot> =>
     invoke<FocusRuntimeSnapshot>("focus_runtime_get"),
@@ -982,4 +1027,21 @@ export const api = {
     }),
   syncWebdavSyncNow: (): Promise<WebDavSyncSummary> =>
     invoke<WebDavSyncSummary>("sync_webdav_sync_now"),
+  syncLanClientStatus: (): Promise<LanClientStatus> =>
+    invoke<LanClientStatus>("sync_lan_client_status"),
+  syncLanPairWithHost: (
+    hostAddr: string,
+    code6: string,
+    deviceName?: string | null,
+    secret?: string | null,
+  ): Promise<LanPairResult> =>
+    invoke<LanPairResult>("sync_lan_pair_with_host", {
+      hostAddr,
+      code6,
+      deviceName: deviceName ?? null,
+      secret: secret ?? null,
+    }),
+  syncLanUnpair: (): Promise<boolean> => invoke<boolean>("sync_lan_unpair"),
+  syncLanSyncNow: (): Promise<LanClientSyncResult> =>
+    invoke<LanClientSyncResult>("sync_lan_sync_now"),
 };

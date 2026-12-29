@@ -18,13 +18,14 @@ import {
   type FocusStats,
   type Task,
 } from "../lib/api";
+import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore } from "../stores/appStore";
 import {
   DEFAULT_MIN_PERSIST_SEC,
   useFocusStore,
 } from "../stores/focusStore";
 import { CylinderPieChart, type CylinderPieSlice } from "./CylinderPieChart";
-import { SPRING_SNAPPY } from "./MotionPrimitives";
+import { RollingClockText, SPRING_SNAPPY } from "./MotionPrimitives";
 
 export interface PomodoroViewProps {
   refreshSignal?: number;
@@ -72,6 +73,7 @@ export function PomodoroView({
   const storeTasks = useAppStore((s) => s.tasks);
   const storeDataVersion = useAppStore((s) => s.dataVersion);
   const effectiveSignal = refreshSignal ?? storeDataVersion;
+  const androidMode = isAndroidNative();
 
   const phase = useFocusStore((s) => s.phase);
   const mode = useFocusStore((s) => s.mode);
@@ -303,24 +305,26 @@ export function PomodoroView({
 
         {/* Header controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              void api.widgetToggle("capsule", true).catch((err) => {
-                setLoadError(err instanceof Error ? err.message : String(err));
-              });
-            }}
-            className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
-            style={{
-              borderRadius: "var(--radius-control)",
-              borderColor: "var(--border-subtle)",
-              backgroundColor: "var(--bg-elevated)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            <PictureInPicture2 size={13} />
-            悬浮胶囊
-          </button>
+          {!androidMode && (
+            <button
+              type="button"
+              onClick={() => {
+                void api.widgetToggle("capsule", true).catch((err) => {
+                  setLoadError(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
+              style={{
+                borderRadius: "var(--radius-control)",
+                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--bg-elevated)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <PictureInPicture2 size={13} />
+              悬浮胶囊
+            </button>
+          )}
 
           {/* Mode switcher */}
           <div
@@ -475,7 +479,7 @@ export function PomodoroView({
         style={{ gap: "var(--density-gap)" }}
       >
         {/* Timer Card */}
-        <div className="glass-card flex flex-col items-center justify-between gap-5 p-6">
+        <div className="glass-card liquid-glass flex flex-col items-center justify-between gap-5 p-6">
           {/* Task binding */}
           <div className="grid w-full max-w-lg grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
@@ -524,7 +528,18 @@ export function PomodoroView({
 
           {/* Circular Timer */}
           <div className="relative flex flex-col items-center justify-center">
-            <svg width="248" height="248" viewBox="0 0 248 248" className="-rotate-90">
+            {isTicking && (
+              <span
+                aria-hidden="true"
+                className="focus-breathing-aura pointer-events-none absolute h-[268px] w-[268px] rounded-full"
+                style={{
+                  background: isBreakPhase
+                    ? "radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, transparent 70%)"
+                    : "radial-gradient(circle, rgba(var(--accent-rgb), 0.22) 0%, transparent 70%)",
+                }}
+              />
+            )}
+            <svg width="248" height="248" viewBox="0 0 248 248" className="relative -rotate-90">
               <circle
                 cx="124"
                 cy="124"
@@ -563,13 +578,12 @@ export function PomodoroView({
                     ? "倒计时"
                     : "正计时心流"}
               </span>
-              <div
-                data-testid="pomodoro-display"
+              <RollingClockText
+                testId="pomodoro-display"
+                value={formatClock(displaySec)}
                 className="text-5xl font-semibold tracking-tight tabular-nums"
                 style={{ color: "var(--text-primary)" }}
-              >
-                {formatClock(displaySec)}
-              </div>
+              />
               <div
                 data-testid="pomodoro-elapsed"
                 className="inline-flex items-center gap-1 text-xs tabular-nums"

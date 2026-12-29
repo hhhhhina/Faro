@@ -43,6 +43,23 @@ pub enum Density {
     Comfortable,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassStyle {
+    #[default]
+    Liquid,
+    Frosted,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbientMode {
+    #[default]
+    Silk,
+    Glow,
+    Minimal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisibleModules {
@@ -91,6 +108,8 @@ impl ThemePreset {
             font_scale: 1.0,
             density: self.density,
             visible_modules: VisibleModules::default(),
+            glass_style: GlassStyle::Liquid,
+            ambient_mode: AmbientMode::Silk,
         }
     }
 }
@@ -105,6 +124,8 @@ pub struct ThemeConfig {
     pub font_scale: f64,
     pub density: Density,
     pub visible_modules: VisibleModules,
+    pub glass_style: GlassStyle,
+    pub ambient_mode: AmbientMode,
 }
 
 impl Default for ThemeConfig {
@@ -117,6 +138,8 @@ impl Default for ThemeConfig {
             font_scale: 1.0,
             density: Density::Comfortable,
             visible_modules: VisibleModules::default(),
+            glass_style: GlassStyle::Liquid,
+            ambient_mode: AmbientMode::Silk,
         }
     }
 }
@@ -213,6 +236,8 @@ impl ThemeConfig {
             font_scale,
             density: self.density,
             visible_modules: self.visible_modules.clone(),
+            glass_style: self.glass_style,
+            ambient_mode: self.ambient_mode,
         })
     }
 
@@ -229,6 +254,8 @@ impl ThemeConfig {
             },
             density: self.density,
             visible_modules: self.visible_modules.clone(),
+            glass_style: self.glass_style,
+            ambient_mode: self.ambient_mode,
         };
         serde_json::to_string_pretty(&sanitized).unwrap_or_else(|_| "{}".to_string())
     }
@@ -545,6 +572,8 @@ mod tests {
                 habits: false,
                 ..VisibleModules::default()
             },
+            glass_style: GlassStyle::Liquid,
+            ambient_mode: AmbientMode::Silk,
         };
         ThemeRepo::save_theme(&db, &theme).unwrap();
 
@@ -630,6 +659,8 @@ mod tests {
                 font_scale: 3.0,
                 density: Density::Compact,
                 visible_modules: VisibleModules::default(),
+                glass_style: GlassStyle::Liquid,
+                ambient_mode: AmbientMode::Silk,
             },
         )
         .unwrap();
@@ -720,5 +751,45 @@ mod tests {
         ThemeRepo::save_theme(&db, &portable).unwrap();
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), saved);
         assert_eq!(ThemeRepo::load_theme(&db).unwrap(), portable);
+    }
+
+    #[test]
+    fn theme_config_defaults_glass_style_liquid_and_ambient_silk_on_legacy_json() {
+        let legacy_json = r##"{
+            "preset_id": "mist-light",
+            "color_mode": "light",
+            "accent_color": "#3b82f6",
+            "corner_radius": "standard",
+            "font_scale": 1.0,
+            "density": "comfortable",
+            "visible_modules": {
+                "today": true,
+                "next_7_days": true,
+                "calendar": true,
+                "eisenhower": true,
+                "habits": true,
+                "pomodoro": true
+            }
+        }"##;
+
+        let imported = ThemeConfig::import_json(legacy_json).unwrap();
+        assert_eq!(imported.glass_style, GlassStyle::Liquid);
+        assert_eq!(imported.ambient_mode, AmbientMode::Silk);
+
+        let custom = ThemeConfig {
+            glass_style: GlassStyle::Frosted,
+            ambient_mode: AmbientMode::Minimal,
+            ..imported
+        };
+        let exported = custom.export_json();
+        assert!(exported.contains(r#""glass_style": "frosted""#));
+        assert!(exported.contains(r#""ambient_mode": "minimal""#));
+        assert_eq!(ThemeConfig::import_json(&exported).unwrap(), custom);
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let saved = ThemeRepo::save_theme(&db, &custom).unwrap();
+        assert_eq!(saved.glass_style, GlassStyle::Frosted);
+        assert_eq!(saved.ambient_mode, AmbientMode::Minimal);
+        assert_eq!(ThemeRepo::load_theme(&db).unwrap(), custom);
     }
 }

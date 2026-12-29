@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_calendar_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_liquid_glass"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_calendar_month"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="周历日程"
+            android:textColor="#FFF8FAFC"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="7天"
+            android:textColor="#FF93C5FD"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="一" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="1" android:textColor="#FF60A5FA" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#FF93C5FD" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="二" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="2" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="三" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="3" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="四" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="4" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="五" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="5" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="六" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="6" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:orientation="vertical">
+            <TextView android:id="@+id/cal_wd_6" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="日" android:textColor="#99CBD5E1" android:textSize="10sp" />
+            <TextView android:id="@+id/cal_day_6" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="7" android:textColor="#FFF8FAFC" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/cal_cnt_6" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="·" android:textColor="#66FFFFFF" android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="8dp"
+        android:background="#24FFFFFF"
+        android:orientation="horizontal" />
+
+    <TextView
+        android:id="@+id/widget_calendar_preview"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:text="未来 7 天暂无日程"
+        android:textColor="#CCE2E8F0"
+        android:textSize="11sp" />
+</LinearLayout>

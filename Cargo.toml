@@ -1,7 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/dida-core", "crates/dida-cli", "apps/app/src-tauri"]
+members = ["crates/dida-core", "crates/dida-cli", "crates/dida-ffi", "apps/app/src-tauri"]
 
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
