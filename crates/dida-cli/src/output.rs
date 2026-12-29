@@ -224,6 +224,167 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                 "Imported: lists={lists}, tasks={tasks}, subtasks={subtasks}, skipped_duplicates={skipped}\n"
             ));
         }
+        OutputKind::SyncStatus => {
+            let dev_id = data["device_id"].as_str().unwrap_or("");
+            let fp = data["vault_fingerprint"].as_str().unwrap_or("");
+            let seq = data["latest_seq"].as_i64().unwrap_or(0);
+            let paired_cnt = data["paired_devices_count"].as_u64().unwrap_or(0);
+            out.push_str(&format!("Device ID: {dev_id}\n"));
+            out.push_str(&format!("Vault fingerprint: {fp}\n"));
+            out.push_str(&format!("Latest seq: {seq}\n"));
+            out.push_str(&format!("Paired devices: {paired_cnt}\n"));
+            if data["lan_client"]["paired"].as_bool().unwrap_or(false) {
+                let host_addr = data["lan_client"]["host_addr"].as_str().unwrap_or("");
+                let host_id = data["lan_client"]["host_device_id"].as_str().unwrap_or("");
+                out.push_str(&format!("LAN client: paired ({host_addr}, host={host_id})\n"));
+            } else {
+                out.push_str("LAN client: not paired\n");
+            }
+            let wd = &data["webdav"];
+            let wd_state = if wd["enabled"].as_bool().unwrap_or(false) {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            let wd_url = wd["base_url"].as_str().unwrap_or("");
+            let wd_root = wd["remote_root"].as_str().unwrap_or("");
+            let wd_pw = if wd["has_password"].as_bool().unwrap_or(false) {
+                "set"
+            } else {
+                "unset"
+            };
+            out.push_str(&format!(
+                "WebDAV: {wd_state} (url={wd_url}, root={wd_root}, password={wd_pw})\n"
+            ));
+            if let Some(ts) = wd["last_sync_at"].as_i64() {
+                out.push_str(&format!("  last_sync_at: {ts}\n"));
+            }
+            if let Some(err) = wd["last_error"].as_str() {
+                out.push_str(&format!("  last_error: {err}\n"));
+            }
+        }
+        OutputKind::SyncRecoveryHint => {
+            let fp = data["vault_fingerprint"].as_str().unwrap_or("");
+            let hint = data["hint"].as_str().unwrap_or(
+                "Pass --show to reveal the recovery code, or --import <CODE> to import an existing recovery code.",
+            );
+            out.push_str(&format!("Vault fingerprint: {fp}\n{hint}\n"));
+        }
+        OutputKind::SyncRecoveryExport => {
+            let fp = data["vault_fingerprint"].as_str().unwrap_or("");
+            let code = data["recovery_code"].as_str().unwrap_or("");
+            out.push_str(&format!("Vault fingerprint: {fp}\nRecovery code: {code}\n"));
+        }
+        OutputKind::SyncRecoveryImport => {
+            let fp = data["vault_fingerprint"].as_str().unwrap_or("");
+            out.push_str(&format!("Imported vault key (fingerprint: {fp})\n"));
+        }
+        OutputKind::SyncDevicesList => {
+            if let Some(devices) = data.as_array() {
+                if devices.is_empty() {
+                    out.push_str("No paired devices.\n");
+                } else {
+                    for dev in devices {
+                        let state = if dev["revoked_at"].is_null() {
+                            "active"
+                        } else {
+                            "revoked"
+                        };
+                        let name = dev["device_name"].as_str().unwrap_or("");
+                        let platform = dev["platform"].as_str().unwrap_or("");
+                        let id = dev["device_id"].as_str().unwrap_or("");
+                        let seq = dev["last_sync_seq"].as_i64().unwrap_or(0);
+                        out.push_str(&format!(
+                            "[{state}] {name} ({platform})  id={id}  last_sync_seq={seq}\n"
+                        ));
+                    }
+                }
+            }
+        }
+        OutputKind::SyncDeviceRevoke => {
+            let id = data["device_id"].as_str().unwrap_or("");
+            if data["revoked"].as_bool().unwrap_or(false) {
+                out.push_str(&format!("Revoked device {id}\n"));
+            } else {
+                out.push_str(&format!("Device {id} was not active or not found\n"));
+            }
+        }
+        OutputKind::SyncLanPair => {
+            let host_id = data["host_device_id"].as_str().unwrap_or("");
+            let host_addr = data["host_addr"].as_str().unwrap_or("");
+            let fp = data["vault_fingerprint"].as_str().unwrap_or("");
+            out.push_str(&format!(
+                "Paired with LAN host {host_id} ({host_addr}), vault fingerprint: {fp}\n"
+            ));
+        }
+        OutputKind::SyncLanSync => {
+            let host_id = data["host_device_id"].as_str().unwrap_or("");
+            let pushed = data["pushed_ops"].as_u64().unwrap_or(0);
+            let pulled = data["pulled_ops"].as_u64().unwrap_or(0);
+            let applied = data["applied_ops"].as_u64().unwrap_or(0);
+            let skipped = data["skipped_duplicates"].as_u64().unwrap_or(0);
+            let latest = data["latest_host_seq"].as_i64().unwrap_or(0);
+            out.push_str(&format!(
+                "LAN sync OK (host={host_id}): pushed={pushed}, pulled={pulled}, applied={applied}, skipped={skipped}, latest_host_seq={latest}\n"
+            ));
+        }
+        OutputKind::SyncLanDiscover => {
+            if let Some(hosts) = data.as_array() {
+                if hosts.is_empty() {
+                    out.push_str("No LAN sync hosts discovered.\n");
+                } else {
+                    for h in hosts {
+                        let name = h["host_name"].as_str().unwrap_or("");
+                        let id = h["host_device_id"].as_str().unwrap_or("");
+                        let port = h["port"].as_u64().unwrap_or(0);
+                        let addr = h["addresses"]
+                            .as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        out.push_str(&format!("{name} ({id})  {addr}:{port}\n"));
+                    }
+                }
+            }
+        }
+        OutputKind::SyncWebDavConfig => {
+            let enabled = data["enabled"].as_bool().unwrap_or(false);
+            let url = data["base_url"].as_str().unwrap_or("");
+            let username = data["username"].as_str().unwrap_or("");
+            let has_pw = data["has_password"].as_bool().unwrap_or(false);
+            let root = data["remote_root"].as_str().unwrap_or("");
+            let interval = data["auto_sync_interval_sec"].as_u64().unwrap_or(0);
+            out.push_str(&format!(
+                "WebDAV config saved: enabled={enabled}, url={url}, username={username}, has_password={has_pw}, root={root}, interval={interval}s\n"
+            ));
+        }
+        OutputKind::SyncWebDavTest => {
+            let url = data["base_url"].as_str().unwrap_or("");
+            let root = data["remote_root"].as_str().unwrap_or("");
+            out.push_str(&format!("WebDAV connection OK ({url}, root={root})\n"));
+        }
+        OutputKind::SyncNow => {
+            if data["lan"].is_object() {
+                let l = &data["lan"];
+                out.push_str(&format!(
+                    "LAN: pushed={}, pulled={}, applied={}, skipped={}\n",
+                    l["pushed_ops"].as_u64().unwrap_or(0),
+                    l["pulled_ops"].as_u64().unwrap_or(0),
+                    l["applied_ops"].as_u64().unwrap_or(0),
+                    l["skipped_duplicates"].as_u64().unwrap_or(0),
+                ));
+            }
+            if data["webdav"].is_object() {
+                let w = &data["webdav"];
+                out.push_str(&format!(
+                    "WebDAV: uploaded_ops={}, downloaded_chunks={}, applied_ops={}, skipped={}\n",
+                    w["uploaded_ops"].as_u64().unwrap_or(0),
+                    w["downloaded_chunks"].as_u64().unwrap_or(0),
+                    w["applied_ops"].as_u64().unwrap_or(0),
+                    w["skipped_duplicates"].as_u64().unwrap_or(0),
+                ));
+            }
+        }
     }
 
     for c in &env.conflicts {

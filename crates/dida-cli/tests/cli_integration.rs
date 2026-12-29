@@ -1335,3 +1335,561 @@ fn ipc_client_forwards_import_ticktick_so_gui_receives_mutation() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(seen_cmd_type.lock().unwrap().as_deref(), Some("import_ticktick"));
 }
+
+#[derive(Default)]
+struct MockWebDavState {
+    dirs: std::collections::HashSet<String>,
+    files: std::collections::HashMap<String, (Vec<u8>, String)>,
+    etag_seq: u64,
+}
+
+fn spawn_mock_webdav_server(
+    expected_auth: &'static str,
+) -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock webdav");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let state = Arc::new(Mutex::new(MockWebDavState::default()));
+
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("set blocking");
+                    handle_mock_webdav_conn(&mut stream, &state, expected_auth);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("mock webdav accept failed: {err}"),
+            }
+        }
+    });
+    (port, stop, handle)
+}
+
+fn handle_mock_webdav_conn(
+    stream: &mut TcpStream,
+    state: &Arc<Mutex<MockWebDavState>>,
+    expected_auth: &str,
+) {
+    let (method, raw_path, headers, body) = read_http_request(stream);
+    let auth = headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .map(|(_, v)| v.as_str());
+    if auth != Some(expected_auth) {
+        let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+
+    let path = raw_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("/")
+        .trim_end_matches('/');
+    let norm_path = if path.is_empty() {
+        "/".to_string()
+    } else {
+        path.to_string()
+    };
+
+    match method.as_str() {
+        "MKCOL" => {
+            state.lock().unwrap().dirs.insert(norm_path);
+            let resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        "PUT" => {
+            let if_match = headers
+                .iter()
+                .find(|(k, _)| k == "if-match")
+                .map(|(_, v)| v.as_str());
+            let mut st = state.lock().unwrap();
+            if let Some(expected_etag) = if_match {
+                let current_etag = st.files.get(&norm_path).map(|(_, e)| e.as_str());
+                if current_etag != Some(expected_etag) {
+                    let resp = "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                    return;
+                }
+            }
+            st.etag_seq += 1;
+            let etag = format!("\"etag-{}\"", st.etag_seq);
+            st.files.insert(norm_path, (body.into_bytes(), etag.clone()));
+            let resp = format!(
+                "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        "GET" => {
+            let st = state.lock().unwrap();
+            if let Some((data, etag)) = st.files.get(&norm_path) {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(data);
+            } else {
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+        "PROPFIND" => {
+            let st = state.lock().unwrap();
+            let prefix = if norm_path == "/" {
+                "/".to_string()
+            } else {
+                format!("{norm_path}/")
+            };
+            let mut xml = String::from(
+                r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">"#,
+            );
+            let self_href = if norm_path == "/" {
+                "/".to_string()
+            } else {
+                format!("{norm_path}/")
+            };
+            xml.push_str(&format!(
+                "<d:response><d:href>{self_href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            ));
+            let mut seen_dirs = std::collections::BTreeSet::new();
+            for d in &st.dirs {
+                if let Some(rest) = d.strip_prefix(&prefix) {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        seen_dirs.insert(rest.to_string());
+                    }
+                }
+            }
+            for child_dir in seen_dirs {
+                xml.push_str(&format!(
+                    "<d:response><d:href>{prefix}{child_dir}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                ));
+            }
+            for (f, (_, etag)) in &st.files {
+                if let Some(rest) = f.strip_prefix(&prefix) {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        xml.push_str(&format!(
+                            "<d:response><d:href>{prefix}{rest}</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>{etag}</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        ));
+                    }
+                }
+            }
+            xml.push_str("</d:multistatus>");
+            let resp = format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                xml.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        "DELETE" => {
+            state.lock().unwrap().files.remove(&norm_path);
+            let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        _ => {
+            let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    }
+    let _ = stream.flush();
+}
+
+#[test]
+fn cli_sync_status_and_recovery_code_roundtrip() {
+    let tmp = TempDir::new("sync-status-rc");
+    let db_a = tmp.path().join("a.db");
+    let db_b = tmp.path().join("b.db");
+    let db_a_str = db_a.to_str().unwrap();
+    let db_b_str = db_b.to_str().unwrap();
+
+    // 1. status initializes local vault key without exposing raw key/recovery code
+    let (status_out, _) = run_dida(&["--db", db_a_str, "sync", "status", "--json"], &[], None);
+    assert_eq!(
+        status_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_stdout = String::from_utf8(status_out.stdout.clone()).unwrap();
+    let status_json = parse_json(&status_out);
+    assert_eq!(status_json["ok"], true);
+    let fp_a = status_json["data"]["vault_fingerprint"]
+        .as_str()
+        .expect("vault_fingerprint must be string")
+        .to_string();
+    assert_eq!(fp_a.len(), 14);
+    assert!(!status_stdout.contains("DIDA1-"));
+    assert_eq!(status_json["data"]["lan_client"]["paired"], false);
+    assert_eq!(status_json["data"]["paired_devices_count"], 0);
+
+    // 2. recovery-code without --show returns fingerprint + hint, never the code
+    let (hint_out, _) = run_dida(
+        &["--db", db_a_str, "sync", "recovery-code", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(hint_out.status.code(), Some(0));
+    let hint_stdout = String::from_utf8(hint_out.stdout.clone()).unwrap();
+    let hint_json = parse_json(&hint_out);
+    assert_eq!(hint_json["data"]["vault_fingerprint"], fp_a);
+    assert_eq!(hint_json["data"]["revealed"], false);
+    assert!(!hint_stdout.contains("DIDA1-"));
+
+    // 3. recovery-code --show reveals DIDA1-... code
+    let (show_out, _) = run_dida(
+        &["--db", db_a_str, "sync", "recovery-code", "--show", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(show_out.status.code(), Some(0));
+    let show_json = parse_json(&show_out);
+    let recovery_code = show_json["data"]["recovery_code"]
+        .as_str()
+        .expect("recovery_code must be string")
+        .to_string();
+    assert!(recovery_code.starts_with("DIDA1-"));
+
+    // Confirm raw key/recovery code never appears in sync status
+    let key_b64 = dida_core::VaultCrypto::ensure_vault_key(&dida_core::DidaDb::open(&db_a).unwrap())
+        .unwrap()
+        .to_base64();
+    assert!(!status_stdout.contains(&recovery_code));
+    assert!(!status_stdout.contains(&key_b64));
+
+    // 4. Import recovery code into DB_B -> matching fingerprint
+    let (imp_out, _) = run_dida(
+        &[
+            "--db",
+            db_b_str,
+            "sync",
+            "recovery-code",
+            "--import",
+            &recovery_code,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        imp_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&imp_out.stderr)
+    );
+    let imp_json = parse_json(&imp_out);
+    assert_eq!(imp_json["ok"], true);
+    assert_eq!(imp_json["data"]["vault_fingerprint"], fp_a);
+
+    // 5. Invalid recovery code exits 2 with ok=false
+    let (bad_out, _) = run_dida(
+        &[
+            "--db",
+            db_b_str,
+            "sync",
+            "recovery-code",
+            "--import",
+            "DIDA1-INVALID",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert_eq!(parse_json(&bad_out)["ok"], false);
+
+    // 6. sync now with no target configured exits 2
+    let (now_out, _) = run_dida(&["--db", db_a_str, "sync", "now", "--json"], &[], None);
+    assert_eq!(now_out.status.code(), Some(2));
+    assert_eq!(parse_json(&now_out)["ok"], false);
+
+    // 7. No sync_ops emitted by status/export/import
+    for path in [&db_a, &db_b] {
+        let db = dida_core::DidaDb::open(path).unwrap();
+        let op_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(op_count, 0);
+    }
+
+    // 8. lan discover smoke check with mDNS disabled
+    let (disc_out, _) = run_dida(
+        &["--db", db_a_str, "sync", "lan", "discover", "--timeout-ms", "50", "--json"],
+        &[("DIDA_DISABLE_MDNS", "1")],
+        None,
+    );
+    assert_eq!(disc_out.status.code(), Some(0));
+    assert_eq!(parse_json(&disc_out)["data"], json!([]));
+}
+
+#[test]
+fn cli_sync_lan_pair_sync_and_revoke_end_to_end() {
+    let tmp = TempDir::new("sync-lan-e2e");
+    let db_a_path = tmp.path().join("host.db");
+    let db_b_path = tmp.path().join("client.db");
+    let db_a_str = db_a_path.to_str().unwrap();
+    let db_b_str = db_b_path.to_str().unwrap();
+
+    let host_db = Arc::new(dida_core::DidaDb::open(&db_a_path).unwrap());
+    let mut server = dida_core::LanSyncServer::start(
+        Arc::clone(&host_db),
+        dida_core::LanSyncServerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            host_name: "Host PC".to_string(),
+            enable_mdns: false,
+        },
+        Arc::new(|| {}),
+    )
+    .expect("start lan sync server");
+    let port = server.port();
+    let pairing = server.start_pairing().expect("start pairing");
+    let host_addr = format!("127.0.0.1:{port}");
+
+    // Seed a task on host DB_A
+    dida_core::TaskRepo::create(
+        &host_db,
+        dida_core::CreateTaskInput {
+            title: "From Host A".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("create host task");
+
+    // Pair DB_B via CLI
+    let (pair_out, _) = run_dida(
+        &[
+            "--db",
+            db_b_str,
+            "sync",
+            "lan",
+            "pair",
+            "--host",
+            &host_addr,
+            "--code",
+            &pairing.code_6,
+            "--name",
+            "CLI Client",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        pair_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&pair_out.stderr),
+        String::from_utf8_lossy(&pair_out.stdout)
+    );
+    let pair_json = parse_json(&pair_out);
+    assert_eq!(pair_json["ok"], true);
+    assert!(pair_json["data"].get("device_token").is_none());
+
+    // Verify status on DB_B never leaks device_token
+    let saved_token = dida_core::LanClientConfigRepo::load(&dida_core::DidaDb::open(&db_b_path).unwrap())
+        .unwrap()
+        .unwrap()
+        .device_token;
+    let (st_b, _) = run_dida(&["--db", db_b_str, "sync", "status", "--json"], &[], None);
+    assert_eq!(st_b.status.code(), Some(0));
+    let st_b_stdout = String::from_utf8(st_b.stdout.clone()).unwrap();
+    assert!(!st_b_stdout.contains(&saved_token));
+    assert_eq!(parse_json(&st_b)["data"]["lan_client"]["paired"], true);
+
+    // Add a task on DB_B via CLI
+    let (add_b, _) = run_dida(
+        &["--db", db_b_str, "add", "From Client B", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(add_b.status.code(), Some(0));
+
+    // Sync DB_B <-> DB_A
+    let (sync_out, _) = run_dida(&["--db", db_b_str, "sync", "lan", "sync", "--json"], &[], None);
+    assert_eq!(
+        sync_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&sync_out.stderr),
+        String::from_utf8_lossy(&sync_out.stdout)
+    );
+    let sync_json = parse_json(&sync_out);
+    assert_eq!(sync_json["ok"], true);
+    assert!(sync_json["data"]["applied_ops"].as_u64().unwrap() >= 1);
+    assert!(sync_json["data"]["pushed_ops"].as_u64().unwrap() >= 1);
+
+    // Verify bidirectional convergence
+    let (list_b, _) = run_dida(&["--db", db_b_str, "list", "--json"], &[], None);
+    let tasks_b = parse_json(&list_b)["data"].as_array().unwrap().clone();
+    assert!(tasks_b.iter().any(|t| t["title"] == "From Host A"));
+    assert!(tasks_b.iter().any(|t| t["title"] == "From Client B"));
+
+    let host_tasks = dida_core::TaskRepo::list(&host_db, dida_core::TaskFilter::default()).unwrap();
+    assert!(host_tasks.iter().any(|t| t.title == "From Host A"));
+    assert!(host_tasks.iter().any(|t| t.title == "From Client B"));
+
+    // List devices on DB_A and revoke CLI Client
+    let (dev_out, _) = run_dida(&["--db", db_a_str, "sync", "devices", "--json"], &[], None);
+    assert_eq!(dev_out.status.code(), Some(0));
+    let devices = parse_json(&dev_out)["data"].as_array().unwrap().clone();
+    let cli_dev = devices
+        .iter()
+        .find(|d| d["device_name"] == "CLI Client")
+        .expect("CLI Client must be listed");
+    let client_device_id = cli_dev["device_id"].as_str().unwrap().to_string();
+
+    let (rev_out, _) = run_dida(
+        &[
+            "--db",
+            db_a_str,
+            "sync",
+            "devices",
+            "--revoke",
+            &client_device_id,
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(rev_out.status.code(), Some(0));
+    let rev_json = parse_json(&rev_out);
+    assert_eq!(rev_json["data"]["revoked"], true);
+
+    // Subsequent sync from revoked DB_B must fail
+    let (sync_revoked, _) = run_dida(
+        &["--db", db_b_str, "sync", "lan", "sync", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(sync_revoked.status.code(), Some(2));
+    assert_eq!(parse_json(&sync_revoked)["ok"], false);
+
+    // --all still shows revoked device while default hides it
+    let (dev_active, _) = run_dida(&["--db", db_a_str, "sync", "devices", "--json"], &[], None);
+    assert!(parse_json(&dev_active)["data"].as_array().unwrap().is_empty());
+    let (dev_all, _) = run_dida(
+        &["--db", db_a_str, "sync", "devices", "--all", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(parse_json(&dev_all)["data"].as_array().unwrap().len(), 1);
+
+    server.shutdown();
+}
+
+#[test]
+fn cli_sync_webdav_config_and_sync_now() {
+    let tmp = TempDir::new("sync-webdav-e2e");
+    let db_a = tmp.path().join("a.db");
+    let db_a_str = db_a.to_str().unwrap();
+
+    // Basic base64("demo:secret-pass")
+    let (port, stop, handle) = spawn_mock_webdav_server("Basic ZGVtbzpzZWNyZXQtcGFzcw==");
+    let url = format!("http://127.0.0.1:{port}/dav");
+
+    let (cfg_out, _) = run_dida(
+        &[
+            "--db",
+            db_a_str,
+            "sync",
+            "webdav",
+            "config",
+            "--enable",
+            "--url",
+            &url,
+            "--username",
+            "demo",
+            "--password",
+            "secret-pass",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        cfg_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&cfg_out.stderr),
+        String::from_utf8_lossy(&cfg_out.stdout)
+    );
+    let cfg_stdout = String::from_utf8(cfg_out.stdout.clone()).unwrap();
+    let cfg_json = parse_json(&cfg_out);
+    assert_eq!(cfg_json["ok"], true);
+    assert_eq!(cfg_json["data"]["enabled"], true);
+    assert_eq!(cfg_json["data"]["has_password"], true);
+    assert!(!cfg_stdout.contains("secret-pass"));
+
+    // Partial update preserves existing password
+    let (upd_out, _) = run_dida(
+        &[
+            "--db",
+            db_a_str,
+            "sync",
+            "webdav",
+            "config",
+            "--interval",
+            "120",
+            "--json",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(upd_out.status.code(), Some(0));
+    let upd_json = parse_json(&upd_out);
+    assert_eq!(upd_json["data"]["has_password"], true);
+    assert_eq!(upd_json["data"]["auto_sync_interval_sec"], 120);
+
+    // Test connection
+    let (test_out, _) = run_dida(
+        &["--db", db_a_str, "sync", "webdav", "test", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(
+        test_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&test_out.stderr),
+        String::from_utf8_lossy(&test_out.stdout)
+    );
+    assert_eq!(parse_json(&test_out)["ok"], true);
+
+    // Add task and run `dida sync now --json`
+    let (add_out, _) = run_dida(
+        &["--db", db_a_str, "add", "WebDAV Task", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(add_out.status.code(), Some(0));
+
+    let (now_out, _) = run_dida(&["--db", db_a_str, "sync", "now", "--json"], &[], None);
+    assert_eq!(
+        now_out.status.code(),
+        Some(0),
+        "stderr: {}, stdout: {}",
+        String::from_utf8_lossy(&now_out.stderr),
+        String::from_utf8_lossy(&now_out.stdout)
+    );
+    let now_json = parse_json(&now_out);
+    assert_eq!(now_json["ok"], true);
+    assert!(now_json["data"]["webdav"]["uploaded_ops"].as_u64().unwrap() >= 1);
+
+    // Check status masks password and reports last_sync_at
+    let (st_out, _) = run_dida(&["--db", db_a_str, "sync", "status", "--json"], &[], None);
+    assert_eq!(st_out.status.code(), Some(0));
+    let st_stdout = String::from_utf8(st_out.stdout.clone()).unwrap();
+    let st_json = parse_json(&st_out);
+    assert!(!st_stdout.contains("secret-pass"));
+    assert_eq!(st_json["data"]["webdav"]["has_password"], true);
+    assert!(st_json["data"]["webdav"]["last_sync_at"].as_i64().is_some());
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("mock webdav thread");
+}

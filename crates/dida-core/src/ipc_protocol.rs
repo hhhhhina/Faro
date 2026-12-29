@@ -16,6 +16,10 @@ use crate::planning::conflicts::{ms_to_local_date, parse_tz};
 use crate::planning::{BatchOp, PlanningEngine};
 use crate::recurrence::{parse_date_strict, HolidayCalendar};
 use crate::repo::{FocusRepo, HabitRepo, ListRepo, TaskRepo};
+use crate::sync::{
+    DeviceRegistry, LanClientConfigRepo, LanSyncClient, SyncEngine, VaultCrypto, VaultKey,
+    WebDavConfigRepo, WebDavSyncAdapter,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliEnvelope<T> {
@@ -182,6 +186,38 @@ pub enum IpcCommand {
         dry_run: bool,
         skip_duplicates: bool,
     },
+    SyncStatus,
+    SyncRecoveryCodeExport,
+    SyncRecoveryCodeImport {
+        code: String,
+    },
+    SyncDevicesList {
+        include_revoked: bool,
+    },
+    SyncDeviceRevoke {
+        device_id: String,
+    },
+    SyncLanPair {
+        host: String,
+        code_6: String,
+        secret: Option<String>,
+        device_name: String,
+        platform: String,
+    },
+    SyncLanSync {
+        host: Option<String>,
+    },
+    SyncWebDavConfig {
+        enabled: Option<bool>,
+        base_url: Option<String>,
+        username: Option<String>,
+        password: Option<String>,
+        clear_password: bool,
+        remote_root: Option<String>,
+        auto_sync_interval_sec: Option<u64>,
+    },
+    SyncWebDavTest,
+    SyncNow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -774,6 +810,220 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                 })
             }
         }
+        IpcCommand::SyncStatus => {
+            let vault_key = VaultCrypto::ensure_vault_key(db)?;
+            let latest_seq = SyncEngine::latest_seq(db)?;
+            let paired_devices_count = DeviceRegistry::list_devices(db, false)?.len();
+            let lan_client = match LanClientConfigRepo::load(db)? {
+                Some(cfg) => json!({
+                    "paired": true,
+                    "host_device_id": cfg.host_device_id,
+                    "host_addr": cfg.host_addr,
+                }),
+                None => json!({ "paired": false }),
+            };
+            let webdav = WebDavConfigRepo::load_public(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "device_id": db.device_id(),
+                    "vault_fingerprint": vault_key.fingerprint(),
+                    "latest_seq": latest_seq,
+                    "paired_devices_count": paired_devices_count,
+                    "lan_client": lan_client,
+                    "webdav": webdav,
+                })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncRecoveryCodeExport => {
+            let vault_key = VaultCrypto::ensure_vault_key(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "recovery_code": vault_key.to_recovery_code(),
+                    "vault_fingerprint": vault_key.fingerprint(),
+                })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncRecoveryCodeImport { code } => {
+            let key = VaultKey::from_recovery_code(&code)?;
+            VaultCrypto::set_vault_key(db, &key)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "imported": true,
+                    "vault_fingerprint": key.fingerprint(),
+                })),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncDevicesList { include_revoked } => {
+            let devices = DeviceRegistry::list_devices(db, include_revoked)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(devices)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncDeviceRevoke { device_id } => {
+            let trimmed = device_id.trim();
+            if trimmed.is_empty() {
+                return Err(DidaError::Validation("device_id cannot be empty".into()));
+            }
+            let revoked = DeviceRegistry::revoke_device(db, trimmed)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "device_id": trimmed,
+                    "revoked": revoked,
+                })),
+                mutated: revoked,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncLanPair {
+            host,
+            code_6,
+            secret,
+            device_name,
+            platform,
+        } => {
+            let cleaned_secret = secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let paired = LanSyncClient::pair_with_host(
+                db,
+                &host,
+                &code_6,
+                cleaned_secret,
+                &device_name,
+                &platform,
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "host_device_id": paired.host_device_id,
+                    "host_addr": paired.host_addr,
+                    "vault_fingerprint": paired.vault_fingerprint,
+                })),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncLanSync { host } => {
+            let cfg = LanClientConfigRepo::load(db)?.ok_or_else(|| {
+                DidaError::Validation(
+                    "LAN sync is not paired yet (run `dida sync lan pair --host <HOST:PORT> --code <6DIGIT>` first)"
+                        .into(),
+                )
+            })?;
+            let target_host = match host.as_deref() {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(DidaError::Validation("--host cannot be empty".into()));
+                    }
+                    trimmed
+                }
+                None => cfg.host_addr.as_str(),
+            };
+            let summary = LanSyncClient::sync_once(db, target_host, &cfg.device_token)?;
+            let mutated = summary.applied_ops > 0;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(summary)?),
+                mutated,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncWebDavConfig {
+            enabled,
+            base_url,
+            username,
+            password,
+            clear_password,
+            remote_root,
+            auto_sync_interval_sec,
+        } => {
+            if clear_password && password.is_some() {
+                return Err(DidaError::Validation(
+                    "cannot pass both password and clear_password".into(),
+                ));
+            }
+            let mut cfg = WebDavConfigRepo::load(db)?;
+            if let Some(en) = enabled {
+                cfg.enabled = en;
+            }
+            if let Some(url) = base_url {
+                cfg.base_url = url;
+            }
+            if let Some(user) = username {
+                cfg.username = user;
+            }
+            if clear_password {
+                cfg.password.clear();
+            } else if let Some(pw) = password {
+                cfg.password = pw;
+            }
+            if let Some(root) = remote_root {
+                cfg.remote_root = root;
+            }
+            if let Some(interval) = auto_sync_interval_sec {
+                cfg.auto_sync_interval_sec = interval;
+            }
+            let public = WebDavConfigRepo::save(db, &cfg)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(public)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncWebDavTest => {
+            let cfg = WebDavConfigRepo::load(db)?;
+            WebDavSyncAdapter::test_connection(&cfg)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "connected": true,
+                    "base_url": cfg.base_url,
+                    "remote_root": cfg.remote_root,
+                })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::SyncNow => {
+            let lan_cfg = LanClientConfigRepo::load(db)?;
+            let webdav_cfg = WebDavConfigRepo::load(db)?;
+            let webdav_enabled = webdav_cfg.enabled;
+            if lan_cfg.is_none() && !webdav_enabled {
+                return Err(DidaError::Validation(
+                    "no sync target configured (pair a LAN host or enable WebDAV first)".into(),
+                ));
+            }
+            let lan_summary = match lan_cfg {
+                Some(cfg) => Some(LanSyncClient::sync_once(
+                    db,
+                    &cfg.host_addr,
+                    &cfg.device_token,
+                )?),
+                None => None,
+            };
+            let webdav_summary = if webdav_enabled {
+                Some(WebDavSyncAdapter::sync_now(db, &webdav_cfg)?)
+            } else {
+                None
+            };
+            let lan_applied = lan_summary.as_ref().map(|s| s.applied_ops).unwrap_or(0);
+            let webdav_applied = webdav_summary.as_ref().map(|s| s.applied_ops).unwrap_or(0);
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "lan": lan_summary,
+                    "webdav": webdav_summary,
+                })),
+                mutated: (lan_applied + webdav_applied) > 0,
+                exit_code: 0,
+            })
+        }
     }
 }
 
@@ -824,4 +1074,149 @@ fn format_ms_local(ms: i64, zone: Tz) -> String {
         .single()
         .unwrap_or_else(Utc::now);
     utc_dt.with_timezone(&zone).to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_ipc_mutation_flags_and_redaction_and_password_preservation() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        // SyncStatus is read-only (no sync_ops, mutated == false) and redacts vault key.
+        let status = execute_ipc_command(&db, &cal, IpcCommand::SyncStatus);
+        assert_eq!(status.exit_code, 0);
+        assert!(!status.mutated);
+        let key_b64 = VaultCrypto::ensure_vault_key(&db).unwrap().to_base64();
+        assert!(!status.envelope.data.as_ref().unwrap().to_string().contains(&key_b64));
+
+        // SyncRecoveryCodeExport is read-only.
+        let export = execute_ipc_command(&db, &cal, IpcCommand::SyncRecoveryCodeExport);
+        assert_eq!(export.exit_code, 0);
+        assert!(!export.mutated);
+        let code = export.envelope.data.as_ref().unwrap()["recovery_code"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // SyncRecoveryCodeImport mutates local vault key; invalid code exits 2.
+        let imp = execute_ipc_command(&db, &cal, IpcCommand::SyncRecoveryCodeImport { code });
+        assert_eq!(imp.exit_code, 0);
+        assert!(imp.mutated);
+
+        let bad_imp = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncRecoveryCodeImport {
+                code: "DIDA1-BAD".into(),
+            },
+        );
+        assert_eq!(bad_imp.exit_code, 2);
+        assert!(!bad_imp.mutated);
+
+        // SyncDevicesList is read-only; SyncDeviceRevoke reports mutated == revoked.
+        let devs = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncDevicesList {
+                include_revoked: false,
+            },
+        );
+        assert_eq!(devs.exit_code, 0);
+        assert!(!devs.mutated);
+
+        let revoke_missing = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncDeviceRevoke {
+                device_id: "nonexistent".into(),
+            },
+        );
+        assert_eq!(revoke_missing.exit_code, 0);
+        assert!(!revoke_missing.mutated);
+        assert_eq!(revoke_missing.envelope.data.as_ref().unwrap()["revoked"], false);
+
+        // SyncWebDavConfig mutates, preserves password on partial update, rejects ambiguity, and clears when requested.
+        let wd1 = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncWebDavConfig {
+                enabled: Some(true),
+                base_url: Some("http://127.0.0.1:9999/dav".into()),
+                username: Some("u".into()),
+                password: Some("p-secret".into()),
+                clear_password: false,
+                remote_root: None,
+                auto_sync_interval_sec: None,
+            },
+        );
+        assert_eq!(wd1.exit_code, 0);
+        assert!(wd1.mutated);
+        assert_eq!(wd1.envelope.data.as_ref().unwrap()["has_password"], true);
+        assert!(!wd1.envelope.data.as_ref().unwrap().to_string().contains("p-secret"));
+
+        let wd2 = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncWebDavConfig {
+                enabled: None,
+                base_url: None,
+                username: None,
+                password: None,
+                clear_password: false,
+                remote_root: None,
+                auto_sync_interval_sec: Some(90),
+            },
+        );
+        assert_eq!(wd2.exit_code, 0);
+        assert!(wd2.mutated);
+        assert_eq!(wd2.envelope.data.as_ref().unwrap()["has_password"], true);
+        assert_eq!(WebDavConfigRepo::load(&db).unwrap().password, "p-secret");
+
+        let wd_ambig = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncWebDavConfig {
+                enabled: None,
+                base_url: None,
+                username: None,
+                password: Some("new".into()),
+                clear_password: true,
+                remote_root: None,
+                auto_sync_interval_sec: None,
+            },
+        );
+        assert_eq!(wd_ambig.exit_code, 2);
+        assert!(!wd_ambig.mutated);
+
+        let wd_clear = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::SyncWebDavConfig {
+                enabled: Some(false),
+                base_url: None,
+                username: None,
+                password: None,
+                clear_password: true,
+                remote_root: None,
+                auto_sync_interval_sec: None,
+            },
+        );
+        assert_eq!(wd_clear.exit_code, 0);
+        assert_eq!(wd_clear.envelope.data.as_ref().unwrap()["has_password"], false);
+
+        // SyncNow with neither LAN nor WebDAV enabled exits 2.
+        let now_empty = execute_ipc_command(&db, &cal, IpcCommand::SyncNow);
+        assert_eq!(now_empty.exit_code, 2);
+        assert!(!now_empty.mutated);
+
+        // Confirm zero sync_ops emitted across all device-local sync operations.
+        let op_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(op_count, 0);
+    }
 }
