@@ -28,6 +28,7 @@ if (-not (Test-Path $NdkBin)) {
 Remove-Item Env:*PROXY* -ErrorAction SilentlyContinue
 $env:NO_PROXY = "rsproxy.cn,registry.npmmirror.com,maven.aliyun.com,mirrors.cloud.tencent.com,dl.google.com"
 $env:no_proxy = $env:NO_PROXY
+$env:GRADLE_OPTS = "-Djava.net.useSystemProxies=false"
 
 $env:JAVA_HOME = $JavaHome
 $env:ANDROID_HOME = $AndroidHome
@@ -65,7 +66,7 @@ try {
         throw "Frontend build failed with exit code $LASTEXITCODE"
     }
 
-    $tauriArgs = @("tauri", "android", "build", "--apk", "true", "--target", "aarch64")
+    $tauriArgs = @("tauri", "android", "build", "--apk", "--target", "aarch64")
     if ($DebugBuild) {
         $tauriArgs += "--debug"
     }

@@ -4,6 +4,13 @@
     native <methods>;
 }
 
+# Preserve WebView JavascriptInterface annotations and bridge methods.
+-keepattributes *Annotation*
+-keep class com.didalike.app.AndroidHyperOsJsBridge { *; }
+-keepclassmembers class com.didalike.app.** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Preserve Tauri Android bridge classes and WebView/JNI callbacks.
 -keep class app.tauri.** { *; }
 -keepclassmembers class app.tauri.** {

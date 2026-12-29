@@ -3,4 +3,12 @@
     <style name="Theme.dida_app" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- Customize your theme here. -->
     </style>
+
+    <!-- Cloudy Liquid Glass lock-screen strong reminder overlay theme. -->
+    <style name="Theme.DidaAlarm" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#CC090D16</item>
+    </style>
 </resources>

@@ -9,9 +9,14 @@ import {
   Timer,
   X,
 } from "lucide-react";
-import { onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import {
+  consumeAndroidPendingView,
+  isAndroidNative,
+  rescheduleAndroidAlarms,
+} from "./lib/androidBridge";
 import { useAppStore } from "./stores/appStore";
-import { initFocusSync } from "./stores/focusStore";
+import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { SPRING_SNAPPY } from "./components/MotionPrimitives";
@@ -44,11 +49,65 @@ export function App() {
     let active = true;
     let unlistenData: (() => void) | undefined;
     let unlistenStyle: (() => void) | undefined;
+    let rescheduleTimer: number | undefined;
+
+    const scheduleAndroidReschedule = () => {
+      if (!isAndroidNative()) return;
+      if (rescheduleTimer !== undefined) {
+        window.clearTimeout(rescheduleTimer);
+      }
+      rescheduleTimer = window.setTimeout(() => {
+        rescheduleTimer = undefined;
+        rescheduleAndroidAlarms();
+      }, 250);
+    };
+
+    const applyDeepLinkView = (raw: string | null | undefined) => {
+      const view = raw?.trim();
+      if (!view) return;
+      switch (view) {
+        case "pomodoro":
+          void useAppStore.getState().setActiveView({ key: "pomodoro" });
+          useAppStore.getState().bumpDataVersion();
+          if (hasTauriRuntime()) {
+            void api
+              .focusRuntimeGet()
+              .then((snapshot) => {
+                if (active && snapshot) {
+                  useFocusStore.getState().applyRemoteSnapshot(snapshot);
+                }
+              })
+              .catch(() => {});
+          }
+          break;
+        case "calendar":
+          void useAppStore.getState().setActiveView({ key: "calendar" });
+          break;
+        case "habits":
+          void useAppStore.getState().setActiveView({ key: "habits" });
+          break;
+        case "quick_add":
+        case "today":
+          void useAppStore.getState().setActiveView({ key: "today" });
+          break;
+        default:
+          break;
+      }
+    };
+
+    applyDeepLinkView(consumeAndroidPendingView());
+    const handleOpenViewEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: string }>).detail;
+      applyDeepLinkView(detail?.view);
+    };
+    window.addEventListener("dida:open-view", handleOpenViewEvent);
+
     void onDataChanged(() => {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
+      scheduleAndroidReschedule();
     })
       .then((fn) => {
         if (!active) {
@@ -74,6 +133,10 @@ export function App() {
 
     return () => {
       active = false;
+      window.removeEventListener("dida:open-view", handleOpenViewEvent);
+      if (rescheduleTimer !== undefined) {
+        window.clearTimeout(rescheduleTimer);
+      }
       unlistenData?.();
       unlistenStyle?.();
       unlistenFocus();

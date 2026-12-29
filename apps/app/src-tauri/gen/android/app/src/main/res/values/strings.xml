@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">"DidaLike"</string>
     <string name="main_activity_title">"DidaLike"</string>
+    <string name="widget_today_label">今日待办</string>
+    <string name="widget_today_desc">展示逾期、今日待办与完成计数，支持一键勾选与快速添加</string>
+    <string name="widget_calendar_label">周历日程</string>
+    <string name="widget_calendar_desc">轻量 7 天桌历条，快速查看未来一周日程分布</string>
+    <string name="widget_habits_label">习惯打卡</string>
+    <string name="widget_habits_desc">展示今日习惯进度与连续天数，支持桌面一键打卡</string>
 </resources>
