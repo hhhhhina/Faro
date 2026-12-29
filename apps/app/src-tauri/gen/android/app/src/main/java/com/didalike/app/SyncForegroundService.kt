@@ -36,8 +36,15 @@ class SyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Android 8+ requires startForeground() immediately even if we exit early.
-        startForegroundCompat(buildOngoingNotification("Wi-Fi 同步连接中..."))
+        // Android 8+ requires startForeground() immediately even if we exit early;
+        // Android 12–15 can throw ForegroundServiceStartNotAllowedException/SecurityException.
+        try {
+            startForegroundCompat(buildOngoingNotification("Wi-Fi 同步连接中..."))
+        } catch (err: Throwable) {
+            Log.w(TAG, "Unable to enter foreground for SyncForegroundService", err)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (!isWifiConnected(this)) {
             stopSelf()
@@ -46,7 +53,12 @@ class SyncForegroundService : Service() {
 
         registerWifiCallback()
         startPeriodicSync()
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Android 15 dataSync FGS timeout reached (fgsType=$fgsType); stopping cleanly")
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

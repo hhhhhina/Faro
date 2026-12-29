@@ -156,6 +156,12 @@ pub fn run() {
                 )?
             };
 
+            let initial_focus_runtime = commands::hydrate_focus_runtime_from_db(
+                &db,
+                &FocusRuntimeSnapshot::default(),
+            )
+            .unwrap_or_default();
+
             #[cfg(desktop)]
             app.manage(TrayLifecycle::new());
             app.manage(AppState {
@@ -164,7 +170,7 @@ pub fn run() {
                 sync_service: Arc::clone(&sync_service),
                 active_alert: Mutex::new(None),
                 ongoing_reminders: Mutex::new(OngoingReminders::new()),
-                focus_runtime: Mutex::new(FocusRuntimeSnapshot::default()),
+                focus_runtime: Mutex::new(initial_focus_runtime),
             });
             #[cfg(desktop)]
             app.manage(IpcServerState(Mutex::new(Some(server))));

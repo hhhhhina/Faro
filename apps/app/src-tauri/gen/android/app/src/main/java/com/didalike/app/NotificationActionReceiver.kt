@@ -15,8 +15,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val taskId = intent.getStringExtra(AlarmScheduler.EXTRA_TASK_ID).orEmpty()
         val occKey = intent.getStringExtra(AlarmScheduler.EXTRA_OCCURRENCE_KEY).orEmpty()
         val reminderId = intent.getStringExtra(AlarmScheduler.EXTRA_REMINDER_ID).orEmpty()
-        val title = intent.getStringExtra(AlarmScheduler.EXTRA_TITLE).orEmpty().ifBlank { "专注任务" }
         val minutes = intent.getLongExtra(EXTRA_MINUTES, 10L)
+
+        // Immediately stop any active alarm overlay & audio so notification actions never leave it ringing.
+        StrongAlarmActivity.dismissIfRunning()
 
         DidaExecutors.io.execute {
             try {
@@ -27,30 +29,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val isTest = fireKey.startsWith("test::")
 
                 when (action) {
-                    ACTION_START_FOCUS -> {
-                        if (fireKey.isNotEmpty()) {
-                            DidaNativeBridge.startFocusFromReminder(
-                                context = appCtx,
-                                fireKey = fireKey,
-                                taskId = taskId,
-                                occKey = occKey,
-                                reminderId = reminderId,
-                                title = title,
-                            )
-                        }
-                        if (!isTest) {
-                            AlarmScheduler.rescheduleAll(appCtx)
-                            WidgetRefresh.refreshAll(appCtx)
-                        }
-                        val launch = Intent(appCtx, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
-                        }
-                        appCtx.startActivity(launch)
-                    }
-
                     ACTION_COMPLETE -> {
                         if (!isTest && taskId.isNotEmpty()) {
                             DidaNativeBridge.completeTaskOrOccurrence(appCtx, taskId, occKey)
@@ -104,7 +82,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_START_FOCUS = "com.didalike.app.ACTION_START_FOCUS"
         const val ACTION_COMPLETE = "com.didalike.app.ACTION_COMPLETE"
         const val ACTION_SNOOZE = "com.didalike.app.ACTION_SNOOZE"
         const val ACTION_DISMISS = "com.didalike.app.ACTION_DISMISS"

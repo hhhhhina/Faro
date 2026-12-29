@@ -124,6 +124,10 @@ object AlarmScheduler {
         val previousKeys = prefs.getStringSet(KEY_SCHEDULED_KEYS, emptySet())?.toSet() ?: emptySet()
 
         val upcoming = DidaNativeBridge.listUpcomingReminders(appCtx, horizonMs = HORIZON_MS)
+        if (upcoming == null) {
+            Log.w(TAG, "Skipping alarm reschedule due to native bridge error; keeping existing alarms")
+            return
+        }
         if (upcoming.policy == "silent" || upcoming.reminders.isEmpty()) {
             for (oldKey in previousKeys) {
                 cancelAlarmInternal(appCtx, alarmManager, oldKey)

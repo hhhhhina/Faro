@@ -27,13 +27,22 @@ const mockApi = vi.hoisted(() => ({
   reminderTest: vi.fn(),
 }));
 
+const dataChangedCallbacks = vi.hoisted(() => ({
+  listeners: [] as Array<() => void>,
+}));
+
 vi.mock("../../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
   return {
     ...actual,
     api: mockApi,
     hasTauriRuntime: () => false,
-    onDataChanged: vi.fn(async () => () => {}),
+    onDataChanged: vi.fn(async (cb: () => void) => {
+      dataChangedCallbacks.listeners.push(cb);
+      return () => {
+        dataChangedCallbacks.listeners = dataChangedCallbacks.listeners.filter((fn) => fn !== cb);
+      };
+    }),
     onFocusSync: vi.fn(async () => () => {}),
     onWidgetStyleChanged: vi.fn(async () => () => {}),
   };
@@ -75,6 +84,7 @@ function createMockBridge(overrides: Partial<DidaAndroidBridgeNative> = {}): Did
 describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dataChangedCallbacks.listeners = [];
     delete window.DidaAndroidBridge;
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
@@ -220,5 +230,39 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     await waitFor(() => {
       expect(useAppStore.getState().activeView.key).toBe("pomodoro");
     });
+  });
+
+  it("App consumes cold-launch pending view and debounces rescheduleAndroidAlarms on data changes", async () => {
+    const bridge = createMockBridge({
+      consumePendingView: vi.fn(() => "pomodoro"),
+    });
+    window.DidaAndroidBridge = bridge;
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(bridge.consumePendingView).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+    });
+
+    await waitFor(() => {
+      expect(dataChangedCallbacks.listeners.length).toBeGreaterThan(0);
+    });
+
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        dataChangedCallbacks.listeners.forEach((cb) => cb());
+        dataChangedCallbacks.listeners.forEach((cb) => cb());
+      });
+      expect(bridge.rescheduleAlarms).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(bridge.rescheduleAlarms).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -72,6 +72,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
 
                 val reqBase = AlarmScheduler.requestCodeFor(fireKey)
+                val notifId = AlarmScheduler.notificationIdFor(fireKey)
                 val fullScreenPending = PendingIntent.getActivity(
                     appCtx,
                     reqBase,
@@ -79,15 +80,25 @@ class AlarmReceiver : BroadcastReceiver() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
 
-                val focusAction = buildActionPendingIntent(
-                    context = appCtx,
-                    action = NotificationActionReceiver.ACTION_START_FOCUS,
-                    requestOffset = 1,
-                    fireKey = fireKey,
-                    taskId = taskId,
-                    occKey = occKey,
-                    reminderId = reminderId,
-                    title = title,
+                // Direct Activity PendingIntent avoids Android 12–15 notification trampoline blocking.
+                val startFocusIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
+                    putExtra(MainActivity.EXTRA_START_FOCUS_FROM_REMINDER, true)
+                    putExtra(MainActivity.EXTRA_NOTIFICATION_ID, notifId)
+                    putExtra(AlarmScheduler.EXTRA_FIRE_KEY, fireKey)
+                    putExtra(AlarmScheduler.EXTRA_TASK_ID, taskId)
+                    putExtra(AlarmScheduler.EXTRA_OCCURRENCE_KEY, occKey)
+                    putExtra(AlarmScheduler.EXTRA_REMINDER_ID, reminderId)
+                    putExtra(AlarmScheduler.EXTRA_TITLE, title)
+                }
+                val focusAction = PendingIntent.getActivity(
+                    appCtx,
+                    (reqBase xor 31) and 0x7fffffff,
+                    startFocusIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
                 val snoozeAction = buildActionPendingIntent(
                     context = appCtx,
@@ -111,6 +122,20 @@ class AlarmReceiver : BroadcastReceiver() {
                     title = title,
                 )
 
+                // Launch StrongAlarmActivity first so we can mute the notification channel when active
+                // and avoid duplicate alarm audio on unlocked screens.
+                val launchedStrongActivity = if (effectiveStrong) {
+                    try {
+                        appCtx.startActivity(alarmIntent)
+                        true
+                    } catch (err: Throwable) {
+                        Log.d(TAG, "Direct startActivity blocked; relying on fullScreenIntent", err)
+                        false
+                    }
+                } else {
+                    false
+                }
+
                 if (canPostNotifications(appCtx)) {
                     val nm = appCtx.getSystemService(NotificationManager::class.java)
                     val notification = if (effectiveStrong) {
@@ -128,6 +153,7 @@ class AlarmReceiver : BroadcastReceiver() {
                             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                             .setOngoing(true)
                             .setAutoCancel(false)
+                            .setSilent(launchedStrongActivity)
                             .setContentIntent(fullScreenPending)
                             .setFullScreenIntent(fullScreenPending, true)
                             .addAction(0, "开始专注", focusAction)
@@ -149,15 +175,7 @@ class AlarmReceiver : BroadcastReceiver() {
                             .addAction(0, "完成", completeAction)
                             .build()
                     }
-                    nm?.notify(AlarmScheduler.notificationIdFor(fireKey), notification)
-                }
-
-                if (effectiveStrong) {
-                    try {
-                        appCtx.startActivity(alarmIntent)
-                    } catch (err: Throwable) {
-                        Log.d(TAG, "Direct startActivity blocked; relying on fullScreenIntent", err)
-                    }
+                    nm?.notify(notifId, notification)
                 }
 
                 if (!isTest) {

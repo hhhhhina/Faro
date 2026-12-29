@@ -128,7 +128,7 @@ class HabitWidgetProvider : AppWidgetProvider() {
                 }
                 val checkinPending = PendingIntent.getBroadcast(
                     context,
-                    600 + index + (item.id.hashCode() and 0x0fff),
+                    600 + index,
                     checkinIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )

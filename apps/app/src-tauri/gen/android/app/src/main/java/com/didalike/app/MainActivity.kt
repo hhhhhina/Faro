@@ -1,6 +1,7 @@
 package com.didalike.app
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,7 +21,7 @@ class MainActivity : TauriActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
-        captureOpenView(intent)
+        handleIncomingIntent(intent, fromNewIntent = false)
         super.onCreate(savedInstanceState)
         requestNotificationPermissionOnce()
     }
@@ -28,10 +29,12 @@ class MainActivity : TauriActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val view = captureOpenView(intent)
-        if (view != null) {
-            dispatchOpenViewToWebView(view)
-        }
+        handleIncomingIntent(intent, fromNewIntent = true)
+    }
+
+    override fun onDestroy() {
+        webViewRef = null
+        super.onDestroy()
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -65,9 +68,64 @@ class MainActivity : TauriActivity() {
         return raw
     }
 
+    private fun handleIncomingIntent(source: Intent?, fromNewIntent: Boolean) {
+        if (source?.getBooleanExtra(EXTRA_START_FOCUS_FROM_REMINDER, false) == true) {
+            // Clear one-shot extra so activity recreation does not replay focus creation.
+            source.removeExtra(EXTRA_START_FOCUS_FROM_REMINDER)
+            val fireKey = source.getStringExtra(AlarmScheduler.EXTRA_FIRE_KEY).orEmpty()
+            val taskId = source.getStringExtra(AlarmScheduler.EXTRA_TASK_ID).orEmpty()
+            val occKey = source.getStringExtra(AlarmScheduler.EXTRA_OCCURRENCE_KEY).orEmpty()
+            val reminderId = source.getStringExtra(AlarmScheduler.EXTRA_REMINDER_ID).orEmpty()
+            val title = source.getStringExtra(AlarmScheduler.EXTRA_TITLE).orEmpty().ifBlank { "专注任务" }
+            val notifId = source.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
+            val isTest = fireKey.startsWith("test::")
+
+            StrongAlarmActivity.dismissIfRunning()
+            val appCtx = applicationContext
+
+            DidaExecutors.io.execute {
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                if (notifId > 0) {
+                    nm?.cancel(notifId)
+                } else if (fireKey.isNotEmpty()) {
+                    nm?.cancel(AlarmScheduler.notificationIdFor(fireKey))
+                }
+                if (fireKey.isNotEmpty()) {
+                    DidaNativeBridge.startFocusFromReminder(
+                        context = appCtx,
+                        fireKey = fireKey,
+                        taskId = taskId,
+                        occKey = occKey,
+                        reminderId = reminderId,
+                        title = title,
+                    )
+                }
+                if (!isTest) {
+                    AlarmScheduler.rescheduleAll(appCtx)
+                    WidgetRefresh.refreshAll(appCtx)
+                }
+                // Only enqueue/dispatch "pomodoro" after startFocusFromReminder has committed to SQLite.
+                runOnUiThread {
+                    if (webViewRef != null) {
+                        dispatchOpenViewToWebView("pomodoro")
+                    } else {
+                        pendingOpenView = "pomodoro"
+                    }
+                }
+            }
+            return
+        }
+
+        val view = captureOpenView(source)
+        if (fromNewIntent && view != null) {
+            dispatchOpenViewToWebView(view)
+        }
+    }
+
     private fun dispatchOpenViewToWebView(view: String) {
         if (view !in ALLOWED_OPEN_VIEWS) return
         val wv = webViewRef ?: return
+        pendingOpenView = null
         wv.post {
             wv.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('dida:open-view', { detail: { view: '$view' } }));",
@@ -97,6 +155,8 @@ class MainActivity : TauriActivity() {
 
     companion object {
         const val EXTRA_OPEN_VIEW = "open_view"
+        const val EXTRA_START_FOCUS_FROM_REMINDER = "start_focus_from_reminder"
+        const val EXTRA_NOTIFICATION_ID = "notification_id"
         private const val PREFS_APP = "dida_app_prefs"
         private const val KEY_ASKED_NOTIF_PERMISSION = "asked_post_notifications"
         private const val REQ_POST_NOTIFICATIONS = 1001

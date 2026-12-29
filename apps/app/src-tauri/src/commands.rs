@@ -1072,13 +1072,104 @@ pub fn device_reminder_policy_set(
     DeviceReminderPolicyRepo::save(&state.db, policy).map_err(err_to_string)
 }
 
+pub fn hydrate_focus_runtime_from_db(
+    db: &DidaDb,
+    current: &FocusRuntimeSnapshot,
+) -> Result<FocusRuntimeSnapshot, String> {
+    let open_row: Option<(String, Option<String>, String, String, i64, i64)> = db
+        .conn()
+        .query_row(
+            "SELECT id, task_id, title, mode, started_at, updated_at
+             FROM focus_sessions
+             WHERE ended_at IS NULL AND deleted_at IS NULL
+             ORDER BY started_at DESC, updated_at DESC
+             LIMIT 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .ok();
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if let Some((open_id, task_id, raw_title, mode_str, started_at, updated_at)) = open_row {
+        if current.is_running
+            && current.phase == "focus"
+            && current.active_session_id.as_deref() == Some(open_id.as_str())
+        {
+            return Ok(current.clone());
+        }
+
+        let resolved_title = if !raw_title.trim().is_empty() {
+            raw_title
+        } else if let Some(tid) = task_id.as_deref() {
+            db.conn()
+                .query_row("SELECT title FROM tasks WHERE id = ?1", [tid], |r| r.get(0))
+                .unwrap_or_else(|_| "专注任务".to_string())
+        } else {
+            "自由专注".to_string()
+        };
+        let mode = match mode_str.as_str() {
+            "countup" => FocusMode::Countup,
+            _ => FocusMode::Countdown,
+        };
+        let next_updated = now_ms
+            .max(updated_at)
+            .max(current.updated_at_ms.saturating_add(1));
+
+        return Ok(FocusRuntimeSnapshot {
+            active_session_id: Some(open_id),
+            task_id,
+            title: resolved_title,
+            mode,
+            phase: "focus".to_string(),
+            target_minutes: current.target_minutes.max(1),
+            started_at_ms: Some(started_at),
+            is_running: true,
+            updated_at_ms: next_updated,
+            break_kind: None,
+            break_target_minutes: None,
+        });
+    }
+
+    // Only clear when pointing to a DB-backed focus session that was closed/deleted externally;
+    // preserve purely in-memory break/idle states pushed via `focus_runtime_sync`.
+    if current.active_session_id.is_some() {
+        return Ok(FocusRuntimeSnapshot {
+            active_session_id: None,
+            task_id: None,
+            title: String::new(),
+            mode: current.mode,
+            phase: "focus".to_string(),
+            target_minutes: current.target_minutes.max(1),
+            started_at_ms: None,
+            is_running: false,
+            updated_at_ms: now_ms.max(current.updated_at_ms.saturating_add(1)),
+            break_kind: None,
+            break_target_minutes: None,
+        });
+    }
+
+    Ok(current.clone())
+}
+
 #[tauri::command]
 pub fn focus_runtime_get(state: State<'_, AppState>) -> Result<FocusRuntimeSnapshot, String> {
-    state
+    // Hold focus_runtime before querying SQLite (consistent lock order: focus_runtime -> db).
+    let mut guard = state
         .focus_runtime
         .lock()
-        .map(|guard| guard.clone())
-        .map_err(|_| "failed to lock focus_runtime state".to_string())
+        .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+    let hydrated = hydrate_focus_runtime_from_db(&state.db, &guard)?;
+    *guard = hydrated.clone();
+    Ok(hydrated)
 }
 
 #[tauri::command]
@@ -1671,5 +1762,75 @@ mod tests {
         assert_eq!(prior_ended, None);
         assert_eq!(prior_deleted, None);
         assert_eq!(focus_runtime.lock().unwrap().clone(), initial_snap);
+    }
+
+    #[test]
+    fn hydrate_focus_runtime_from_db_picks_up_external_open_session_and_preserves_memory_break() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "dida-hydrate-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = DidaDb::open(&dir.join("dida.db")).unwrap();
+
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "深度写作".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Pure in-memory break state (no DB session) must stay untouched when DB has no open session.
+        let break_snap = FocusRuntimeSnapshot {
+            active_session_id: None,
+            task_id: None,
+            title: String::new(),
+            mode: FocusMode::Countdown,
+            phase: "break".to_string(),
+            target_minutes: 25,
+            started_at_ms: Some(1_735_000_000_000),
+            is_running: true,
+            updated_at_ms: 1_735_000_000_123,
+            break_kind: Some("short".to_string()),
+            break_target_minutes: Some(5),
+        };
+        let preserved = hydrate_focus_runtime_from_db(&db, &break_snap).unwrap();
+        assert_eq!(preserved, break_snap);
+
+        // Simulate Android JNI `startFocusFromReminder` writing directly to SQLite.
+        let started_ms = chrono::Utc::now().timestamp_millis() - 5_000;
+        let session = FocusRepo::start(
+            &db,
+            Some(&task.id),
+            "深度写作",
+            FocusMode::Countdown,
+            started_ms,
+        )
+        .unwrap();
+
+        let idle = FocusRuntimeSnapshot::default();
+        let hydrated = hydrate_focus_runtime_from_db(&db, &idle).unwrap();
+        assert!(hydrated.is_running);
+        assert_eq!(hydrated.phase, "focus");
+        assert_eq!(hydrated.active_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(hydrated.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(hydrated.title, "深度写作");
+        assert_eq!(hydrated.started_at_ms, Some(started_ms));
+        assert!(hydrated.updated_at_ms > idle.updated_at_ms);
+
+        // When the DB session finishes externally, hydration reconciles back to idle.
+        FocusRepo::finish(&db, &session.id, started_ms + 90_000, 60, None).unwrap();
+        let cleared = hydrate_focus_runtime_from_db(&db, &hydrated).unwrap();
+        assert!(!cleared.is_running);
+        assert_eq!(cleared.active_session_id, None);
+        assert!(cleared.updated_at_ms > hydrated.updated_at_ms);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -171,7 +171,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 }
                 val completePending = PendingIntent.getBroadcast(
                     context,
-                    300 + index + (item.id.hashCode() and 0x0fff),
+                    300 + index,
                     completeIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )

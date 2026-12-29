@@ -132,7 +132,21 @@ object DidaNativeBridge {
         return File(dir, "dida.db").absolutePath
     }
 
-    fun systemTz(): String = TimeZone.getDefault().id
+    fun systemTz(): String {
+        val raw = TimeZone.getDefault().id.orEmpty().trim()
+        if (raw.contains("/") || raw == "UTC" || raw == "GMT") {
+            return raw
+        }
+        val offsetMatch = Regex("^(?:GMT|UTC)([+-])(\\d{1,2})(?::?(\\d{2}))?$").matchEntire(raw)
+        if (offsetMatch != null) {
+            val sign = offsetMatch.groupValues[1]
+            val hours = offsetMatch.groupValues[2].toIntOrNull() ?: 0
+            val mins = offsetMatch.groupValues[3].toIntOrNull() ?: 0
+            if (sign == "+" && hours == 8 && mins == 0) return "Asia/Shanghai"
+            if (hours == 0 && mins == 0) return "UTC"
+        }
+        return "UTC"
+    }
 
     fun todayDateString(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -202,10 +216,10 @@ object DidaNativeBridge {
         context: Context,
         horizonMs: Long = 24L * 3600_000L,
         tz: String = systemTz(),
-    ): UpcomingResult {
+    ): UpcomingResult? {
         val dbPath = resolveDbPath(context)
         val data = callJsonData { nativeListUpcomingReminders(dbPath, horizonMs, tz) }
-            ?: return UpcomingResult(policy = "all", reminders = emptyList())
+            ?: return null
         val policy = data.optString("policy", "all")
         val arr = data.optJSONArray("reminders")
         val items = mutableListOf<UpcomingReminder>()

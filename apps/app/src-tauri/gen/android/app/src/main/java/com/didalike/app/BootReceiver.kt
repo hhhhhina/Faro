@@ -3,6 +3,7 @@ package com.didalike.app
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,7 +23,10 @@ class BootReceiver : BroadcastReceiver() {
                 AlarmScheduler.ensureChannels(appCtx)
                 AlarmScheduler.rescheduleAll(appCtx)
                 WidgetRefresh.refreshAll(appCtx)
-                SyncForegroundService.syncServiceStateForCurrentNetwork(appCtx)
+                // Android 15 (API 35+) forbids launching dataSync FGS from BOOT_COMPLETED / MY_PACKAGE_REPLACED.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    SyncForegroundService.syncServiceStateForCurrentNetwork(appCtx)
+                }
             } finally {
                 pendingResult.finish()
             }

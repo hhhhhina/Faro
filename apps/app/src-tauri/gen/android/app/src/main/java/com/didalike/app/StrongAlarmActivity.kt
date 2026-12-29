@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +41,9 @@ class StrongAlarmActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        synchronized(StrongAlarmActivity::class.java) {
+            currentInstance = WeakReference(this)
+        }
         configureLockScreenWindow()
         setContentView(R.layout.activity_strong_alarm)
         bindFromIntent(intent)
@@ -51,11 +55,17 @@ class StrongAlarmActivity : AppCompatActivity() {
         setIntent(intent)
         stopAlertEffects()
         actionTaken = false
+        setActionButtonsEnabled(true)
         bindFromIntent(intent)
     }
 
     override fun onDestroy() {
         stopAlertEffects()
+        synchronized(StrongAlarmActivity::class.java) {
+            if (currentInstance?.get() === this) {
+                currentInstance = null
+            }
+        }
         super.onDestroy()
     }
 
@@ -115,11 +125,27 @@ class StrongAlarmActivity : AppCompatActivity() {
         startAlertEffects(isStrong)
     }
 
+    private fun setActionButtonsEnabled(enabled: Boolean) {
+        val ids = listOf(
+            R.id.btn_start_focus,
+            R.id.btn_complete_task,
+            R.id.btn_dismiss_alarm,
+            R.id.btn_snooze_10,
+            R.id.btn_snooze_20,
+            R.id.btn_snooze_30,
+            R.id.btn_snooze_60,
+        )
+        for (id in ids) {
+            findViewById<Button>(id)?.isEnabled = enabled
+        }
+    }
+
     private fun setupButtons() {
         findViewById<Button>(R.id.btn_start_focus).setOnClickListener {
             if (actionTaken) return@setOnClickListener
             actionTaken = true
             stopAlertEffects()
+            setActionButtonsEnabled(false)
             val appCtx = applicationContext
             val fk = fireKey
             val tid = taskId
@@ -137,15 +163,21 @@ class StrongAlarmActivity : AppCompatActivity() {
                     AlarmScheduler.rescheduleAll(appCtx)
                     WidgetRefresh.refreshAll(appCtx)
                 }
-                val launch = Intent(appCtx, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
+                // Keep StrongAlarmActivity alive until startActivity runs so its foreground BAL token applies.
+                runOnUiThread {
+                    val launch = Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        putExtra(MainActivity.EXTRA_OPEN_VIEW, "pomodoro")
+                    }
+                    try {
+                        startActivity(launch)
+                    } catch (_: Throwable) {
+                    }
+                    finish()
                 }
-                appCtx.startActivity(launch)
             }
-            finish()
         }
 
         findViewById<Button>(R.id.btn_complete_task).setOnClickListener {
@@ -317,5 +349,19 @@ class StrongAlarmActivity : AppCompatActivity() {
 
     companion object {
         private const val AUTO_SILENCE_MS = 120_000L
+        private var currentInstance: WeakReference<StrongAlarmActivity>? = null
+
+        fun dismissIfRunning() {
+            val instance = synchronized(StrongAlarmActivity::class.java) {
+                currentInstance?.get()
+            } ?: return
+            instance.runOnUiThread {
+                if (!instance.isFinishing && !instance.isDestroyed) {
+                    instance.actionTaken = true
+                    instance.stopAlertEffects()
+                    instance.finish()
+                }
+            }
+        }
     }
 }
