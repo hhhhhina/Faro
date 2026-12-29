@@ -453,4 +453,246 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
       await Promise.resolve();
     });
   });
+
+  it("SettingsSyncTab discards stale loadStatus and pairing responses resolving out of order", async () => {
+    let resolveStaleStatus!: (status: DesktopSyncStatus) => void;
+    let resolveStaleStatusForImport!: (status: DesktopSyncStatus) => void;
+    let resolveLatePairing!: (session: PairingSessionPublic) => void;
+
+    const expiringPairing = makePairingSession({
+      session_id: "pair-expiring",
+      code_6: "111222",
+      expires_at_ms: Date.now() + 2_000,
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.setSystemTime(new Date("2026-12-25T10:00:00+08:00"));
+    expiringPairing.expires_at_ms = Date.now() + 2_000;
+
+    // 1. Mount with active pairing that expires in 2s
+    mockApi.syncStatus
+      .mockResolvedValueOnce(
+        makeSyncStatus({
+          vault_fingerprint: "OLD-FP-0001",
+          lan: {
+            running: true,
+            port: 19456,
+            host_addresses: ["192.168.1.24"],
+            mdns_service: "_didalike._tcp.local.",
+            mdns_active: true,
+            connected_ws_devices: [],
+            active_pairing: expiringPairing,
+          },
+        }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<DesktopSyncStatus>((res) => { resolveStaleStatus = res; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<DesktopSyncStatus>((res) => { resolveStaleStatusForImport = res; }),
+      );
+
+    mockApi.syncPairingStart
+      .mockImplementationOnce(
+        () => new Promise<PairingSessionPublic>((res) => { resolveLatePairing = res; }),
+      )
+      .mockResolvedValueOnce(
+        makePairingSession({
+          session_id: "pair-fresh",
+          code_6: "654321",
+          expires_at_ms: Date.now() + 180_000,
+        }),
+      );
+
+    mockApi.syncRecoveryCodeImport.mockResolvedValueOnce(
+      makeSyncStatus({ vault_fingerprint: "NEW-FP-9999" }),
+    );
+
+    render(<SettingsSyncTab />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const lanSection = screen.getByTestId("lan-sync-section");
+    expect(lanSection.textContent).toContain("111222");
+
+    // Start regenerate (in flight) -> cancel button is also disabled while pairing-start runs
+    await act(async () => {
+      fireEvent.click(within(lanSection).getByRole("button", { name: "重新生成" }));
+      await Promise.resolve();
+    });
+    expect(
+      (within(lanSection).getByRole("button", { name: "取消配对" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Original pairing expires while regenerate is still pending
+    await act(async () => {
+      vi.advanceTimersByTime(2_500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(lanSection).queryByRole("img", { name: "设备配对二维码" })).toBeNull();
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(2);
+
+    // Late syncPairingStart resolves -> MUST NOT resurrect cancelled/expired pairing
+    await act(async () => {
+      resolveLatePairing(
+        makePairingSession({
+          session_id: "pair-late",
+          code_6: "999888",
+          expires_at_ms: Date.now() + 180_000,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(lanSection).queryByRole("img", { name: "设备配对二维码" })).toBeNull();
+    expect(lanSection.textContent).not.toContain("999888");
+
+    // Start a fresh pairing while the expiry-triggered syncStatus is STILL pending
+    await act(async () => {
+      fireEvent.click(within(lanSection).getByRole("button", { name: /生成配对二维码/ }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(lanSection.textContent).toContain("654321");
+
+    // Stale syncStatus resolves with active_pairing: null -> MUST NOT wipe fresh QR
+    await act(async () => {
+      resolveStaleStatus(
+        makeSyncStatus({
+          vault_fingerprint: "OLD-FP-0001",
+          lan: {
+            running: true,
+            port: 19456,
+            host_addresses: ["192.168.1.24"],
+            mdns_service: "_didalike._tcp.local.",
+            mdns_active: true,
+            connected_ws_devices: [],
+            active_pairing: null,
+          },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(lanSection).getByRole("img", { name: "设备配对二维码" })).toBeTruthy();
+    expect(lanSection.textContent).toContain("654321");
+
+    // Trigger revoke -> kicks off deferred syncStatus #3; meanwhile import recovery code
+    mockApi.syncDeviceRevoke.mockResolvedValueOnce(true);
+    const devicesSection = screen.getByTestId("paired-devices-section");
+    await act(async () => {
+      fireEvent.click(within(devicesSection).getByRole("button", { name: "移除授权" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockApi.syncStatus).toHaveBeenCalledTimes(3);
+
+    const recoverySection = screen.getByTestId("vault-recovery-section");
+    fireEvent.click(within(recoverySection).getByRole("button", { name: "导入恢复码" }));
+    fireEvent.change(within(recoverySection).getByLabelText("输入恢复码"), {
+      target: { value: "DIDA1-NEW-VALID" },
+    });
+    await act(async () => {
+      fireEvent.click(within(recoverySection).getByRole("button", { name: "确认导入" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(recoverySection.textContent).toContain("NEW-FP-9999");
+
+    // Stale syncStatus #3 resolves with OLD-FP-0001 -> MUST NOT revert fingerprint
+    await act(async () => {
+      resolveStaleStatusForImport(
+        makeSyncStatus({ vault_fingerprint: "OLD-FP-0001" }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(recoverySection.textContent).toContain("NEW-FP-9999");
+    expect(recoverySection.textContent).not.toContain("OLD-FP-0001");
+  });
+
+  it("SettingsSyncTab tracks overlapping busyKeys independently and disables conflicting controls", async () => {
+    let resolveRevokeFirst!: (ok: boolean) => void;
+    let resolveRevokeSecond!: (ok: boolean) => void;
+    let resolveWebdavSave!: (cfg: WebDavPublicConfig) => void;
+    let resolvePairingStart!: (session: PairingSessionPublic) => void;
+
+    mockApi.syncStatus.mockResolvedValue(
+      makeSyncStatus({
+        paired_devices: [
+          makePairedDevice({ device_id: "dev-1", device_name: "Phone One" }),
+          makePairedDevice({ device_id: "dev-2", device_name: "Phone Two" }),
+        ],
+      }),
+    );
+    mockApi.syncDeviceRevoke
+      .mockImplementationOnce(
+        () => new Promise<boolean>((res) => { resolveRevokeFirst = res; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise<boolean>((res) => { resolveRevokeSecond = res; }),
+      );
+    mockApi.syncWebdavSave.mockImplementationOnce(
+      () => new Promise<WebDavPublicConfig>((res) => { resolveWebdavSave = res; }),
+    );
+    mockApi.syncPairingStart.mockImplementationOnce(
+      () => new Promise<PairingSessionPublic>((res) => { resolvePairingStart = res; }),
+    );
+
+    render(<SettingsSyncTab />);
+    const devicesSection = await screen.findByTestId("paired-devices-section");
+    await waitFor(() => {
+      expect(devicesSection.textContent).toContain("Phone One");
+      expect(devicesSection.textContent).toContain("Phone Two");
+    });
+
+    const revokeButtons = within(devicesSection).getAllByRole("button", {
+      name: "移除授权",
+    }) as HTMLButtonElement[];
+    const webdavSection = screen.getByTestId("webdav-sync-section");
+    const lanSection = screen.getByTestId("lan-sync-section");
+    const saveBtn = within(webdavSection).getByRole("button", { name: "保存配置" }) as HTMLButtonElement;
+    const testBtn = within(webdavSection).getByRole("button", { name: "测试连接" }) as HTMLButtonElement;
+    const syncBtn = within(webdavSection).getByRole("button", { name: "立即同步" }) as HTMLButtonElement;
+
+    // Kick off two revokes, a WebDAV save, and a pairing start concurrently
+    fireEvent.click(revokeButtons[0]);
+    fireEvent.click(revokeButtons[1]);
+    fireEvent.click(saveBtn);
+    fireEvent.click(within(lanSection).getByRole("button", { name: /生成配对二维码/ }));
+
+    expect(revokeButtons[0].disabled).toBe(true);
+    expect(revokeButtons[1].disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(testBtn.disabled).toBe(true);
+    expect(syncBtn.disabled).toBe(true);
+
+    // First revoke and pairing finish -> second revoke & ALL WebDAV buttons stay disabled
+    await act(async () => {
+      resolveRevokeFirst(true);
+      resolvePairingStart(makePairingSession());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(revokeButtons[1].disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(testBtn.disabled).toBe(true);
+    expect(syncBtn.disabled).toBe(true);
+
+    // Finish remaining pending actions
+    await act(async () => {
+      resolveRevokeSecond(true);
+      resolveWebdavSave(makeWebDavConfig());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(saveBtn.disabled).toBe(false);
+      expect(testBtn.disabled).toBe(false);
+      expect(syncBtn.disabled).toBe(false);
+    });
+  });
 });

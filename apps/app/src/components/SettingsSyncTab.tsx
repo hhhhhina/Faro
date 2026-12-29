@@ -59,11 +59,31 @@ function formatTimestamp(ms: number | null, fallback: string): string {
 
 export function SettingsSyncTab() {
   const mountedRef = useRef(true);
+  const statusSeqRef = useRef(0);
+  const pairingSeqRef = useRef(0);
+  const recoverySeqRef = useRef(0);
   const [status, setStatus] = useState<DesktopSyncStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  function addBusy(key: string) {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }
+
+  function removeBusy(key: string) {
+    setBusyKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }
 
   // LAN pairing session
   const [pairing, setPairing] = useState<PairingSessionPublic | null>(null);
@@ -107,22 +127,26 @@ export function SettingsSyncTab() {
 
   const loadStatus = useCallback(
     async ({ syncWebdavForm = true }: { syncWebdavForm?: boolean } = {}) => {
+      const statusSeq = ++statusSeqRef.current;
+      const pairingSeq = pairingSeqRef.current;
       try {
         const next = await api.syncStatus();
-        if (!mountedRef.current) return null;
+        if (!mountedRef.current || statusSeq !== statusSeqRef.current) return null;
         setStatus(next);
         const currentNow = Date.now();
         setNowMs(currentNow);
-        const activePairing = next.lan.active_pairing;
-        setPairing(
-          activePairing && activePairing.expires_at_ms > currentNow
-            ? activePairing
-            : null,
-        );
+        if (pairingSeq === pairingSeqRef.current) {
+          const activePairing = next.lan.active_pairing;
+          setPairing(
+            activePairing && activePairing.expires_at_ms > currentNow
+              ? activePairing
+              : null,
+          );
+        }
         applyWebdavConfig(next.webdav, syncWebdavForm);
         return next;
       } catch (err) {
-        if (!mountedRef.current) return null;
+        if (!mountedRef.current || statusSeq !== statusSeqRef.current) return null;
         setError(errorMessage(err));
         return null;
       }
@@ -139,6 +163,9 @@ export function SettingsSyncTab() {
     });
     return () => {
       mountedRef.current = false;
+      statusSeqRef.current += 1;
+      pairingSeqRef.current += 1;
+      recoverySeqRef.current += 1;
       setRecoveryCode(null);
     };
   }, [loadStatus]);
@@ -155,6 +182,7 @@ export function SettingsSyncTab() {
   useEffect(() => {
     if (!pairing) return;
     if (pairing.expires_at_ms <= nowMs) {
+      pairingSeqRef.current += 1;
       setPairing(null);
       setStatusMessage("配对码已过期，请重新生成");
       void loadStatus({ syncWebdavForm: false });
@@ -192,12 +220,15 @@ export function SettingsSyncTab() {
   }
 
   async function handleStartPairing() {
-    setBusyKey("pairing-start");
+    const pairingSeq = ++pairingSeqRef.current;
+    statusSeqRef.current += 1;
+    addBusy("pairing-start");
     setError(null);
     setStatusMessage(null);
     try {
       const session = await api.syncPairingStart();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || pairingSeq !== pairingSeqRef.current) return;
+      statusSeqRef.current += 1;
       setNowMs(Date.now());
       setPairing(session);
       setStatus((prev) =>
@@ -205,33 +236,41 @@ export function SettingsSyncTab() {
       );
       setStatusMessage("已生成新的配对二维码与 6 位配对码");
     } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err));
+      if (mountedRef.current && pairingSeq === pairingSeqRef.current) {
+        setError(errorMessage(err));
+      }
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("pairing-start");
     }
   }
 
   async function handleCancelPairing() {
-    setBusyKey("pairing-cancel");
+    const pairingSeq = ++pairingSeqRef.current;
+    statusSeqRef.current += 1;
+    addBusy("pairing-cancel");
     setError(null);
     setStatusMessage(null);
     try {
       await api.syncPairingCancel();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || pairingSeq !== pairingSeqRef.current) return;
+      statusSeqRef.current += 1;
       setPairing(null);
       setStatus((prev) =>
         prev ? { ...prev, lan: { ...prev.lan, active_pairing: null } } : prev,
       );
       setStatusMessage("已取消当前配对会话");
     } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err));
+      if (mountedRef.current && pairingSeq === pairingSeqRef.current) {
+        setError(errorMessage(err));
+      }
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("pairing-cancel");
     }
   }
 
   async function handleRevokeDevice(deviceId: string) {
-    setBusyKey(`revoke:${deviceId}`);
+    const key = `revoke:${deviceId}`;
+    addBusy(key);
     setError(null);
     setStatusMessage(null);
     try {
@@ -242,22 +281,25 @@ export function SettingsSyncTab() {
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy(key);
     }
   }
 
   async function handleRevealRecoveryCode() {
-    setBusyKey("recovery-reveal");
+    const recoverySeq = ++recoverySeqRef.current;
+    addBusy("recovery-reveal");
     setError(null);
     setStatusMessage(null);
     try {
       const code = await api.syncRecoveryCodeExport();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || recoverySeq !== recoverySeqRef.current) return;
       setRecoveryCode(code);
     } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err));
+      if (mountedRef.current && recoverySeq === recoverySeqRef.current) {
+        setError(errorMessage(err));
+      }
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("recovery-reveal");
     }
   }
 
@@ -267,12 +309,15 @@ export function SettingsSyncTab() {
       setError("请输入有效的恢复码");
       return;
     }
-    setBusyKey("recovery-import");
+    const recoverySeq = ++recoverySeqRef.current;
+    statusSeqRef.current += 1;
+    addBusy("recovery-import");
     setError(null);
     setStatusMessage(null);
     try {
       const updated = await api.syncRecoveryCodeImport(trimmed);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || recoverySeq !== recoverySeqRef.current) return;
+      statusSeqRef.current += 1;
       setStatus(updated);
       applyWebdavConfig(updated.webdav, false);
       setRecoveryCode(null);
@@ -280,9 +325,11 @@ export function SettingsSyncTab() {
       setShowImportRecovery(false);
       setStatusMessage("已导入新恢复码，仓库密钥指纹已更新");
     } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err));
+      if (mountedRef.current && recoverySeq === recoverySeqRef.current) {
+        setError(errorMessage(err));
+      }
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("recovery-import");
     }
   }
 
@@ -295,24 +342,26 @@ export function SettingsSyncTab() {
   }
 
   async function handleSaveWebdav() {
-    setBusyKey("webdav-save");
+    statusSeqRef.current += 1;
+    addBusy("webdav-save");
     setError(null);
     setStatusMessage(null);
     try {
       const saved = await api.syncWebdavSave(buildWebdavInput());
       if (!mountedRef.current) return;
+      statusSeqRef.current += 1;
       applyWebdavConfig(saved, true);
       setStatus((prev) => (prev ? { ...prev, webdav: saved } : prev));
       setStatusMessage("WebDAV 配置已保存");
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("webdav-save");
     }
   }
 
   async function handleTestWebdav() {
-    setBusyKey("webdav-test");
+    addBusy("webdav-test");
     setError(null);
     setStatusMessage(null);
     try {
@@ -322,12 +371,12 @@ export function SettingsSyncTab() {
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("webdav-test");
     }
   }
 
   async function handleSyncNow() {
-    setBusyKey("webdav-sync");
+    addBusy("webdav-sync");
     setError(null);
     setStatusMessage(null);
     try {
@@ -348,11 +397,17 @@ export function SettingsSyncTab() {
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      if (mountedRef.current) setBusyKey(null);
+      if (mountedRef.current) removeBusy("webdav-sync");
     }
   }
 
   const lan = status?.lan ?? null;
+  const pairingBusy = busyKeys.has("pairing-start") || busyKeys.has("pairing-cancel");
+  const recoveryBusy = busyKeys.has("recovery-reveal") || busyKeys.has("recovery-import");
+  const webdavBusy =
+    busyKeys.has("webdav-save") ||
+    busyKeys.has("webdav-test") ||
+    busyKeys.has("webdav-sync");
   const activeDevices = (status?.paired_devices ?? []).filter(
     (device) => device.revoked_at === null,
   );
@@ -518,7 +573,7 @@ export function SettingsSyncTab() {
             <div className="pt-1">
               <button
                 type="button"
-                disabled={!lan?.running || loading || busyKey === "pairing-start"}
+                disabled={!lan?.running || loading || pairingBusy}
                 onClick={() => void handleStartPairing()}
                 className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 style={{
@@ -596,7 +651,7 @@ export function SettingsSyncTab() {
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={busyKey === "pairing-start" || busyKey === "pairing-cancel"}
+                    disabled={pairingBusy}
                     onClick={() => void handleStartPairing()}
                     className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
@@ -611,7 +666,7 @@ export function SettingsSyncTab() {
                   </button>
                   <button
                     type="button"
-                    disabled={busyKey === "pairing-cancel"}
+                    disabled={pairingBusy}
                     onClick={() => void handleCancelPairing()}
                     className="dida-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
@@ -727,7 +782,7 @@ export function SettingsSyncTab() {
 
                   <button
                     type="button"
-                    disabled={busyKey === `revoke:${device.device_id}`}
+                    disabled={busyKeys.has(`revoke:${device.device_id}`)}
                     onClick={() => void handleRevokeDevice(device.device_id)}
                     className="dida-transition inline-flex shrink-0 items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
@@ -791,7 +846,7 @@ export function SettingsSyncTab() {
             {recoveryCode === null ? (
               <button
                 type="button"
-                disabled={loading || busyKey === "recovery-reveal"}
+                disabled={loading || recoveryBusy}
                 onClick={() => void handleRevealRecoveryCode()}
                 className="dida-transition inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                 style={{
@@ -832,7 +887,10 @@ export function SettingsSyncTab() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRecoveryCode(null)}
+                  onClick={() => {
+                    recoverySeqRef.current += 1;
+                    setRecoveryCode(null);
+                  }}
                   className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
                   style={{
                     borderRadius: "var(--radius-control)",
@@ -886,7 +944,7 @@ export function SettingsSyncTab() {
                 />
                 <button
                   type="button"
-                  disabled={busyKey === "recovery-import" || !recoveryDraft.trim()}
+                  disabled={recoveryBusy || !recoveryDraft.trim()}
                   onClick={() => void handleImportRecoveryCode()}
                   className="dida-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                   style={{
@@ -1063,7 +1121,7 @@ export function SettingsSyncTab() {
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              disabled={loading || busyKey === "webdav-save"}
+              disabled={loading || webdavBusy}
               onClick={() => void handleSaveWebdav()}
               className="dida-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{
@@ -1075,7 +1133,7 @@ export function SettingsSyncTab() {
             </button>
             <button
               type="button"
-              disabled={loading || busyKey === "webdav-test"}
+              disabled={loading || webdavBusy}
               onClick={() => void handleTestWebdav()}
               className="dida-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               style={{
@@ -1089,7 +1147,7 @@ export function SettingsSyncTab() {
             </button>
             <button
               type="button"
-              disabled={loading || busyKey === "webdav-sync"}
+              disabled={loading || webdavBusy}
               onClick={() => void handleSyncNow()}
               className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               style={{
@@ -1099,7 +1157,7 @@ export function SettingsSyncTab() {
                 color: "var(--accent)",
               }}
             >
-              <RefreshCw size={12} className={busyKey === "webdav-sync" ? "animate-spin" : ""} />
+              <RefreshCw size={12} className={busyKeys.has("webdav-sync") ? "animate-spin" : ""} />
               立即同步
             </button>
           </div>
