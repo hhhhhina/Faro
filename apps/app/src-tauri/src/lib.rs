@@ -60,6 +60,36 @@ impl ReminderWorkerState {
 }
 
 #[cfg(desktop)]
+struct DesktopMcpHostOps {
+    app_handle: tauri::AppHandle,
+    sounds_dir: PathBuf,
+}
+
+#[cfg(desktop)]
+impl dida_core::McpHostOps for DesktopMcpHostOps {
+    fn get_autostart(&self) -> dida_core::Result<bool> {
+        desktop_win::autostart_is_enabled().map_err(dida_core::DidaError::Validation)
+    }
+
+    fn set_autostart(&self, enabled: bool) -> dida_core::Result<bool> {
+        let actual =
+            desktop_win::set_autostart(enabled).map_err(dida_core::DidaError::Validation)?;
+        let app_clone = self.app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tray::sync_autostart_check(&app_clone, actual);
+        });
+        Ok(actual)
+    }
+
+    fn import_custom_sound_from_path(
+        &self,
+        source_path: &str,
+    ) -> dida_core::Result<(String, String)> {
+        commands::import_custom_sound_from_disk_path(&self.sounds_dir, source_path)
+    }
+}
+
+#[cfg(desktop)]
 fn app_data_dir() -> Result<PathBuf, String> {
     if let Some(appdata) = std::env::var_os("APPDATA") {
         if !appdata.is_empty() {
@@ -135,7 +165,20 @@ pub fn run() {
             let db = dida_ffi::api::open_shared_db(&db_path)?;
             #[cfg(not(target_os = "android"))]
             let db = Arc::new(DidaDb::open(&db_path)?);
+            let sounds_dir = db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.join("sounds"))
+                .unwrap_or_else(|| PathBuf::from("sounds"));
             let cal = Arc::new(HolidayCalendar::bundled());
+
+            #[cfg(desktop)]
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = dida_core::SettingsRepo::save_desktop_exe_path(
+                    &db,
+                    &exe.to_string_lossy(),
+                );
+            }
 
             #[cfg(target_os = "android")]
             {
@@ -167,11 +210,31 @@ pub fn run() {
                 let ipc_path = resolve_ipc_file_path()?;
                 let app_handle = app.handle().clone();
                 let sync_for_ipc = Arc::clone(&sync_service);
-                let on_mutated = Arc::new(move || {
-                    let _ = app_handle.emit("dida://data-changed", ());
-                    let _ = app_handle.emit("dida://widget-style-changed", ());
-                    sync_for_ipc.sync_revocations_and_notify();
-                    reminders::notify_worker(&app_handle);
+                let db_for_ipc = Arc::clone(&db);
+                let host_ops = Arc::new(DesktopMcpHostOps {
+                    app_handle: app.handle().clone(),
+                    sounds_dir: sounds_dir.clone(),
+                });
+                let on_mutated = Arc::new(move |signals: ipc_server::IpcMutationSignals| {
+                    if signals.data_changed {
+                        let _ = app_handle.emit("dida://data-changed", ());
+                        sync_for_ipc.sync_revocations_and_notify();
+                    }
+                    if signals.appearance_changed {
+                        let _ = app_handle.emit("dida://widget-style-changed", ());
+                        let app_for_backdrop = app_handle.clone();
+                        let db_for_backdrop = Arc::clone(&db_for_ipc);
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(win) =
+                                app_for_backdrop.get_webview_window(windows::MAIN_WINDOW_LABEL)
+                            {
+                                windows::apply_main_backdrop_from_db(&win, &db_for_backdrop);
+                            }
+                        });
+                    }
+                    if signals.reminders_changed {
+                        reminders::notify_worker(&app_handle);
+                    }
                 });
 
                 IpcServer::start(
@@ -179,6 +242,7 @@ pub fn run() {
                     Arc::clone(&db),
                     Arc::clone(&cal),
                     sync_service.webdav_sync_lock(),
+                    host_ops,
                     on_mutated,
                 )?
             };
@@ -195,6 +259,7 @@ pub fn run() {
                 db: Arc::clone(&db),
                 cal: Arc::clone(&cal),
                 sync_service: Arc::clone(&sync_service),
+                sounds_dir,
                 active_alert: Mutex::new(None),
                 ongoing_reminders: Mutex::new(OngoingReminders::new()),
                 focus_runtime: Mutex::new(initial_focus_runtime),
@@ -387,9 +452,18 @@ pub fn run() {
             commands::ai_provider_save,
             commands::ai_scout_task,
             commands::ai_organize_brain_dump,
+            commands::app_preferences_get,
+            commands::app_preferences_save,
+            commands::app_preferences_reset,
+            commands::device_reminder_settings_get,
+            commands::device_reminder_settings_save,
+            commands::device_reminder_settings_reset,
+            commands::reminder_sound_import,
+            commands::reminder_sound_read_data_url,
+            commands::reminder_sound_clear,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building DidaLike Tauri application");
+        .expect("error while building Faro Tauri application");
 
     app.run(|app_handle, event| match event {
         #[cfg(desktop)]

@@ -427,7 +427,7 @@ fn default_host_name() -> String {
             return val;
         }
     }
-    "DidaLike Desktop".to_string()
+    "Faro Desktop".to_string()
 }
 
 fn fallback_bind_addr(bind_addr: &str) -> Option<String> {

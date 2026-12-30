@@ -76,6 +76,31 @@ pub fn trim_working_set() {
     }
 }
 
+/// Computes the top-left position for a bottom-right alert window within the given work area,
+/// leaving `margin` pixels from the bottom-right edges and clamping to `(work_left, work_top)`.
+pub fn compute_bottom_right_position(
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    win_w: i32,
+    win_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let safe_margin = margin.max(0);
+    let safe_w = win_w.max(0);
+    let safe_h = win_h.max(0);
+    let x = work_right
+        .saturating_sub(safe_w)
+        .saturating_sub(safe_margin)
+        .max(work_left);
+    let y = work_bottom
+        .saturating_sub(safe_h)
+        .saturating_sub(safe_margin)
+        .max(work_top);
+    (x, y)
+}
+
 /// Validates that the autostart registry entry is a non-empty string value (`REG_SZ` or
 /// `REG_EXPAND_SZ`). A UTF-16 null-terminated empty string has byte length 2.
 pub fn is_autostart_registry_value_valid(value_type: u32, data_len: u32) -> bool {
@@ -92,14 +117,21 @@ mod imp {
     use std::process::{Command, Stdio};
     use std::sync::Once;
 
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use tauri::WebviewWindow;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, RECT};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE,
+        HWND_TOPMOST, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST,
+    };
 
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const RUN_VALUE_NAME: &str = "DidaLike";
+    const RUN_VALUE_NAME: &str = "Faro";
+    const LEGACY_RUN_VALUE_NAME: &str = "DidaLike";
     const AUMID_KEY_PATH: &str = r"Software\Classes\AppUserModelId\com.didalike.app";
     const AUMID_DISPLAY_NAME: &str = "Faro · 澄屿";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -107,6 +139,97 @@ mod imp {
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn position_and_show_alert_window(
+        window: &WebviewWindow,
+        width_logical: u32,
+        height_logical: u32,
+        steal_focus: bool,
+    ) {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let has_work_area = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut rect as *mut RECT as *mut core::ffi::c_void,
+                0,
+            ) != 0
+        };
+        if !has_work_area || rect.right <= rect.left || rect.bottom <= rect.top {
+            if let Ok(Some(monitor)) = window.primary_monitor().or_else(|_| window.current_monitor())
+            {
+                let pos = monitor.position();
+                let size = monitor.size();
+                rect = RECT {
+                    left: pos.x,
+                    top: pos.y,
+                    right: pos.x.saturating_add(size.width as i32),
+                    bottom: pos.y.saturating_add(size.height as i32),
+                };
+            } else {
+                let _ = window.show();
+                if steal_focus {
+                    let _ = window.set_focus();
+                }
+                return;
+            }
+        }
+
+        let raw_scale = window.scale_factor().unwrap_or(1.0);
+        let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+            raw_scale
+        } else {
+            1.0
+        };
+        let phys_w = (f64::from(width_logical) * scale).round() as i32;
+        let phys_h = (f64::from(height_logical) * scale).round() as i32;
+        let margin = (16.0 * scale).round() as i32;
+        let (x, y) = super::compute_bottom_right_position(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            phys_w,
+            phys_h,
+            margin,
+        );
+
+        let Ok(tauri_hwnd) = window.hwnd() else {
+            let _ = window.show();
+            if steal_focus {
+                let _ = window.set_focus();
+            }
+            return;
+        };
+        let hwnd = tauri_hwnd.0 as HWND;
+
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next_ex_style = if steal_focus {
+                (ex_style & !(WS_EX_NOACTIVATE as isize)) | (WS_EX_TOPMOST as isize)
+            } else {
+                ex_style | (WS_EX_NOACTIVATE as isize) | (WS_EX_TOPMOST as isize)
+            };
+            if next_ex_style != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex_style);
+            }
+            let flags = if steal_focus {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            };
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, phys_w, phys_h, flags);
+        }
+
+        if steal_focus {
+            let _ = window.set_focus();
+        }
     }
 
     fn ensure_toast_aumid_registered() {
@@ -134,19 +257,8 @@ mod imp {
         });
     }
 
-    pub fn autostart_is_enabled() -> Result<bool, String> {
-        let key_w = to_wide(RUN_KEY_PATH);
-        let name_w = to_wide(RUN_VALUE_NAME);
-        let mut hkey: HKEY = std::ptr::null_mut();
-        let status =
-            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_READ, &mut hkey) };
-        if status == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
-        }
-        if status != ERROR_SUCCESS {
-            return Err(format!("failed to open autostart registry key (code {status})"));
-        }
-
+    fn has_valid_run_value(hkey: HKEY, value_name: &str) -> Result<bool, String> {
+        let name_w = to_wide(value_name);
         let mut data_len: u32 = 0;
         let mut value_type: u32 = 0;
         let query_status = unsafe {
@@ -159,23 +271,49 @@ mod imp {
                 &mut data_len,
             )
         };
-        unsafe {
-            RegCloseKey(hkey);
-        }
         if query_status == ERROR_FILE_NOT_FOUND {
             return Ok(false);
         }
         if query_status != ERROR_SUCCESS {
             return Err(format!(
-                "failed to query autostart registry value (code {query_status})"
+                "failed to query autostart registry value '{value_name}' (code {query_status})"
             ));
         }
         Ok(super::is_autostart_registry_value_valid(value_type, data_len))
     }
 
+    pub fn autostart_is_enabled() -> Result<bool, String> {
+        let key_w = to_wide(RUN_KEY_PATH);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("failed to open autostart registry key (code {status})"));
+        }
+
+        let current = has_valid_run_value(hkey, RUN_VALUE_NAME);
+        let legacy = match current {
+            Ok(true) => Ok(false),
+            _ => has_valid_run_value(hkey, LEGACY_RUN_VALUE_NAME),
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        match (current, legacy) {
+            (Ok(true), _) | (_, Ok(true)) => Ok(true),
+            (Err(err), _) => Err(err),
+            (_, Err(err)) => Err(err),
+            _ => Ok(false),
+        }
+    }
+
     pub fn set_autostart(enabled: bool) -> Result<bool, String> {
         let key_w = to_wide(RUN_KEY_PATH);
         let name_w = to_wide(RUN_VALUE_NAME);
+        let legacy_w = to_wide(LEGACY_RUN_VALUE_NAME);
         let mut hkey: HKEY = std::ptr::null_mut();
 
         if enabled {
@@ -197,6 +335,9 @@ mod imp {
                     (value_w.len() * std::mem::size_of::<u16>()) as u32,
                 )
             };
+            if set_status == ERROR_SUCCESS {
+                let _ = unsafe { RegDeleteValueW(hkey, legacy_w.as_ptr()) };
+            }
             unsafe {
                 RegCloseKey(hkey);
             }
@@ -216,13 +357,19 @@ mod imp {
             if status != ERROR_SUCCESS {
                 return Err(format!("failed to open autostart registry key (code {status})"));
             }
-            let del_status = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
+            let del_current = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
+            let del_legacy = unsafe { RegDeleteValueW(hkey, legacy_w.as_ptr()) };
             unsafe {
                 RegCloseKey(hkey);
             }
-            if del_status != ERROR_SUCCESS && del_status != ERROR_FILE_NOT_FOUND {
+            if del_current != ERROR_SUCCESS && del_current != ERROR_FILE_NOT_FOUND {
                 return Err(format!(
-                    "failed to delete autostart registry value (code {del_status})"
+                    "failed to delete autostart registry value (code {del_current})"
+                ));
+            }
+            if del_legacy != ERROR_SUCCESS && del_legacy != ERROR_FILE_NOT_FOUND {
+                return Err(format!(
+                    "failed to delete legacy autostart registry value (code {del_legacy})"
                 ));
             }
             Ok(false)
@@ -263,6 +410,20 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
+    use tauri::WebviewWindow;
+
+    pub fn position_and_show_alert_window(
+        window: &WebviewWindow,
+        _width_logical: u32,
+        _height_logical: u32,
+        steal_focus: bool,
+    ) {
+        let _ = window.show();
+        if steal_focus {
+            let _ = window.set_focus();
+        }
+    }
+
     pub fn autostart_is_enabled() -> Result<bool, String> {
         Ok(false)
     }
@@ -274,7 +435,9 @@ mod imp {
     pub fn show_windows_toast(_title: &str, _body: &str) {}
 }
 
-pub use imp::{autostart_is_enabled, set_autostart, show_windows_toast};
+pub use imp::{
+    autostart_is_enabled, position_and_show_alert_window, set_autostart, show_windows_toast,
+};
 
 #[cfg(test)]
 mod tests {
@@ -301,5 +464,29 @@ mod tests {
         assert!(!is_autostart_registry_value_valid(1, 0));
         assert!(!is_autostart_registry_value_valid(4, 20)); // REG_DWORD
         assert!(!is_autostart_registry_value_valid(3, 20)); // REG_BINARY
+    }
+
+    #[test]
+    fn compute_bottom_right_position_respects_work_area_and_clamps() {
+        // Standard 1920x1080 display with 40px bottom taskbar -> work area 0..1920, 0..1040
+        assert_eq!(
+            compute_bottom_right_position(0, 0, 1920, 1040, 400, 310, 16),
+            (1504, 714)
+        );
+        // Taskbar docked on top (48px) and left (64px)
+        assert_eq!(
+            compute_bottom_right_position(64, 48, 1920, 1080, 400, 310, 16),
+            (1504, 754)
+        );
+        // Tiny monitor / oversized alert clamps to work area top-left origin
+        assert_eq!(
+            compute_bottom_right_position(64, 48, 320, 260, 400, 310, 16),
+            (64, 48)
+        );
+        // Negative margin treated as 0
+        assert_eq!(
+            compute_bottom_right_position(0, 0, 1000, 800, 400, 310, -10),
+            (600, 490)
+        );
     }
 }
