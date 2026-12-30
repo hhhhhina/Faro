@@ -359,6 +359,7 @@ export function TaskDetailDrawer() {
   const [promotingTodos, setPromotingTodos] = useState(false);
   const [microStepDraft, setMicroStepDraft] = useState("");
   const [prepDraftMd, setPrepDraftMd] = useState("");
+  const [reminderMessageDraft, setReminderMessageDraft] = useState("");
   const [scouting, setScouting] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [tunnelOpen, setTunnelOpen] = useState(false);
@@ -378,6 +379,7 @@ export function TaskDetailDrawer() {
     setEndTimeDraft(formatEpochToHHMM(task.end_at));
     setMicroStepDraft(task.micro_step_0 ?? "");
     setPrepDraftMd(task.prep_draft_md ?? "");
+    setReminderMessageDraft(task.reminder_message ?? "");
     setSaveState(null);
     setError(null);
   }, [task?.id, task?.updated_at]);
@@ -443,6 +445,20 @@ export function TaskDetailDrawer() {
     if (notesDraft !== task.notes_md) {
       await patchTask({ notes_md: notesDraft });
     }
+  }
+
+  async function handleReminderMessageBlur() {
+    if (!task || isDeleted) return;
+    const trimmed = reminderMessageDraft.trim();
+    const nextValue = trimmed.length > 0 ? trimmed : null;
+    const currentValue = task.reminder_message ?? null;
+    if (nextValue === currentValue) {
+      if (reminderMessageDraft !== (currentValue ?? "")) {
+        setReminderMessageDraft(currentValue ?? "");
+      }
+      return;
+    }
+    await patchTask({ reminder_message: nextValue });
   }
 
   async function handlePrepBlur() {
@@ -1297,6 +1313,39 @@ export function TaskDetailDrawer() {
                 </div>
               );
             })}
+          </div>
+
+          <div className="space-y-1 pt-1">
+            <label
+              htmlFor="task-detail-reminder-message"
+              className="block text-[0.6875rem]"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              专属提醒语
+            </label>
+            <input
+              id="task-detail-reminder-message"
+              data-testid="detail-reminder-message-input"
+              aria-label="专属提醒语"
+              type="text"
+              maxLength={500}
+              disabled={isDeleted}
+              value={reminderMessageDraft}
+              onChange={(e) => setReminderMessageDraft(e.target.value)}
+              onBlur={() => void handleReminderMessageBlur()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (document.activeElement === e.currentTarget) {
+                    e.currentTarget.blur();
+                  } else {
+                    void handleReminderMessageBlur();
+                  }
+                }
+              }}
+              placeholder="留空则使用全局提醒模板..."
+              className="control-surface w-full px-2.5 py-1.5 text-xs"
+            />
           </div>
         </section>
 

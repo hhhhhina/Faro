@@ -24,7 +24,6 @@ import {
   api,
   type DiagnoseAction,
   type List,
-  type Priority,
   type Task,
 } from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
@@ -43,6 +42,7 @@ import { HabitPanel } from "./HabitPanel";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
 import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
 import { SingleStepTunnelModal } from "./SingleStepTunnelModal";
+import { TaskComposerCard } from "./TaskComposerCard";
 
 interface TaskTreeNode {
   task: Task;
@@ -237,33 +237,13 @@ function countSubtasks(node: TaskTreeNode): { done: number; total: number } {
   return { done, total };
 }
 
-/** Extracts inline `#tag` tokens from a quick-add title (if any) without stripping pure hashtags. */
-function extractInlineTags(raw: string): { cleanTitle: string; tags: string[] } {
-  const tags: string[] = [];
-  const seen = new Set<string>();
-  const cleaned = raw
-    .replace(/(?:^|\s)#([^\s#]{1,24})/g, (match, tagName: string) => {
-      const normalized = tagName.trim();
-      if (normalized && !seen.has(normalized)) {
-        seen.add(normalized);
-        tags.push(normalized);
-      }
-      return match.startsWith(" ") ? " " : "";
-    })
-    .replace(/\s+/g, " ")
-    .trim();
-  return {
-    cleanTitle: cleaned || raw.trim(),
-    tags: cleaned ? tags : [],
-  };
-}
-
 export function TaskListView() {
   const activeView = useAppStore((s) => s.activeView);
   const tasks = useAppStore((s) => s.tasks);
   const lists = useAppStore((s) => s.lists);
   const tags = useAppStore((s) => s.tags);
   const todayDate = useAppStore((s) => s.todayDate);
+  const timezone = useAppStore((s) => s.timezone);
   const todayCompletedCount = useAppStore((s) => s.todayCompletedCount);
   const dataVersion = useAppStore((s) => s.dataVersion);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
@@ -284,9 +264,6 @@ export function TaskListView() {
   const shimmerSeq = useEconomyStore((s) => s.shimmerSeq);
   const refreshEconomySummary = useEconomyStore((s) => s.refreshSummary);
 
-  const [quickTitle, setQuickTitle] = useState("");
-  const [quickPriority, setQuickPriority] = useState<Priority>("none");
-  const [quickListId, setQuickListId] = useState<string>("");
   const [addingList, setAddingList] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [newListColor, setNewListColor] = useState(LIST_COLORS[0]);
@@ -297,7 +274,6 @@ export function TaskListView() {
   const [inlineSubtaskError, setInlineSubtaskError] = useState<string | null>(null);
   const [inlineSubtaskSubmitting, setInlineSubtaskSubmitting] = useState(false);
   const inlineSubtaskSubmittingRef = useRef(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
   const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
   const [brainDumpOpen, setBrainDumpOpen] = useState(false);
   const [wishPillShimmering, setWishPillShimmering] = useState(false);
@@ -396,42 +372,6 @@ export function TaskListView() {
       await setActiveView({ key: "list", listId: created.id });
     } catch (err) {
       setListError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleQuickAdd(e: FormEvent) {
-    e.preventDefault();
-    const raw = quickTitle.trim();
-    if (!raw) return;
-    setSubmitError(null);
-    const { cleanTitle, tags: inlineTags } = extractInlineTags(raw);
-    const mergedTags = Array.from(
-      new Set([
-        ...(activeView.key === "tag" ? [activeView.tag] : []),
-        ...inlineTags,
-      ]),
-    );
-    const resolvedListId =
-      activeView.key === "list"
-        ? activeView.listId
-        : quickListId.trim() || null;
-
-    try {
-      await createTask({
-        title: cleanTitle,
-        priority: quickPriority,
-        list_id: resolvedListId,
-        tags: mergedTags.length > 0 ? mergedTags : undefined,
-        start_date:
-          activeView.key === "today" || activeView.key === "next7"
-            ? todayDate
-            : null,
-        is_all_day: true,
-      });
-      setQuickTitle("");
-      setQuickPriority("none");
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -1223,67 +1163,17 @@ export function TaskListView() {
           />
         )}
 
-        {/* Quick add bar (with free list picker & inline #tag support) */}
+        {/* Progressive full-detail task composer */}
         {canQuickAdd && (
-          <form onSubmit={(e) => void handleQuickAdd(e)} className="relative z-20 mb-3">
-            <div
-              className="glass-card liquid-glass relative flex flex-wrap items-center gap-2 px-3 py-2"
-              style={{ borderRadius: "var(--radius-card)" }}
-            >
-              <Plus size={16} style={{ color: "var(--text-tertiary)" }} />
-              {activeView.key === "tag" && (
-                <span
-                  className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  #{activeView.tag}
-                </span>
-              )}
-              <input
-                data-testid="quick-add-input"
-                type="text"
-                value={quickTitle}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                placeholder={`添加任务到「${viewHeader.title}」，支持 #标签，按 Enter 保存...`}
-                className="min-w-[140px] flex-1 bg-transparent text-sm outline-none"
-                style={{ color: "var(--text-primary)" }}
-              />
-              {activeView.key !== "list" && lists.length > 0 && (
-                <select
-                  aria-label="选择任务所属清单"
-                  value={quickListId}
-                  onChange={(e) => setQuickListId(e.target.value)}
-                  className="control-surface max-w-[116px] truncate px-2 py-1 text-xs"
-                >
-                  <option value="">无清单</option>
-                  {lists.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <PriorityPicker
-                value={quickPriority}
-                onChange={setQuickPriority}
-                triggerLabel={`新建任务优先级：${PRIORITY_LABEL[quickPriority]}`}
-              />
-              <button
-                type="submit"
-                disabled={!quickTitle.trim()}
-                className="dida-transition cloudy-press rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                添加
-              </button>
-            </div>
-            {submitError && (
-              <p className="mt-1 px-1 text-xs text-rose-500">{submitError}</p>
-            )}
-          </form>
+          <TaskComposerCard
+            activeView={activeView}
+            viewTitle={viewHeader.title}
+            lists={lists}
+            tags={tags}
+            todayDate={todayDate}
+            timezone={timezone}
+            onCreateTask={createTask}
+          />
         )}
 
         {/* Task tree */}

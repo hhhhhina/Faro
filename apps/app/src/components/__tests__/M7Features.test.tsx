@@ -26,6 +26,8 @@ const mockApi = vi.hoisted(() => ({
   appPreferencesGet: vi.fn(),
   appPreferencesSave: vi.fn(),
   appPreferencesReset: vi.fn(),
+  quickCaptureParse: vi.fn(),
+  quickCaptureSubmit: vi.fn(),
   deviceReminderSettingsGet: vi.fn(),
   deviceReminderSettingsSave: vi.fn(),
   deviceReminderSettingsReset: vi.fn(),
@@ -78,6 +80,9 @@ vi.mock("../../lib/api", async () => {
 import { App } from "../../App";
 import { CalendarView } from "../calendar/CalendarView";
 import { DeskCalendarCard } from "../DeskCalendarCard";
+import { TaskComposerCard } from "../TaskComposerCard";
+import { TaskDetailDrawer } from "../TaskDetailDrawer";
+import { QuickCaptureBar } from "../../widgets/QuickCaptureBar";
 import {
   createDayFlipVariants,
   createDayFoldShadowVariants,
@@ -1161,6 +1166,629 @@ describe("M7 Task 7: Home dual-mode DeskCalendarCard, direct day-view jump & tim
       );
       expect(screen.queryByTestId("timeblock-create-popover")).toBeNull();
       expect(useAppStore.getState().selectedTaskId).toBe("task-tb-1");
+    });
+  });
+});
+
+describe("M7 Task 8: TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBar", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.listsAll.mockResolvedValue({
+      folders: [],
+      lists: [
+        {
+          id: "list-work",
+          folder_id: null,
+          name: "工作",
+          color: "#3b82f6",
+          icon: null,
+          sort_order: 0,
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+        },
+        {
+          id: "list-life",
+          folder_id: null,
+          name: "生活",
+          color: "#10b981",
+          icon: null,
+          sort_order: 1,
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+        },
+      ],
+    });
+    mockApi.tagsList.mockResolvedValue([
+      { name: "Q4", color: "#3b82f6", task_count: 3 },
+      { name: "评审", color: "#10b981", task_count: 1 },
+    ]);
+    mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
+    mockApi.quickCaptureParse.mockResolvedValue({
+      title: "",
+      start_date: null,
+      end_date: null,
+      start_at: null,
+      end_at: null,
+      is_all_day: true,
+      priority: "none",
+      tags: [],
+    });
+    mockApi.quickCaptureSubmit.mockResolvedValue({
+      id: "qc-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: null,
+      title: "快添任务",
+      notes_md: "",
+      priority: "none",
+      status: "todo",
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: null,
+      end_date: null,
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: [],
+      reminders: [],
+    });
+    mockApi.taskCreate.mockImplementation(async (input) => ({
+      id: input.parent_task_id ? `sub-${input.title}` : "task-parent-1",
+      parent_task_id: input.parent_task_id ?? null,
+      root_task_id: input.parent_task_id ?? null,
+      depth: input.parent_task_id ? 1 : 0,
+      list_id: input.list_id ?? null,
+      title: input.title,
+      notes_md: input.notes_md ?? "",
+      priority: input.priority ?? "none",
+      status: "todo",
+      quadrant_override: null,
+      is_all_day: input.is_all_day ?? true,
+      start_date: input.start_date ?? null,
+      end_date: input.end_date ?? null,
+      start_at: input.start_at ?? null,
+      end_at: input.end_at ?? null,
+      timezone: input.timezone ?? "Asia/Shanghai",
+      recurrence_rule_json: input.recurrence_rule_json ?? null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      resistance_level: input.resistance_level ?? "l1",
+      micro_step_0: input.micro_step_0 ?? null,
+      reminder_message: input.reminder_message ?? null,
+      tags: input.tags ?? [],
+      reminders: [],
+    }));
+    mockApi.taskUpdate.mockImplementation(async (id, patch) => ({
+      id,
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: "list-work",
+      title: patch.title ?? "季度汇报",
+      notes_md: patch.notes_md ?? "",
+      priority: patch.priority ?? "medium",
+      status: "todo",
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: "2026-12-25",
+      end_date: "2026-12-25",
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000010000,
+      deleted_at: null,
+      reminder_message:
+        patch.reminder_message === undefined ? null : patch.reminder_message,
+      tags: [],
+      reminders: [],
+    }));
+
+    usePreferencesStore.setState({
+      preferences: {
+        ...DEFAULT_APP_PREFERENCES,
+        default_task_priority: "low",
+        default_task_resistance: "l1",
+        default_task_reminder_mode: "soft",
+        default_all_day_reminder_time: "09:30",
+        default_task_list_id: "list-work",
+        reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      },
+      reminderSettings: { ...DEFAULT_DEVICE_REMINDER_SETTINGS },
+      loaded: true,
+      saving: false,
+      error: null,
+    });
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [],
+      folders: [],
+      lists: [
+        {
+          id: "list-work",
+          folder_id: null,
+          name: "工作",
+          color: "#3b82f6",
+          icon: null,
+          sort_order: 0,
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+        },
+        {
+          id: "list-life",
+          folder_id: null,
+          name: "生活",
+          color: "#10b981",
+          icon: null,
+          sort_order: 1,
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+        },
+      ],
+      tags: [
+        { name: "Q4", color: "#3b82f6", task_count: 3 },
+        { name: "评审", color: "#10b981", task_count: 1 },
+      ],
+      eisenhowerItems: [],
+      undoHistory: [],
+      selectedTaskId: null,
+      selectedTaskFallback: null,
+      selectedTaskSubtasks: [],
+      undoDrawerOpen: false,
+      settingsDrawerOpen: false,
+      dataVersion: 0,
+      todayCompletedCount: 0,
+      todayDate: "2026-12-25",
+      timezone: "Asia/Shanghai",
+      loading: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("TaskComposerCard creates a task with date, time, reminders, recurrence, priority, resistance_level, reminder_message, micro_step_0, notes_md, tags, and initial subtasks in one flow", async () => {
+    const onCreateTask = vi.fn(async (input) => ({
+      id: input.parent_task_id ? `sub-${input.title}` : "task-full-1",
+      parent_task_id: input.parent_task_id ?? null,
+      root_task_id: input.parent_task_id ?? null,
+      depth: input.parent_task_id ? 1 : 0,
+      list_id: input.list_id ?? null,
+      title: input.title,
+      notes_md: input.notes_md ?? "",
+      priority: input.priority ?? "none",
+      status: "todo" as const,
+      quadrant_override: null,
+      is_all_day: input.is_all_day ?? true,
+      start_date: input.start_date ?? null,
+      end_date: input.end_date ?? null,
+      start_at: input.start_at ?? null,
+      end_at: input.end_at ?? null,
+      timezone: input.timezone ?? "Asia/Shanghai",
+      recurrence_rule_json: input.recurrence_rule_json ?? null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: input.tags ?? [],
+      reminders: [],
+    }));
+
+    render(
+      <TaskComposerCard
+        activeView={{ key: "today" }}
+        viewTitle="今天"
+        lists={useAppStore.getState().lists}
+        tags={useAppStore.getState().tags}
+        todayDate="2026-12-25"
+        timezone="Asia/Shanghai"
+        onCreateTask={onCreateTask}
+      />,
+    );
+
+    const titleInput = screen.getByTestId("quick-add-input");
+    fireEvent.change(titleInput, { target: { value: "年度架构复盘" } });
+
+    // Date & time popover
+    fireEvent.click(screen.getByTestId("composer-date-trigger"));
+    fireEvent.change(screen.getByLabelText("任务日期"), {
+      target: { value: "2026-12-28" },
+    });
+    const allDayCheckbox = screen.getByRole("checkbox", { name: /全天/ });
+    fireEvent.click(allDayCheckbox);
+    fireEvent.change(screen.getByLabelText("开始时间"), {
+      target: { value: "14:00" },
+    });
+    fireEvent.change(screen.getByLabelText("结束时间"), {
+      target: { value: "15:30" },
+    });
+
+    // Reminder popover: switch to strong mode and add 提前 15 分
+    fireEvent.click(screen.getByTestId("composer-reminder-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: /强提醒/ }));
+    fireEvent.click(screen.getByRole("button", { name: "提前 15 分" }));
+
+    // Recurrence popover
+    fireEvent.click(screen.getByTestId("composer-recurrence-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: "周" }));
+    fireEvent.click(screen.getByRole("button", { name: "应用" }));
+
+    // List, priority, resistance
+    fireEvent.change(screen.getByLabelText("选择任务所属清单"), {
+      target: { value: "list-life" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /优先级/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "高" }));
+    // Cycle l1 -> l2 -> l3
+    const resBtn = screen.getByTestId("composer-resistance-btn");
+    fireEvent.click(resBtn);
+    fireEvent.click(resBtn);
+
+    // Tag popover: toggle existing tag + add inline new tag
+    fireEvent.click(screen.getByTestId("composer-tag-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: /#Q4/ }));
+    const newTagInput = screen.getByPlaceholderText(/新标签/);
+    fireEvent.change(newTagInput, { target: { value: "架构" } });
+    fireEvent.keyDown(newTagInput, { key: "Enter" });
+
+    // Expand Row 3 details panel
+    fireEvent.click(screen.getByTestId("composer-more-toggle"));
+    expect(await screen.findByTestId("composer-details-panel")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("专属提醒语"), {
+      target: { value: "带上年度指标表，提前打开白板" },
+    });
+    fireEvent.change(screen.getByLabelText("第 0 步破冰动作"), {
+      target: { value: "先新建白板写出 3 个核心议题" },
+    });
+    const notesEl = screen.getByLabelText("任务备注");
+    fireEvent.change(notesEl, { target: { value: "第一行\n第二行" } });
+    fireEvent.keyDown(notesEl, { key: "Enter" });
+    expect(onCreateTask).not.toHaveBeenCalled();
+
+    // Add two draft subtasks using Enter & button — must NOT submit parent form!
+    const subInput = screen.getByLabelText("添加初始子任务");
+    fireEvent.change(subInput, { target: { value: "整理性能报告" } });
+    fireEvent.keyDown(subInput, { key: "Enter" });
+    expect(onCreateTask).not.toHaveBeenCalled();
+    fireEvent.change(subInput, { target: { value: "收集团队反馈" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加子项" }));
+    expect(screen.getByTestId("composer-subtask-draft-list").textContent).toContain(
+      "整理性能报告",
+    );
+    expect(screen.getByTestId("composer-subtask-draft-list").textContent).toContain(
+      "收集团队反馈",
+    );
+
+    // Submit full task
+    fireEvent.submit(titleInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(onCreateTask).toHaveBeenCalledTimes(3);
+    });
+
+    expect(onCreateTask).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        title: "年度架构复盘",
+        list_id: "list-life",
+        priority: "high",
+        resistance_level: "l3",
+        is_all_day: false,
+        start_date: "2026-12-28",
+        end_date: "2026-12-28",
+        start_at: localMs("2026-12-28", 14, 0),
+        end_at: localMs("2026-12-28", 15, 30),
+        timezone: "Asia/Shanghai",
+        reminders: [{ offset_minutes: -15, fixed_time: null, mode: "strong" }],
+        recurrence_rule_json: JSON.stringify({
+          type: "weekly",
+          interval: 1,
+          weekdays: [1],
+        }),
+        reminder_message: "带上年度指标表，提前打开白板",
+        micro_step_0: "先新建白板写出 3 个核心议题",
+        notes_md: "第一行\n第二行",
+        tags: ["Q4", "架构"],
+      }),
+    );
+    expect(onCreateTask).toHaveBeenNthCalledWith(2, {
+      title: "整理性能报告",
+      parent_task_id: "task-full-1",
+      list_id: "list-life",
+      is_all_day: true,
+    });
+    expect(onCreateTask).toHaveBeenNthCalledWith(3, {
+      title: "收集团队反馈",
+      parent_task_id: "task-full-1",
+      list_id: "list-life",
+      is_all_day: true,
+    });
+
+    // Resets back to preference defaults & collapses panel
+    await waitFor(() => {
+      expect((screen.getByTestId("quick-add-input") as HTMLInputElement).value).toBe("");
+      expect(
+        screen.getByTestId("composer-more-toggle").getAttribute("aria-expanded"),
+      ).toBe("false");
+    });
+  });
+
+  it("TaskComposerCard manualDirty guard prevents late debounced NLP response from clobbering manually picked date or priority", async () => {
+    let resolveLateNlp!: (value: {
+      title: string;
+      start_date: string | null;
+      end_date: string | null;
+      start_at: number | null;
+      end_at: number | null;
+      is_all_day: boolean;
+      priority: "none" | "low" | "medium" | "high";
+      tags: string[];
+    }) => void;
+    mockApi.quickCaptureParse.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateNlp = resolve;
+        }),
+    );
+
+    const onCreateTask = vi.fn(async (input) => ({
+      id: "task-dirty-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: input.list_id ?? null,
+      title: input.title,
+      notes_md: "",
+      priority: input.priority ?? "none",
+      status: "todo" as const,
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: input.start_date ?? null,
+      end_date: input.end_date ?? null,
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: input.tags ?? [],
+      reminders: [],
+    }));
+
+    vi.useFakeTimers();
+    render(
+      <TaskComposerCard
+        activeView={{ key: "today" }}
+        viewTitle="今天"
+        lists={useAppStore.getState().lists}
+        tags={useAppStore.getState().tags}
+        todayDate="2026-12-25"
+        timezone="Asia/Shanghai"
+        onCreateTask={onCreateTask}
+      />,
+    );
+
+    const titleInput = screen.getByTestId("quick-add-input");
+    fireEvent.change(titleInput, { target: { value: "明天高优评审 #Q4" } });
+
+    // Trigger 150ms debounced NLP call (promise stays pending)
+    act(() => {
+      vi.advanceTimersByTime(160);
+    });
+    expect(mockApi.quickCaptureParse).toHaveBeenCalledWith(
+      "明天高优评审 #Q4",
+      "Asia/Shanghai",
+    );
+
+    // User manually picks date=2026-12-30 and priority=medium BEFORE NLP resolves
+    fireEvent.click(screen.getByTestId("composer-date-trigger"));
+    fireEvent.change(screen.getByLabelText("任务日期"), {
+      target: { value: "2026-12-30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /优先级/ }));
+    fireEvent.click(screen.getByRole("button", { name: "中" }));
+
+    // Now the stale/late NLP promise resolves with conflicting date=2026-12-26 & priority=high
+    await act(async () => {
+      resolveLateNlp({
+        title: "评审",
+        start_date: "2026-12-26",
+        end_date: "2026-12-26",
+        start_at: null,
+        end_at: null,
+        is_all_day: true,
+        priority: "high",
+        tags: ["Q4"],
+      });
+      await Promise.resolve();
+    });
+
+    vi.useRealTimers();
+
+    // Submit and verify manual date & priority were NOT clobbered, while non-dirty tag #Q4 was applied
+    fireEvent.submit(titleInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(onCreateTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "评审",
+          start_date: "2026-12-30",
+          end_date: "2026-12-30",
+          priority: "medium",
+          tags: ["Q4"],
+        }),
+      );
+    });
+  });
+
+  it("TaskDetailDrawer edits and saves reminder_message", async () => {
+    let currentTask = {
+      id: "task-detail-rem-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: "list-work",
+      title: "季度汇报",
+      notes_md: "",
+      priority: "medium" as const,
+      status: "todo" as const,
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: "2026-12-25",
+      end_date: "2026-12-25",
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      reminder_message: "旧提醒语" as string | null,
+      tags: [] as string[],
+      reminders: [],
+    };
+    mockApi.tasksList.mockImplementation(async (filter?: { parent_task_id?: string | null; view?: string }) => {
+      if (filter?.parent_task_id || filter?.view === "completed") return [];
+      return [currentTask];
+    });
+    mockApi.taskGet.mockImplementation(async (id: string) =>
+      id === currentTask.id ? currentTask : null,
+    );
+    mockApi.taskUpdate.mockImplementation(async (_id: string, patch: Record<string, unknown>) => {
+      currentTask = {
+        ...currentTask,
+        reminder_message:
+          patch.reminder_message === undefined
+            ? currentTask.reminder_message
+            : (patch.reminder_message as string | null),
+        updated_at: currentTask.updated_at + 1000,
+      };
+      return currentTask;
+    });
+    useAppStore.setState({
+      tasks: [currentTask],
+      selectedTaskId: currentTask.id,
+    });
+
+    render(<TaskDetailDrawer />);
+
+    const input = (await screen.findByTestId(
+      "detail-reminder-message-input",
+    )) as HTMLInputElement;
+    expect(input.value).toBe("旧提醒语");
+
+    fireEvent.change(input, { target: { value: "  记得带上演示稿  " } });
+    fireEvent.blur(input);
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("task-detail-rem-1", {
+        reminder_message: "记得带上演示稿",
+      });
+    });
+
+    // Clearing saves null
+    mockApi.taskUpdate.mockClear();
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockApi.taskUpdate).toHaveBeenCalledWith("task-detail-rem-1", {
+        reminder_message: null,
+      });
+    });
+  });
+
+  it("QuickCaptureBar lets user click parsed chips to cycle priority, toggle reminder, and pick list before submitting", async () => {
+    mockApi.quickCaptureParse.mockResolvedValue({
+      title: "买咖啡豆",
+      start_date: "2026-12-26",
+      end_date: "2026-12-26",
+      start_at: null,
+      end_at: null,
+      is_all_day: true,
+      priority: "none",
+      tags: ["采购"],
+    });
+
+    render(<QuickCaptureBar />);
+
+    const input = screen.getByRole("textbox", { name: "快速添加任务" });
+    fireEvent.change(input, { target: { value: "明天买咖啡豆 #采购" } });
+
+    await waitFor(
+      () => {
+        expect(mockApi.quickCaptureParse).toHaveBeenCalled();
+        expect(screen.getByText("#采购")).toBeTruthy();
+      },
+      { timeout: 1000 },
+    );
+
+    // Cycle priority: none -> low -> medium -> high
+    const priorityChip = screen.getByLabelText("切换快添优先级");
+    fireEvent.click(priorityChip);
+    fireEvent.click(priorityChip);
+    fireEvent.click(priorityChip);
+    expect(screen.getByText("高优先级")).toBeTruthy();
+
+    // Toggle reminder: none -> soft -> strong
+    const reminderChip = screen.getByLabelText("切换快添提醒");
+    fireEvent.click(reminderChip);
+    expect(screen.getByText("轻提醒")).toBeTruthy();
+    fireEvent.click(reminderChip);
+    expect(screen.getByText("强提醒")).toBeTruthy();
+
+    // Pick list from loaded lists
+    const listSelect = await screen.findByLabelText("快添所属清单");
+    await waitFor(() => {
+      expect(listSelect.textContent).toContain("生活");
+    });
+    fireEvent.change(listSelect, { target: { value: "list-life" } });
+
+    // Submit should use taskCreate with merged NLP + overrides
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "买咖啡豆",
+          start_date: "2026-12-26",
+          end_date: "2026-12-26",
+          is_all_day: true,
+          priority: "high",
+          list_id: "list-life",
+          tags: ["采购"],
+          reminders: [{ offset_minutes: 0, mode: "strong" }],
+        }),
+      );
+      expect(mockApi.quickCaptureSubmit).not.toHaveBeenCalled();
     });
   });
 });

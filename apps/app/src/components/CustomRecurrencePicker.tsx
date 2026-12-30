@@ -182,6 +182,7 @@ export interface CustomRecurrencePickerProps {
   rule: RecurrenceRule | null;
   anchorDate: string;
   disabled?: boolean;
+  triggerTestId?: string;
   onChange: (rule: RecurrenceRule | null) => void;
 }
 
@@ -189,6 +190,7 @@ export function CustomRecurrencePicker({
   rule,
   anchorDate,
   disabled = false,
+  triggerTestId,
   onChange,
 }: CustomRecurrencePickerProps) {
   const [open, setOpen] = useState(false);
@@ -228,6 +230,7 @@ export function CustomRecurrencePicker({
       <button
         ref={anchorRef}
         type="button"
+        data-testid={triggerTestId}
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
