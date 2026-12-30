@@ -1791,4 +1791,84 @@ describe("M7 Task 8: TaskComposerCard, TaskDetailDrawer parity & interactive Qui
       expect(mockApi.quickCaptureSubmit).not.toHaveBeenCalled();
     });
   });
+
+  it("QuickCaptureBar ignores stale draft on quick edit within 140ms and uses fresh current local date across midnight", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 30));
+
+    mockApi.quickCaptureParse.mockResolvedValueOnce({
+      title: "旧任务",
+      start_date: "2026-12-31",
+      end_date: "2026-12-31",
+      start_at: null,
+      end_at: null,
+      is_all_day: true,
+      priority: "high",
+      tags: ["旧标签"],
+    });
+
+    render(<QuickCaptureBar />);
+    const input = screen.getByRole("textbox", { name: "快速添加任务" });
+
+    // Initial input resolves after 140ms debounce
+    fireEvent.change(input, { target: { value: "明天旧任务 #旧标签" } });
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("#旧标签")).toBeTruthy();
+
+    // Cross midnight while persistent window remains mounted
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 1, 0));
+
+    // Edit text and immediately apply date override + submit inside 140ms window
+    fireEvent.change(input, { target: { value: "全新任务 #新标签" } });
+    expect(screen.queryByText("#旧标签")).toBeNull();
+
+    const dateChip = screen.getByLabelText("切换快添日期");
+    fireEvent.click(dateChip); // none -> today (2026-12-31)
+    expect(dateChip.textContent).toContain("今天");
+    expect(dateChip.getAttribute("title")).toBe("2026-12-31");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApi.taskCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "全新任务",
+        tags: ["新标签"],
+        start_date: "2026-12-31",
+        end_date: "2026-12-31",
+        is_all_day: true,
+        priority: "none",
+      }),
+    );
+    expect(mockApi.quickCaptureSubmit).not.toHaveBeenCalled();
+
+    // Advance past another midnight, fire window focus, cycle to today and submit fresh date
+    mockApi.taskCreate.mockClear();
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 2, 0));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    fireEvent.change(input, { target: { value: "元旦任务" } });
+    const dateChip2 = screen.getByLabelText("切换快添日期");
+    fireEvent.click(dateChip2); // none -> today (2027-01-01)
+    expect(dateChip2.getAttribute("title")).toBe("2027-01-01");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApi.taskCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "元旦任务",
+        start_date: "2027-01-01",
+        end_date: "2027-01-01",
+        is_all_day: true,
+      }),
+    );
+  });
 });

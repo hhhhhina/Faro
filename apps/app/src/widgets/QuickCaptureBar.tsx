@@ -43,12 +43,34 @@ const REMINDER_OVERRIDE_LABEL: Record<ReminderOverride, string> = {
   strong: "强提醒",
 };
 
+/** Extracts inline `#tag` tokens when NLP draft is unavailable or stale. */
+function extractInlineTags(raw: string): { cleanTitle: string; tags: string[] } {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const cleaned = raw
+    .replace(/(?:^|\s)#([^\s#]{1,24})/g, (match, tagName: string) => {
+      const normalized = tagName.trim();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        tags.push(normalized);
+      }
+      return match.startsWith(" ") ? " " : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    cleanTitle: cleaned || raw.trim(),
+    tags: cleaned ? tags : [],
+  };
+}
+
 export function QuickCaptureBar() {
   const timezone = useMemo(() => detectLocalTimezone(), []);
-  const todayDate = useMemo(() => getLocalDateString(), []);
   const inputRef = useRef<HTMLInputElement>(null);
   const parseSeqRef = useRef(0);
+  const draftSourceRawRef = useRef("");
 
+  const [todayDate, setTodayDate] = useState(() => getLocalDateString());
   const [raw, setRaw] = useState("");
   const [draft, setDraft] = useState<QuickCaptureDraft | null>(null);
   const [lists, setLists] = useState<List[]>([]);
@@ -62,6 +84,7 @@ export function QuickCaptureBar() {
   useEffect(() => {
     inputRef.current?.focus();
     const handleWindowFocus = () => {
+      setTodayDate(getLocalDateString());
       inputRef.current?.focus();
     };
     window.addEventListener("focus", handleWindowFocus);
@@ -90,9 +113,15 @@ export function QuickCaptureBar() {
     const trimmed = raw.trim();
     if (!trimmed) {
       parseSeqRef.current += 1;
+      draftSourceRawRef.current = "";
       setDraft(null);
       setError(null);
       return;
+    }
+
+    if (draftSourceRawRef.current !== trimmed) {
+      draftSourceRawRef.current = "";
+      setDraft(null);
     }
 
     const seq = ++parseSeqRef.current;
@@ -101,6 +130,7 @@ export function QuickCaptureBar() {
         .quickCaptureParse(trimmed, timezone)
         .then((parsed) => {
           if (seq === parseSeqRef.current) {
+            draftSourceRawRef.current = trimmed;
             setDraft(parsed);
             setError(null);
           }
@@ -115,7 +145,12 @@ export function QuickCaptureBar() {
     return () => window.clearTimeout(timer);
   }, [raw, timezone]);
 
-  const effectivePriority: Priority = priorityOverride ?? draft?.priority ?? "none";
+  const trimmedRaw = raw.trim();
+  const activeDraft =
+    draft && draftSourceRawRef.current === trimmedRaw ? draft : null;
+
+  const effectivePriority: Priority =
+    priorityOverride ?? activeDraft?.priority ?? "none";
 
   const hasManualOverride =
     dateOverride !== "none" ||
@@ -125,6 +160,8 @@ export function QuickCaptureBar() {
 
   function resetAll() {
     parseSeqRef.current += 1;
+    draftSourceRawRef.current = "";
+    setTodayDate(getLocalDateString());
     setRaw("");
     setDraft(null);
     setDateOverride("none");
@@ -135,6 +172,7 @@ export function QuickCaptureBar() {
   }
 
   function cycleDateOverride() {
+    setTodayDate(getLocalDateString());
     setDateOverride((prev) => {
       const idx = DATE_OVERRIDE_CYCLE.indexOf(prev);
       return DATE_OVERRIDE_CYCLE[(idx + 1) % DATE_OVERRIDE_CYCLE.length];
@@ -165,16 +203,32 @@ export function QuickCaptureBar() {
   async function handleSubmit() {
     const trimmed = raw.trim();
     if (!trimmed || submitting) return;
+    const submitTodayDate = getLocalDateString();
+    setTodayDate(submitTodayDate);
     setSubmitting(true);
     try {
       if (!hasManualOverride) {
         await api.quickCaptureSubmit(trimmed, selectedListId || null, timezone);
       } else {
-        let startDate: string | null = draft?.start_date ?? null;
-        let endDate: string | null = draft?.end_date ?? draft?.start_date ?? null;
-        let startAt: number | null = draft?.start_at ?? null;
-        let endAt: number | null = draft?.end_at ?? null;
-        let isAllDay = draft?.is_all_day ?? true;
+        const freshDraft =
+          draft && draftSourceRawRef.current === trimmed ? draft : null;
+        const inlineFallback = freshDraft ? null : extractInlineTags(trimmed);
+        const submitPriority: Priority =
+          priorityOverride ?? freshDraft?.priority ?? "none";
+        const submitTags = freshDraft
+          ? freshDraft.tags.length > 0
+            ? freshDraft.tags
+            : undefined
+          : inlineFallback && inlineFallback.tags.length > 0
+            ? inlineFallback.tags
+            : undefined;
+
+        let startDate: string | null = freshDraft?.start_date ?? null;
+        let endDate: string | null =
+          freshDraft?.end_date ?? freshDraft?.start_date ?? null;
+        let startAt: number | null = freshDraft?.start_at ?? null;
+        let endAt: number | null = freshDraft?.end_at ?? null;
+        let isAllDay = freshDraft?.is_all_day ?? true;
 
         if (dateOverride === "clear") {
           startDate = null;
@@ -184,16 +238,18 @@ export function QuickCaptureBar() {
           isAllDay = true;
         } else if (dateOverride === "today" || dateOverride === "tomorrow") {
           const targetDate =
-            dateOverride === "today" ? todayDate : addDays(todayDate, 1);
-          if (draft && !draft.is_all_day && draft.start_at !== null) {
-            const anchor = draft.start_date ?? todayDate;
+            dateOverride === "today"
+              ? submitTodayDate
+              : addDays(submitTodayDate, 1);
+          if (freshDraft && !freshDraft.is_all_day && freshDraft.start_at !== null) {
+            const anchor = freshDraft.start_date ?? submitTodayDate;
             const dayDelta = diffDays(anchor, targetDate);
             startDate = targetDate;
             endDate = targetDate;
-            startAt = shiftMsByDaysAndMinutes(draft.start_at, dayDelta, 0);
+            startAt = shiftMsByDaysAndMinutes(freshDraft.start_at, dayDelta, 0);
             endAt =
-              draft.end_at !== null
-                ? shiftMsByDaysAndMinutes(draft.end_at, dayDelta, 0)
+              freshDraft.end_at !== null
+                ? shiftMsByDaysAndMinutes(freshDraft.end_at, dayDelta, 0)
                 : null;
             isAllDay = false;
           } else {
@@ -206,16 +262,16 @@ export function QuickCaptureBar() {
         }
 
         await api.taskCreate({
-          title: draft?.title?.trim() || trimmed,
+          title: freshDraft?.title?.trim() || inlineFallback?.cleanTitle || trimmed,
           start_date: startDate,
           end_date: endDate,
           start_at: startAt,
           end_at: endAt,
           is_all_day: isAllDay,
           timezone,
-          priority: effectivePriority,
+          priority: submitPriority,
           list_id: selectedListId || null,
-          tags: draft?.tags && draft.tags.length > 0 ? draft.tags : undefined,
+          tags: submitTags,
           reminders:
             reminderOverride !== "none"
               ? [{ offset_minutes: 0, mode: reminderOverride }]
@@ -247,29 +303,38 @@ export function QuickCaptureBar() {
     if (dateOverride === "today") return "今天";
     if (dateOverride === "tomorrow") return "明天";
     if (dateOverride === "clear") return "无日期";
-    if (!draft?.start_date) return "无日期";
-    if (draft.end_date && draft.end_date !== draft.start_date) {
-      return `${draft.start_date} ~ ${draft.end_date}`;
+    if (!activeDraft?.start_date) return "无日期";
+    if (activeDraft.end_date && activeDraft.end_date !== activeDraft.start_date) {
+      return `${activeDraft.start_date} ~ ${activeDraft.end_date}`;
     }
-    return draft.start_date;
-  }, [dateOverride, draft]);
+    return activeDraft.start_date;
+  }, [dateOverride, activeDraft]);
+
+  const dateChipTitle =
+    dateOverride === "today"
+      ? todayDate
+      : dateOverride === "tomorrow"
+        ? addDays(todayDate, 1)
+        : undefined;
 
   const timeRangeLabel = useMemo(() => {
     if (dateOverride === "clear") return null;
-    if (!draft || draft.is_all_day || draft.start_at === null) return null;
-    const start = formatTimeHHMM(draft.start_at);
-    if (draft.end_at !== null && draft.end_at > draft.start_at) {
-      return `${start}–${formatTimeHHMM(draft.end_at)}`;
+    if (!activeDraft || activeDraft.is_all_day || activeDraft.start_at === null) {
+      return null;
+    }
+    const start = formatTimeHHMM(activeDraft.start_at);
+    if (activeDraft.end_at !== null && activeDraft.end_at > activeDraft.start_at) {
+      return `${start}–${formatTimeHHMM(activeDraft.end_at)}`;
     }
     return start;
-  }, [dateOverride, draft]);
+  }, [dateOverride, activeDraft]);
 
   const hasDateActive =
     dateOverride === "today" ||
     dateOverride === "tomorrow" ||
-    (dateOverride === "none" && Boolean(draft?.start_date));
+    (dateOverride === "none" && Boolean(activeDraft?.start_date));
 
-  const showInteractiveStrip = raw.trim().length > 0;
+  const showInteractiveStrip = trimmedRaw.length > 0;
 
   return (
     <div
@@ -329,6 +394,7 @@ export function QuickCaptureBar() {
               <button
                 type="button"
                 aria-label="切换快添日期"
+                title={dateChipTitle}
                 onClick={cycleDateOverride}
                 className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
                 style={{
@@ -426,7 +492,7 @@ export function QuickCaptureBar() {
                 ))}
               </select>
 
-              {draft?.tags.map((tag) => (
+              {activeDraft?.tags.map((tag) => (
                 <span
                   key={tag}
                   className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"
