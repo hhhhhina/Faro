@@ -513,6 +513,73 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                 out.push_str(&format!("Resolved brain dump {id} -> {count} tasks\n"));
             }
         }
+        OutputKind::Settings => {
+            if let Some(bid) = env.batch_id.as_deref() {
+                out.push_str(&format!("Settings updated (batch_id={bid})\n"));
+            }
+            if let Ok(pretty) = serde_json::to_string_pretty(data) {
+                out.push_str(&pretty);
+                out.push('\n');
+            }
+        }
+        OutputKind::ListsList => {
+            if let Some(lists) = data["lists"].as_array() {
+                for l in lists {
+                    let id = l["id"].as_str().unwrap_or("");
+                    let name = l["name"].as_str().unwrap_or("");
+                    let color = l["color"].as_str().unwrap_or("-");
+                    out.push_str(&format!("{name} (color={color})  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::ListItem => {
+            let id = data["id"].as_str().unwrap_or("");
+            let name = data["name"].as_str().unwrap_or("");
+            let color = data["color"].as_str().unwrap_or("-");
+            out.push_str(&format!("List: {name} (color={color}) [{id}]\n"));
+        }
+        OutputKind::ListDelete => {
+            let id = data["id"].as_str().unwrap_or("");
+            out.push_str(&format!("Deleted list [{id}]\n"));
+        }
+        OutputKind::HabitsList => {
+            if let Some(habits) = data["habits"].as_array() {
+                for h in habits {
+                    let id = h["id"].as_str().unwrap_or("");
+                    let name = h["name"].as_str().unwrap_or("");
+                    let section = h["section"].as_str().unwrap_or("anytime");
+                    let target = h["target_count"].as_u64().unwrap_or(1);
+                    let arch = if h["is_archived"].as_bool().unwrap_or(false) {
+                        "archived"
+                    } else {
+                        "active"
+                    };
+                    out.push_str(&format!("[{arch}/{section}] {name} (target {target})  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::HabitItem => {
+            let id = data["id"].as_str().unwrap_or("");
+            let name = data["name"].as_str().unwrap_or("");
+            let arch = if data["is_archived"].as_bool().unwrap_or(false) {
+                "archived"
+            } else {
+                "active"
+            };
+            out.push_str(&format!("Habit [{arch}]: {name} [{id}]\n"));
+        }
+        OutputKind::HabitCheckin => {
+            let name = data["habit"]["name"].as_str().unwrap_or("");
+            let count = data["today_count"].as_u64().unwrap_or(0);
+            let target = data["habit"]["target_count"].as_u64().unwrap_or(1);
+            let streak = data["current_streak"].as_u64().unwrap_or(0);
+            out.push_str(&format!("Checked in {name}: {count}/{target} (streak {streak})\n"));
+        }
+        OutputKind::TaskRestore => {
+            let id = data["id"].as_str().unwrap_or("");
+            let title = data["task"]["title"].as_str().unwrap_or("");
+            out.push_str(&format!("Restored task: {title} [{id}]\n"));
+        }
     }
 
     for c in &env.conflicts {

@@ -12,15 +12,19 @@ use crate::io::{
     export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
     preview_ics, preview_ticktick_csv, BackupRestoreMode,
 };
-use crate::memory::MemoryRepo;
+use crate::mcp::{handle_mcp_request_with_meta, McpHostOps, NoopMcpHostOps};
+use crate::memory::{McpScope, MemoryRepo};
 use crate::models::{
-    CreateTaskInput, DiagnoseAction, Priority, ResistanceLevel, Task, TaskFilter, TaskView,
-    UpdateTaskInput,
+    CreateListInput, CreateTaskInput, DiagnoseAction, Priority, ResistanceLevel, Task, TaskFilter,
+    TaskView, UpdateListInput, UpdateTaskInput,
 };
 use crate::planning::conflicts::{ms_to_local_date, parse_tz};
 use crate::planning::{BatchOp, PlanningEngine};
 use crate::recurrence::{parse_date_strict, HolidayCalendar};
-use crate::repo::{FocusRepo, HabitRepo, ListRepo, TaskRepo};
+use crate::repo::{
+    CreateHabitInput, FocusRepo, HabitFrequency, HabitRepo, HabitSection, ListRepo, TaskRepo,
+    UpdateHabitInput,
+};
 use crate::sync::{
     DeviceRegistry, LanClientConfigRepo, LanSyncClient, SyncEngine, VaultCrypto, VaultKey,
     WebDavConfigRepo, WebDavSyncAdapter,
@@ -277,6 +281,100 @@ pub enum IpcCommand {
         #[serde(default)]
         source_agent: Option<String>,
     },
+    SettingsGet {
+        sections: Option<Vec<String>>,
+    },
+    SettingsUpdate {
+        patch: Value,
+    },
+    SettingsReset {
+        section: String,
+    },
+    ListsList,
+    ListCreate {
+        name: String,
+        color: Option<String>,
+        icon: Option<String>,
+        folder_id: Option<String>,
+    },
+    ListUpdate {
+        id: String,
+        name: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        color: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        icon: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        folder_id: Option<Option<String>>,
+    },
+    ListDelete {
+        id: String,
+    },
+    HabitsList {
+        date: Option<String>,
+        include_archived: bool,
+        tz: String,
+    },
+    HabitCreate {
+        name: String,
+        frequency: String,
+        target_count: u32,
+        section: String,
+        reminder_time: Option<String>,
+        color: Option<String>,
+        icon: Option<String>,
+    },
+    HabitUpdate {
+        id: String,
+        name: Option<String>,
+        frequency: Option<String>,
+        target_count: Option<u32>,
+        section: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        reminder_time: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        color: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::models::deserialize_double_option"
+        )]
+        icon: Option<Option<String>>,
+        is_archived: Option<bool>,
+    },
+    HabitArchive {
+        id: String,
+        archived: bool,
+    },
+    HabitCheckin {
+        id: String,
+        date: String,
+        delta: i32,
+        tz: String,
+    },
+    TaskRestore {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,13 +429,27 @@ fn format_error_message(err: &DidaError) -> String {
 }
 
 pub fn execute_ipc_command(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> IpcExecOutcome {
-    match execute_inner(db, cal, cmd) {
+    execute_ipc_command_with_host(db, cal, cmd, &NoopMcpHostOps)
+}
+
+pub fn execute_ipc_command_with_host(
+    db: &DidaDb,
+    cal: &HolidayCalendar,
+    cmd: IpcCommand,
+    host: &dyn McpHostOps,
+) -> IpcExecOutcome {
+    match execute_inner(db, cal, cmd, host) {
         Ok(outcome) => outcome,
         Err(err) => IpcExecOutcome::from_error(err),
     }
 }
 
-fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<IpcExecOutcome> {
+fn execute_inner(
+    db: &DidaDb,
+    cal: &HolidayCalendar,
+    cmd: IpcCommand,
+    host: &dyn McpHostOps,
+) -> Result<IpcExecOutcome> {
     match cmd {
         IpcCommand::Agenda { from, to, tz } => {
             let zone = parse_tz(&tz)?;
@@ -1297,6 +1409,336 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                 exit_code: 0,
             })
         }
+        IpcCommand::SettingsGet { sections } => {
+            let args = match sections {
+                Some(sec) => json!({ "sections": sec }),
+                None => json!({}),
+            };
+            Ok(execute_mcp_tool_for_ipc(db, "get_settings", args, host))
+        }
+        IpcCommand::SettingsUpdate { patch } => {
+            let mut obj = match patch {
+                Value::Object(map) => map,
+                _ => {
+                    return Err(DidaError::Validation(
+                        "settings patch must be a JSON object".into(),
+                    ))
+                }
+            };
+            obj.entry("source_agent".to_string())
+                .or_insert_with(|| json!("cli"));
+            Ok(execute_mcp_tool_for_ipc(
+                db,
+                "update_settings",
+                Value::Object(obj),
+                host,
+            ))
+        }
+        IpcCommand::SettingsReset { section } => Ok(execute_mcp_tool_for_ipc(
+            db,
+            "reset_settings",
+            json!({
+                "section": section,
+                "source_agent": "cli",
+            }),
+            host,
+        )),
+        IpcCommand::ListsList => {
+            let tree = ListRepo::list_all(db)?;
+            let tags = TaskRepo::list_tags(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "folders": tree.folders,
+                    "lists": tree.lists,
+                    "tags": tags,
+                })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::ListCreate {
+            name,
+            color,
+            icon,
+            folder_id,
+        } => {
+            let list = ListRepo::create_list(
+                db,
+                CreateListInput {
+                    folder_id,
+                    name,
+                    color,
+                    icon,
+                    sort_order: 0,
+                },
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(list)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::ListUpdate {
+            id,
+            name,
+            color,
+            icon,
+            folder_id,
+        } => {
+            let list = ListRepo::update_list(
+                db,
+                &id,
+                UpdateListInput {
+                    folder_id,
+                    name,
+                    color,
+                    icon,
+                    sort_order: None,
+                },
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(list)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::ListDelete { id } => {
+            ListRepo::delete_list(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "deleted": true,
+                    "id": id,
+                })),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitsList {
+            date,
+            include_archived,
+            tz,
+        } => {
+            let zone = parse_tz(&tz)?;
+            let target_date = match date.as_deref() {
+                Some(raw) => resolve_relative_date("date", raw, zone)?,
+                None => today_in_tz(zone),
+            };
+            let date_str = target_date.format("%Y-%m-%d").to_string();
+            let items = HabitRepo::status_for_date(db, &date_str)?;
+            let habits = HabitRepo::list(db, include_archived)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "date": date_str,
+                    "items": items,
+                    "habits": habits,
+                })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitCreate {
+            name,
+            frequency,
+            target_count,
+            section,
+            reminder_time,
+            color,
+            icon,
+        } => {
+            let freq = parse_habit_frequency(&frequency)?;
+            let sec = HabitSection::parse(&section.trim().to_ascii_lowercase())?;
+            let habit = HabitRepo::create(
+                db,
+                CreateHabitInput {
+                    name,
+                    section: sec,
+                    frequency: freq,
+                    target_count,
+                    color,
+                    icon,
+                    reminder_time,
+                    sort_order: 0,
+                },
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(habit)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitUpdate {
+            id,
+            name,
+            frequency,
+            target_count,
+            section,
+            reminder_time,
+            color,
+            icon,
+            is_archived,
+        } => {
+            let freq = frequency.as_deref().map(parse_habit_frequency).transpose()?;
+            let sec = section
+                .as_deref()
+                .map(|s| HabitSection::parse(&s.trim().to_ascii_lowercase()))
+                .transpose()?;
+            let habit = HabitRepo::update_with_archived(
+                db,
+                &id,
+                UpdateHabitInput {
+                    name,
+                    section: sec,
+                    frequency: freq,
+                    target_count,
+                    color,
+                    icon,
+                    reminder_time,
+                    sort_order: None,
+                },
+                is_archived,
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(habit)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitArchive { id, archived } => {
+            let habit = HabitRepo::set_archived(db, &id, archived)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(habit)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::HabitCheckin {
+            id,
+            date,
+            delta,
+            tz,
+        } => {
+            let zone = parse_tz(&tz)?;
+            let target_date = resolve_relative_date("date", &date, zone)?;
+            let date_str = target_date.format("%Y-%m-%d").to_string();
+            let status = HabitRepo::checkin(db, &id, &date_str, delta)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(status)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::TaskRestore { id } => {
+            TaskRepo::restore(db, &id)?;
+            let task = TaskRepo::get(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({
+                    "id": id,
+                    "task": task,
+                })),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+    }
+}
+
+fn execute_mcp_tool_for_ipc(
+    db: &DidaDb,
+    tool_name: &str,
+    args: Value,
+    host: &dyn McpHostOps,
+) -> IpcExecOutcome {
+    let rpc_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": tool_name,
+            "arguments": args,
+        }
+    });
+    let dispatch = handle_mcp_request_with_meta(db, McpScope::ReadWrite, rpc_req, host);
+    let Some(resp) = dispatch.response else {
+        return IpcExecOutcome {
+            envelope: CliEnvelope::err_msg("empty MCP response"),
+            mutated: false,
+            exit_code: 1,
+        };
+    };
+    if let Some(err) = resp.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("MCP error");
+        return IpcExecOutcome {
+            envelope: CliEnvelope::err_msg(msg),
+            mutated: false,
+            exit_code: 2,
+        };
+    }
+    let result = resp.get("result").cloned().unwrap_or(Value::Null);
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        let msg = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool call failed");
+        return IpcExecOutcome {
+            envelope: CliEnvelope::err_msg(msg),
+            mutated: false,
+            exit_code: 2,
+        };
+    }
+    let data = result
+        .get("structuredContent")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let batch_id = data
+        .get("batch_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    IpcExecOutcome {
+        envelope: CliEnvelope::ok_batch(data, Vec::new(), Vec::new(), batch_id),
+        mutated: dispatch.mutated,
+        exit_code: 0,
+    }
+}
+
+fn parse_habit_frequency(raw: &str) -> Result<HabitFrequency> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        return HabitFrequency::from_json(trimmed);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "daily" {
+        Ok(HabitFrequency::Daily)
+    } else if lower == "weekly" {
+        Ok(HabitFrequency::TimesPerWeek(1))
+    } else if let Some(days_raw) = lower.strip_prefix("weekdays:") {
+        let days = days_raw
+            .split(',')
+            .map(|s| {
+                s.trim().parse::<u8>().map_err(|_| {
+                    DidaError::Validation(format!("invalid weekday '{s}' in frequency '{raw}'"))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let freq = HabitFrequency::Weekdays(days);
+        freq.validate()?;
+        Ok(freq)
+    } else if let Some(n_raw) = lower.strip_prefix("times_per_week:") {
+        let n = n_raw.trim().parse::<u8>().map_err(|_| {
+            DidaError::Validation(format!("invalid times_per_week count in '{raw}'"))
+        })?;
+        let freq = HabitFrequency::TimesPerWeek(n);
+        freq.validate()?;
+        Ok(freq)
+    } else {
+        Err(DidaError::Validation(format!(
+            "invalid habit frequency '{raw}': expected daily, weekly, weekdays:1,3,5, times_per_week:N, or JSON"
+        )))
     }
 }
 

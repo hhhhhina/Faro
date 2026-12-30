@@ -1962,7 +1962,7 @@ fn faro_mcp_stdio_roundtrip_and_m5_m6_cli_subcommands_work_end_to_end() {
 
     let r_list: Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(r_list["id"], 2);
-    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 39);
 
     let r_create: Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(r_create["id"], 3);
@@ -2130,4 +2130,738 @@ fn faro_mcp_stdio_roundtrip_and_m5_m6_cli_subcommands_work_end_to_end() {
     let (dump_list_out, _) = run_dida(&["--db", db_str, "--json", "dump", "list"], &[], None);
     assert_eq!(dump_list_out.status.code(), Some(0));
     assert!(parse_json(&dump_list_out)["data"].as_array().unwrap().is_empty());
+}
+
+fn faro_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_faro")
+}
+
+fn run_faro(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    stdin_bytes: Option<&[u8]>,
+) -> (Output, Duration) {
+    let mut cmd = Command::new(faro_bin());
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    cmd.env_remove("DIDA_IPC_FILE");
+    cmd.env_remove("DIDA_DB_PATH");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+
+    let start = Instant::now();
+    let mut child = cmd.spawn().expect("spawn faro binary");
+    if let Some(bytes) = stdin_bytes {
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin pipe")
+            .write_all(bytes)
+            .expect("write stdin");
+    }
+    let output = child.wait_with_output().expect("wait for faro");
+    (output, start.elapsed())
+}
+
+#[test]
+fn cli_settings_get_set_reset_and_lists_habits_task_restore() {
+    let tmp = TempDir::new("m7-settings-lists-habits");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    // 1. Settings get (all + short aliases)
+    let (get_all, _) = run_faro(&["--db", db_str, "--json", "settings", "get"], &[], None);
+    assert_eq!(
+        get_all.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&get_all.stderr)
+    );
+    let get_all_json = parse_json(&get_all);
+    assert_eq!(get_all_json["ok"], true);
+    for section in [
+        "theme",
+        "local_appearance",
+        "preferences",
+        "reminder_settings",
+        "ai_provider_public",
+        "autostart",
+    ] {
+        assert!(
+            get_all_json["data"].get(section).is_some(),
+            "missing section {section}"
+        );
+    }
+
+    let (get_local, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "get", "--section", "local"],
+        &[],
+        None,
+    );
+    assert_eq!(get_local.status.code(), Some(0));
+    let get_local_json = parse_json(&get_local);
+    assert!(get_local_json["data"].get("local_appearance").is_some());
+    assert!(get_local_json["data"].get("theme").is_none());
+
+    let (get_rem, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "get", "--section", "reminders"],
+        &[],
+        None,
+    );
+    assert_eq!(get_rem.status.code(), Some(0));
+    assert!(parse_json(&get_rem)["data"].get("reminder_settings").is_some());
+
+    // 2. Settings set via flags (including global --json)
+    let (set_flags, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "settings",
+            "set",
+            "--color-mode",
+            "dark",
+            "--calendar-mode",
+            "month",
+            "--animation-level",
+            "vivid",
+            "--sound-preset",
+            "marimba",
+            "--strong-sound-preset",
+            "zen_bowl",
+            "--sound-volume",
+            "0.55",
+            "--win-toast",
+            "false",
+            "--win-popup",
+            "true",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        set_flags.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&set_flags.stderr)
+    );
+    let set_flags_json = parse_json(&set_flags);
+    assert_eq!(set_flags_json["ok"], true);
+    assert!(set_flags_json["batch_id"].as_str().is_some());
+    assert_eq!(
+        set_flags_json["data"]["theme"]["color_mode"],
+        "dark"
+    );
+    assert_eq!(
+        set_flags_json["data"]["preferences"]["desk_calendar_mode"],
+        "month"
+    );
+    assert_eq!(
+        set_flags_json["data"]["preferences"]["animation_level"],
+        "vivid"
+    );
+    assert_eq!(
+        set_flags_json["data"]["reminder_settings"]["sound_preset"],
+        "marimba"
+    );
+    assert_eq!(
+        set_flags_json["data"]["reminder_settings"]["strong_sound_preset"],
+        "zen_bowl"
+    );
+    assert_eq!(
+        set_flags_json["data"]["reminder_settings"]["windows_system_toast_enabled"],
+        false
+    );
+    assert_eq!(
+        set_flags_json["data"]["reminder_settings"]["windows_popup_enabled"],
+        true
+    );
+
+    // 3. Settings set via --file and --json '<PATCH>' (plus rejection of ai_provider & empty args)
+    let patch_file = tmp.path().join("patch.json");
+    std::fs::write(
+        &patch_file,
+        serde_json::to_vec(&json!({
+            "preferences": { "default_focus_minutes": 45 },
+            "local_appearance": { "window_opacity": 0.6 }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (set_file, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "settings",
+            "set",
+            "--file",
+            patch_file.to_str().unwrap(),
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(set_file.status.code(), Some(0));
+    let set_file_json = parse_json(&set_file);
+    assert_eq!(set_file_json["data"]["preferences"]["default_focus_minutes"], 45);
+    assert_eq!(set_file_json["data"]["local_appearance"]["window_opacity"], 0.6);
+
+    let (set_patch_json, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "settings",
+            "set",
+            "--json",
+            r##"{"theme":{"accent_color":"#F97316"}}"##,
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        set_patch_json.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&set_patch_json.stderr)
+    );
+    assert_eq!(
+        parse_json(&set_patch_json)["data"]["theme"]["accent_color"],
+        "#F97316"
+    );
+
+    let (set_forbidden, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "settings",
+            "set",
+            "--json",
+            r#"{"ai_provider":{"api_key":"sk-should-fail"}}"#,
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(set_forbidden.status.code(), Some(2));
+    assert_eq!(parse_json(&set_forbidden)["ok"], false);
+
+    let (set_empty, _) = run_faro(&["--db", db_str, "--json", "settings", "set"], &[], None);
+    assert_eq!(set_empty.status.code(), Some(2));
+    assert_eq!(parse_json(&set_empty)["ok"], false);
+
+    // 4. Settings reset (short aliases + all)
+    let (reset_local, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "reset", "--section", "local"],
+        &[],
+        None,
+    );
+    assert_eq!(reset_local.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&reset_local)["data"]["local_appearance"]["window_opacity"],
+        0.78
+    );
+
+    let (reset_theme, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "reset", "--section", "theme"],
+        &[],
+        None,
+    );
+    assert_eq!(reset_theme.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&reset_theme)["data"]["theme"]["color_mode"],
+        "system"
+    );
+
+    let (reset_rem, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "reset", "--section", "reminders"],
+        &[],
+        None,
+    );
+    assert_eq!(reset_rem.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&reset_rem)["data"]["reminder_settings"]["sound_preset"],
+        "chime_soft"
+    );
+
+    let (reset_all, _) = run_faro(
+        &["--db", db_str, "--json", "settings", "reset", "--section", "all"],
+        &[],
+        None,
+    );
+    assert_eq!(reset_all.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&reset_all)["data"]["preferences"]["default_focus_minutes"],
+        25
+    );
+
+    // 5. `faro lists` CRUD (zero collision with `faro list`)
+    let (list_add, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "lists",
+            "add",
+            "深度工作",
+            "--color",
+            "#3B82F6",
+            "--icon",
+            "zap",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        list_add.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_add.stderr)
+    );
+    let list_id = parse_json(&list_add)["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (lists_ls, _) = run_faro(&["--db", db_str, "--json", "lists", "ls"], &[], None);
+    assert_eq!(lists_ls.status.code(), Some(0));
+    assert_eq!(parse_json(&lists_ls)["data"]["lists"].as_array().unwrap().len(), 1);
+
+    let (list_upd, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "lists",
+            "update",
+            &list_id,
+            "--name",
+            "核心工作",
+            "--clear-color",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(list_upd.status.code(), Some(0));
+    let list_upd_json = parse_json(&list_upd);
+    assert_eq!(list_upd_json["data"]["name"], "核心工作");
+    assert!(list_upd_json["data"]["color"].is_null());
+
+    let (list_del, _) = run_faro(
+        &["--db", db_str, "--json", "lists", "delete", &list_id],
+        &[],
+        None,
+    );
+    assert_eq!(list_del.status.code(), Some(0));
+    let (lists_ls_after, _) = run_faro(&["--db", db_str, "--json", "lists", "ls"], &[], None);
+    assert!(parse_json(&lists_ls_after)["data"]["lists"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // 6. `faro habits` CRUD + checkin + archive + unarchive + `habit` alias + `status`
+    let (h_add, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habit",
+            "add",
+            "冥想",
+            "--frequency",
+            "daily",
+            "--target",
+            "2",
+            "--section",
+            "morning",
+            "--reminder-time",
+            "07:30",
+            "--color",
+            "#10B981",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        h_add.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&h_add.stderr)
+    );
+    let habit_id = parse_json(&h_add)["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (h_upd, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habits",
+            "update",
+            &habit_id,
+            "--name",
+            "晨间冥想",
+            "--target",
+            "1",
+            "--clear-reminder-time",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(h_upd.status.code(), Some(0));
+    let h_upd_json = parse_json(&h_upd);
+    assert_eq!(h_upd_json["data"]["name"], "晨间冥想");
+    assert_eq!(h_upd_json["data"]["target_count"], 1);
+    assert!(h_upd_json["data"]["reminder_time"].is_null());
+
+    let (h_checkin, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habits",
+            "checkin",
+            &habit_id,
+            "--date",
+            "2026-12-25",
+            "--delta",
+            "1",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(h_checkin.status.code(), Some(0));
+    assert_eq!(parse_json(&h_checkin)["data"]["completed"], true);
+
+    let (h_status, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habits",
+            "status",
+            "--date",
+            "2026-12-25",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(h_status.status.code(), Some(0));
+    assert_eq!(parse_json(&h_status)["data"][0]["today_count"], 1);
+
+    let (h_arch, _) = run_faro(
+        &["--db", db_str, "--json", "habits", "archive", &habit_id],
+        &[],
+        None,
+    );
+    assert_eq!(h_arch.status.code(), Some(0));
+    assert_eq!(parse_json(&h_arch)["data"]["is_archived"], true);
+
+    let (h_ls_default, _) = run_faro(&["--db", db_str, "--json", "habits", "ls"], &[], None);
+    assert!(parse_json(&h_ls_default)["data"]["habits"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let (h_ls_all, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habits",
+            "ls",
+            "--include-archived",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(
+        parse_json(&h_ls_all)["data"]["habits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let (h_unarch, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "habits",
+            "archive",
+            &habit_id,
+            "--unarchive",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(h_unarch.status.code(), Some(0));
+    assert_eq!(parse_json(&h_unarch)["data"]["is_archived"], false);
+
+    // 7. `faro add/update --reminder-message` + `--clear-reminder-message` + `delete` + `task restore`
+    let (t_add, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "add",
+            "重要汇报",
+            "--reminder-message",
+            "先深呼吸，打开PPT第1页",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(t_add.status.code(), Some(0));
+    let t_add_json = parse_json(&t_add);
+    let task_id = t_add_json["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        t_add_json["data"]["task"]["reminder_message"],
+        "先深呼吸，打开PPT第1页"
+    );
+
+    let (t_upd, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "update",
+            &task_id,
+            "--reminder-message",
+            "改为打开第2页",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(t_upd.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&t_upd)["data"]["task"]["reminder_message"],
+        "改为打开第2页"
+    );
+
+    let (t_clear, _) = run_faro(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "update",
+            &task_id,
+            "--clear-reminder-message",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(t_clear.status.code(), Some(0));
+    assert!(parse_json(&t_clear)["data"]["task"]["reminder_message"].is_null());
+
+    let (t_del, _) = run_faro(&["--db", db_str, "--json", "delete", &task_id], &[], None);
+    assert_eq!(t_del.status.code(), Some(0));
+
+    let (t_restore, _) = run_faro(
+        &["--db", db_str, "--json", "task", "restore", &task_id],
+        &[],
+        None,
+    );
+    assert_eq!(
+        t_restore.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&t_restore.stderr)
+    );
+    let t_restore_json = parse_json(&t_restore);
+    assert_eq!(t_restore_json["ok"], true);
+    assert!(t_restore_json["data"]["task"]["deleted_at"].is_null());
+
+    // Confirm `faro list` still works as task listing
+    let (tasks_list, _) = run_faro(&["--db", db_str, "--json", "list"], &[], None);
+    assert_eq!(tasks_list.status.code(), Some(0));
+    let listed = parse_json(&tasks_list)["data"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], task_id);
+}
+
+#[test]
+fn cli_mcp_stdio_exposes_39_tools_and_faro_mcp_server_name() {
+    let tmp = TempDir::new("m7-mcp-39");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    let rpc_stream = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": {
+                    "ai_provider": { "api_key": "secret" }
+                }
+            }
+        }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let (mcp_out, _) = run_faro(&["--db", db_str, "mcp"], &[], Some(rpc_stream.as_bytes()));
+    assert_eq!(
+        mcp_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let stdout_text = String::from_utf8(mcp_out.stdout).unwrap();
+    let lines: Vec<&str> = stdout_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 3, "got: {stdout_text}");
+
+    let r_init: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r_init["result"]["serverInfo"]["name"], "faro-mcp");
+
+    let r_list: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 39);
+
+    let r_err: Value = serde_json::from_str(lines[2]).unwrap();
+    assert_eq!(r_err["result"]["isError"], true);
+}
+
+#[test]
+fn cli_mcp_stdio_proxies_to_live_ipc_server() {
+    let tmp = TempDir::new("m7-mcp-proxy");
+    let unused_db_path = tmp.path().join("must-not-be-created.db");
+    let ipc_path = tmp.path().join("ipc.json");
+    let token = "proxy-secret-token-456";
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp server");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let recorded = Arc::new(Mutex::new(Vec::<(String, String, Option<String>, String)>::new()));
+    let recorded_clone = Arc::clone(&recorded);
+
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).expect("set blocking");
+                    let (method, path, headers, body) = read_http_request(&mut stream);
+                    let auth = headers
+                        .iter()
+                        .find(|(k, _)| k == "authorization")
+                        .map(|(_, v)| v.clone());
+                    recorded_clone
+                        .lock()
+                        .unwrap()
+                        .push((method.clone(), path.clone(), auth.clone(), body.clone()));
+                    if method == "GET" && path == "/health" {
+                        write_http_json(&mut stream, "200 OK", r#"{"ok":true,"app":"faro"}"#);
+                    } else if method == "POST" && path == "/mcp" {
+                        assert_eq!(auth.as_deref(), Some("Bearer proxy-secret-token-456"));
+                        let rpc: Value = serde_json::from_str(&body).unwrap();
+                        if rpc.get("id").is_none()
+                            || rpc["method"]
+                                .as_str()
+                                .is_some_and(|m| m.starts_with("notifications/"))
+                        {
+                            let resp = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            stream.write_all(resp.as_bytes()).unwrap();
+                            stream.flush().unwrap();
+                        } else {
+                            let resp = json!({
+                                "jsonrpc": "2.0",
+                                "id": rpc["id"],
+                                "result": { "proxied": true, "method": rpc["method"] }
+                            });
+                            write_http_json(&mut stream, "200 OK", &resp.to_string());
+                        }
+                    } else {
+                        write_http_json(&mut stream, "404 Not Found", r#"{"ok":false}"#);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("mock mcp server accept failed: {err}"),
+            }
+        }
+    });
+
+    std::fs::write(
+        &ipc_path,
+        serde_json::to_string(&json!({
+            "port": port,
+            "token": token,
+            "pid": std::process::id()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let rpc_stream = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let (mcp_out, _) = run_faro(
+        &["--db", unused_db_path.to_str().unwrap(), "mcp"],
+        &[("DIDA_IPC_FILE", ipc_path.to_str().unwrap())],
+        Some(rpc_stream.as_bytes()),
+    );
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("mock mcp server thread");
+
+    assert_eq!(
+        mcp_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    assert!(
+        !unused_db_path.exists(),
+        "local SQLite DB must not be opened when proxying MCP to live IPC host"
+    );
+
+    let stdout_text = String::from_utf8(mcp_out.stdout).unwrap();
+    let lines: Vec<&str> = stdout_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 2, "expected 2 proxied responses, got: {stdout_text}");
+    let r1: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r1["id"], 1);
+    assert_eq!(r1["result"]["proxied"], true);
+    assert_eq!(r1["result"]["method"], "initialize");
+    let r2: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(r2["id"], 2);
+    assert_eq!(r2["result"]["proxied"], true);
+    assert_eq!(r2["result"]["method"], "tools/list");
+
+    let reqs = recorded.lock().unwrap();
+    let mcp_posts: Vec<_> = reqs
+        .iter()
+        .filter(|(m, p, _, _)| m == "POST" && p == "/mcp")
+        .collect();
+    assert_eq!(mcp_posts.len(), 3);
+    assert!(mcp_posts
+        .iter()
+        .all(|(_, _, auth, _)| auth.as_deref() == Some("Bearer proxy-secret-token-456")));
 }

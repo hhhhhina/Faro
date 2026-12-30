@@ -53,6 +53,14 @@ pub enum OutputKind {
     DumpAdd,
     DumpList,
     DumpResolve,
+    Settings,
+    ListsList,
+    ListItem,
+    ListDelete,
+    HabitsList,
+    HabitItem,
+    HabitCheckin,
+    TaskRestore,
 }
 
 #[derive(Debug, Parser)]
@@ -124,9 +132,20 @@ pub enum Commands {
         min_minutes: u32,
     },
     /// Habit tracking commands.
+    #[command(visible_alias = "habit")]
     Habits {
         #[command(subcommand)]
         command: HabitsCommands,
+    },
+    /// Read, update, or reset Faro settings (secrets are strictly redacted/read-only).
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommands,
+    },
+    /// Manage task lists (plural; `faro list` continues to list tasks).
+    Lists {
+        #[command(subcommand)]
+        command: ListsCommands,
     },
     /// Focus statistics commands.
     Focus {
@@ -154,6 +173,8 @@ pub enum Commands {
         tag: Vec<String>,
         #[arg(long)]
         remind: Vec<String>,
+        #[arg(long)]
+        reminder_message: Option<String>,
         #[arg(long)]
         repeat: Option<String>,
         #[arg(long)]
@@ -186,6 +207,10 @@ pub enum Commands {
         tag: Vec<String>,
         #[arg(long)]
         remind: Vec<String>,
+        #[arg(long, group = "upd_rem_msg")]
+        reminder_message: Option<String>,
+        #[arg(long, group = "upd_rem_msg")]
+        clear_reminder_message: bool,
         #[arg(long, group = "upd_repeat")]
         repeat: Option<String>,
         #[arg(long, group = "upd_repeat")]
@@ -323,6 +348,8 @@ pub enum TaskCommands {
         #[arg(long)]
         detail: Option<String>,
     },
+    /// Restore a soft-deleted task from Trash.
+    Restore { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -515,11 +542,151 @@ pub enum ImportCommands {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SettingsCommands {
+    /// Read allowed settings sections (secrets are never returned).
+    Get {
+        #[arg(long)]
+        section: Option<String>,
+    },
+    /// Partially update allowed settings via JSON/file and/or flags (undoable).
+    Set {
+        /// JSON patch object (also accepted as `--json '<PATCH>'`).
+        #[arg(long = "patch-json")]
+        patch_json: Option<String>,
+        /// Path to a UTF-8 JSON file containing the settings patch object.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        color_mode: Option<String>,
+        #[arg(long)]
+        calendar_mode: Option<String>,
+        #[arg(long)]
+        animation_level: Option<String>,
+        #[arg(long)]
+        sound_preset: Option<String>,
+        #[arg(long)]
+        strong_sound_preset: Option<String>,
+        #[arg(long)]
+        sound_volume: Option<f64>,
+        #[arg(long, value_name = "BOOL")]
+        win_toast: Option<String>,
+        #[arg(long, value_name = "BOOL")]
+        win_popup: Option<String>,
+        #[arg(long, value_name = "BOOL")]
+        autostart: Option<String>,
+    },
+    /// Reset a settings section (or all non-secret settings) to defaults (undoable).
+    Reset {
+        #[arg(long)]
+        section: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ListsCommands {
+    /// List folders, task lists, and tags.
+    Ls,
+    /// Create a new task list.
+    Add {
+        name: String,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        icon: Option<String>,
+        #[arg(long)]
+        folder: Option<String>,
+    },
+    /// Update an existing task list.
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, group = "list_color")]
+        color: Option<String>,
+        #[arg(long, group = "list_color")]
+        clear_color: bool,
+        #[arg(long, group = "list_icon")]
+        icon: Option<String>,
+        #[arg(long, group = "list_icon")]
+        clear_icon: bool,
+        #[arg(long, group = "list_folder")]
+        folder: Option<String>,
+        #[arg(long, group = "list_folder")]
+        clear_folder: bool,
+    },
+    /// Soft-delete a task list (tasks move to Inbox).
+    Delete { id: String },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum HabitsCommands {
     /// Show habit statuses and streaks for a date.
     Status {
         #[arg(long, default_value = "today")]
         date: String,
+    },
+    /// List habits and daily status items.
+    Ls {
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        include_archived: bool,
+    },
+    /// Create a new habit.
+    Add {
+        name: String,
+        #[arg(long, default_value = "daily")]
+        frequency: String,
+        #[arg(long, default_value_t = 1)]
+        target: u32,
+        #[arg(long, default_value = "anytime")]
+        section: String,
+        #[arg(long)]
+        reminder_time: Option<String>,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        icon: Option<String>,
+    },
+    /// Update an existing habit.
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        frequency: Option<String>,
+        #[arg(long)]
+        target: Option<u32>,
+        #[arg(long)]
+        section: Option<String>,
+        #[arg(long, group = "hab_rem")]
+        reminder_time: Option<String>,
+        #[arg(long, group = "hab_rem")]
+        clear_reminder_time: bool,
+        #[arg(long, group = "hab_color")]
+        color: Option<String>,
+        #[arg(long, group = "hab_color")]
+        clear_color: bool,
+        #[arg(long, group = "hab_icon")]
+        icon: Option<String>,
+        #[arg(long, group = "hab_icon")]
+        clear_icon: bool,
+        #[arg(long, value_name = "BOOL")]
+        archived: Option<String>,
+    },
+    /// Archive or unarchive a habit.
+    Archive {
+        id: String,
+        #[arg(long)]
+        unarchive: bool,
+    },
+    /// Record a habit check-in delta.
+    Checkin {
+        id: String,
+        #[arg(long, default_value = "today")]
+        date: String,
+        #[arg(long, default_value_t = 1)]
+        delta: i32,
     },
 }
 
@@ -626,6 +793,99 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                 OutputKind::FreeSlots,
             ))
         }
+        Commands::Settings { command } => match command {
+            SettingsCommands::Get { section } => {
+                let sections = match section.as_deref() {
+                    None => None,
+                    Some(raw) => {
+                        let norm = normalize_settings_section_alias(raw);
+                        if norm == "all" {
+                            None
+                        } else {
+                            Some(vec![norm.to_string()])
+                        }
+                    }
+                };
+                Ok((IpcCommand::SettingsGet { sections }, OutputKind::Settings))
+            }
+            SettingsCommands::Set {
+                patch_json,
+                file,
+                color_mode,
+                calendar_mode,
+                animation_level,
+                sound_preset,
+                strong_sound_preset,
+                sound_volume,
+                win_toast,
+                win_popup,
+                autostart,
+            } => {
+                let patch = build_settings_patch(
+                    patch_json.as_deref(),
+                    file.as_deref(),
+                    color_mode.as_deref(),
+                    calendar_mode.as_deref(),
+                    animation_level.as_deref(),
+                    sound_preset.as_deref(),
+                    strong_sound_preset.as_deref(),
+                    *sound_volume,
+                    win_toast.as_deref(),
+                    win_popup.as_deref(),
+                    autostart.as_deref(),
+                )?;
+                Ok((IpcCommand::SettingsUpdate { patch }, OutputKind::Settings))
+            }
+            SettingsCommands::Reset { section } => {
+                let normalized = normalize_settings_section_alias(section).to_string();
+                Ok((
+                    IpcCommand::SettingsReset {
+                        section: normalized,
+                    },
+                    OutputKind::Settings,
+                ))
+            }
+        },
+        Commands::Lists { command } => match command {
+            ListsCommands::Ls => Ok((IpcCommand::ListsList, OutputKind::ListsList)),
+            ListsCommands::Add {
+                name,
+                color,
+                icon,
+                folder,
+            } => Ok((
+                IpcCommand::ListCreate {
+                    name: name.clone(),
+                    color: color.clone(),
+                    icon: icon.clone(),
+                    folder_id: folder.clone(),
+                },
+                OutputKind::ListItem,
+            )),
+            ListsCommands::Update {
+                id,
+                name,
+                color,
+                clear_color,
+                icon,
+                clear_icon,
+                folder,
+                clear_folder,
+            } => Ok((
+                IpcCommand::ListUpdate {
+                    id: id.clone(),
+                    name: name.clone(),
+                    color: opt_double_str(color.as_deref(), *clear_color),
+                    icon: opt_double_str(icon.as_deref(), *clear_icon),
+                    folder_id: opt_double_str(folder.as_deref(), *clear_folder),
+                },
+                OutputKind::ListItem,
+            )),
+            ListsCommands::Delete { id } => Ok((
+                IpcCommand::ListDelete { id: id.clone() },
+                OutputKind::ListDelete,
+            )),
+        },
         Commands::Habits { command } => match command {
             HabitsCommands::Status { date } => Ok((
                 IpcCommand::HabitsStatus {
@@ -633,6 +893,92 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                     tz: tz_str,
                 },
                 OutputKind::HabitsStatus,
+            )),
+            HabitsCommands::Ls {
+                date,
+                include_archived,
+            } => {
+                let resolved_date = date
+                    .as_deref()
+                    .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
+                    .transpose()?;
+                Ok((
+                    IpcCommand::HabitsList {
+                        date: resolved_date,
+                        include_archived: *include_archived,
+                        tz: tz_str,
+                    },
+                    OutputKind::HabitsList,
+                ))
+            }
+            HabitsCommands::Add {
+                name,
+                frequency,
+                target,
+                section,
+                reminder_time,
+                color,
+                icon,
+            } => Ok((
+                IpcCommand::HabitCreate {
+                    name: name.clone(),
+                    frequency: frequency.clone(),
+                    target_count: *target,
+                    section: section.clone(),
+                    reminder_time: reminder_time.clone(),
+                    color: color.clone(),
+                    icon: icon.clone(),
+                },
+                OutputKind::HabitItem,
+            )),
+            HabitsCommands::Update {
+                id,
+                name,
+                frequency,
+                target,
+                section,
+                reminder_time,
+                clear_reminder_time,
+                color,
+                clear_color,
+                icon,
+                clear_icon,
+                archived,
+            } => {
+                let is_archived = archived.as_deref().map(parse_bool_flag).transpose()?;
+                Ok((
+                    IpcCommand::HabitUpdate {
+                        id: id.clone(),
+                        name: name.clone(),
+                        frequency: frequency.clone(),
+                        target_count: *target,
+                        section: section.clone(),
+                        reminder_time: opt_double_str(
+                            reminder_time.as_deref(),
+                            *clear_reminder_time,
+                        ),
+                        color: opt_double_str(color.as_deref(), *clear_color),
+                        icon: opt_double_str(icon.as_deref(), *clear_icon),
+                        is_archived,
+                    },
+                    OutputKind::HabitItem,
+                ))
+            }
+            HabitsCommands::Archive { id, unarchive } => Ok((
+                IpcCommand::HabitArchive {
+                    id: id.clone(),
+                    archived: !*unarchive,
+                },
+                OutputKind::HabitItem,
+            )),
+            HabitsCommands::Checkin { id, date, delta } => Ok((
+                IpcCommand::HabitCheckin {
+                    id: id.clone(),
+                    date: resolve_date(date, zone)?.format("%Y-%m-%d").to_string(),
+                    delta: *delta,
+                    tz: tz_str,
+                },
+                OutputKind::HabitCheckin,
             )),
         },
         Commands::Focus { command } => match command {
@@ -652,6 +998,7 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             priority,
             tag,
             remind,
+            reminder_message,
             repeat,
             dry_run,
             strict,
@@ -689,6 +1036,7 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                 timezone: Some(tz_str.clone()),
                 recurrence_rule_json: repeat.as_deref().map(parse_repeat).transpose()?,
                 sort_order: 0,
+                reminder_message: reminder_message.clone(),
                 tags: tag.clone(),
                 reminders: parse_reminders(remind)?,
                 ..Default::default()
@@ -717,6 +1065,8 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             no_all_day,
             tag,
             remind,
+            reminder_message,
+            clear_reminder_message,
             repeat,
             clear_repeat,
             dry_run,
@@ -760,6 +1110,10 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                     None
                 },
                 tags: if tag.is_empty() { None } else { Some(tag.clone()) },
+                reminder_message: opt_double_str(
+                    reminder_message.as_deref(),
+                    *clear_reminder_message,
+                ),
                 reminders: if remind.is_empty() {
                     None
                 } else {
@@ -1110,6 +1464,10 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                     OutputKind::TaskDiagnose,
                 ))
             }
+            TaskCommands::Restore { id } => Ok((
+                IpcCommand::TaskRestore { id: id.clone() },
+                OutputKind::TaskRestore,
+            )),
         },
         Commands::Wish { command } => match command {
             WishCommands::List { include_archived } => Ok((
@@ -1212,6 +1570,175 @@ fn parse_diagnose_action(raw: &str) -> Result<DiagnoseAction, String> {
             "invalid diagnose --action '{raw}': expected split_smaller, move_waiting, swap_2min, or send_to_cold"
         )),
     }
+}
+
+fn normalize_settings_section_alias(raw: &str) -> &str {
+    match raw.trim() {
+        "local" => "local_appearance",
+        "reminders" => "reminder_settings",
+        other => other,
+    }
+}
+
+fn opt_double_str(value: Option<&str>, clear: bool) -> Option<Option<String>> {
+    if clear {
+        Some(None)
+    } else {
+        value.map(|s| Some(s.to_string()))
+    }
+}
+
+fn parse_bool_flag(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(format!("invalid boolean '{raw}': expected true or false")),
+    }
+}
+
+fn merge_json_map(
+    dst: &mut serde_json::Map<String, serde_json::Value>,
+    src: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (k, v) in src {
+        if let (Some(existing_obj), serde_json::Value::Object(src_obj)) =
+            (dst.get_mut(k).and_then(serde_json::Value::as_object_mut), v)
+        {
+            merge_json_map(existing_obj, src_obj);
+        } else {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn set_nested_value(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    section: &str,
+    key: &str,
+    val: serde_json::Value,
+) -> Result<(), String> {
+    let entry = root
+        .entry(section.to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let obj = entry
+        .as_object_mut()
+        .ok_or_else(|| format!("settings section '{section}' must be a JSON object"))?;
+    obj.insert(key.to_string(), val);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_settings_patch(
+    patch_json: Option<&str>,
+    file: Option<&std::path::Path>,
+    color_mode: Option<&str>,
+    calendar_mode: Option<&str>,
+    animation_level: Option<&str>,
+    sound_preset: Option<&str>,
+    strong_sound_preset: Option<&str>,
+    sound_volume: Option<f64>,
+    win_toast: Option<&str>,
+    win_popup: Option<&str>,
+    autostart: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut patch = serde_json::Map::new();
+
+    if let Some(path) = file {
+        let raw = read_utf8_file(path, "settings patch")?;
+        let val: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("invalid settings patch JSON file '{}': {e}", path.display()))?;
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "settings patch file must contain a JSON object".to_string())?;
+        merge_json_map(&mut patch, obj);
+    }
+
+    if let Some(raw) = patch_json {
+        let val: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("invalid settings patch JSON: {e}"))?;
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "settings patch --json must be a JSON object".to_string())?;
+        merge_json_map(&mut patch, obj);
+    }
+
+    if let Some(v) = color_mode {
+        set_nested_value(
+            &mut patch,
+            "theme",
+            "color_mode",
+            serde_json::json!(v.trim().to_ascii_lowercase()),
+        )?;
+    }
+    if let Some(v) = calendar_mode {
+        set_nested_value(
+            &mut patch,
+            "preferences",
+            "desk_calendar_mode",
+            serde_json::json!(v.trim().to_ascii_lowercase()),
+        )?;
+    }
+    if let Some(v) = animation_level {
+        set_nested_value(
+            &mut patch,
+            "preferences",
+            "animation_level",
+            serde_json::json!(v.trim().to_ascii_lowercase()),
+        )?;
+    }
+    if let Some(v) = sound_preset {
+        set_nested_value(
+            &mut patch,
+            "reminder_settings",
+            "sound_preset",
+            serde_json::json!(v.trim().to_ascii_lowercase()),
+        )?;
+    }
+    if let Some(v) = strong_sound_preset {
+        set_nested_value(
+            &mut patch,
+            "reminder_settings",
+            "strong_sound_preset",
+            serde_json::json!(v.trim().to_ascii_lowercase()),
+        )?;
+    }
+    if let Some(v) = sound_volume {
+        set_nested_value(
+            &mut patch,
+            "reminder_settings",
+            "sound_volume",
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = win_toast {
+        let b = parse_bool_flag(v)?;
+        set_nested_value(
+            &mut patch,
+            "reminder_settings",
+            "windows_system_toast_enabled",
+            serde_json::json!(b),
+        )?;
+    }
+    if let Some(v) = win_popup {
+        let b = parse_bool_flag(v)?;
+        set_nested_value(
+            &mut patch,
+            "reminder_settings",
+            "windows_popup_enabled",
+            serde_json::json!(b),
+        )?;
+    }
+    if let Some(v) = autostart {
+        let b = parse_bool_flag(v)?;
+        patch.insert("autostart".to_string(), serde_json::json!(b));
+    }
+
+    if patch.is_empty() {
+        return Err(
+            "settings set requires at least one of --json, --file, or a setting flag".into(),
+        );
+    }
+    Ok(serde_json::Value::Object(patch))
 }
 
 fn default_device_name() -> String {
