@@ -422,6 +422,7 @@ export function App() {
             <AnimatePresence mode="wait" initial={false} custom={navDirection}>
               <motion.div
                 key={viewTransitionKey}
+                custom={navDirection}
                 data-testid="view-transition-stage"
                 data-animation-level={motionProfile.effectiveLevel}
                 data-nav-direction={navDirection}

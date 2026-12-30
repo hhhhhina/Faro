@@ -647,9 +647,14 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     ]);
     expect(triggerAndroidCalendarSync()).toBe(true);
 
-    // Dynamic variant functions invert exit vectors when custom flips 1 -> -1
+    // Dynamic variant functions invert initial & exit vectors when custom flips 1 -> -1
     const smoothProfile = resolveMotionProfile("smooth");
     const pageVars = createPageTransitionVariants(smoothProfile);
+    const pageInitFwd = (pageVars.initial as (dir: -1 | 1) => { x: number })(1);
+    const pageInitRev = (pageVars.initial as (dir: -1 | 1) => { x: number })(-1);
+    expect(pageInitFwd.x).toBeGreaterThan(0);
+    expect(pageInitRev.x).toBeLessThan(0);
+    expect(pageInitFwd.x).toBe(-pageInitRev.x);
     const pageExitFwd = (pageVars.exit as (dir: -1 | 1) => { x: number })(1);
     const pageExitRev = (pageVars.exit as (dir: -1 | 1) => { x: number })(-1);
     expect(pageExitFwd.x).toBeLessThan(0);
@@ -657,18 +662,33 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     expect(pageExitFwd.x).toBe(-pageExitRev.x);
 
     const dayVars = createDayFlipVariants(smoothProfile);
+    const dayInitFwd = (dayVars.initial as (dir: -1 | 1) => { rotateX: number; y: number })(1);
+    const dayInitRev = (dayVars.initial as (dir: -1 | 1) => { rotateX: number; y: number })(-1);
+    expect(dayInitFwd.rotateX).toBe(-dayInitRev.rotateX);
+    expect(dayInitFwd.y).toBe(-dayInitRev.y);
     const dayExitFwd = (dayVars.exit as (dir: -1 | 1) => { rotateX: number; y: number })(1);
     const dayExitRev = (dayVars.exit as (dir: -1 | 1) => { rotateX: number; y: number })(-1);
     expect(dayExitFwd.rotateX).toBe(-dayExitRev.rotateX);
     expect(dayExitFwd.y).toBe(-dayExitRev.y);
 
     const foldVars = createDayFoldShadowVariants(smoothProfile);
+    const foldInitFwd = (foldVars.initial as (dir: -1 | 1) => { rotate: number })(1);
+    const foldInitRev = (foldVars.initial as (dir: -1 | 1) => { rotate: number })(-1);
+    const foldAnimRev = (foldVars.animate as (dir: -1 | 1) => { rotate: number })(-1);
+    expect(foldInitFwd.rotate).toBe(0);
+    expect(foldInitRev.rotate).toBe(180);
+    expect(foldAnimRev.rotate).toBe(180);
     const foldExitFwd = (foldVars.exit as (dir: -1 | 1) => { rotate: number })(1);
     const foldExitRev = (foldVars.exit as (dir: -1 | 1) => { rotate: number })(-1);
     expect(foldExitFwd.rotate).toBe(0);
     expect(foldExitRev.rotate).toBe(180);
 
     const monthVars = createMonthSlideVariants(smoothProfile);
+    const monthInitFwd = (monthVars.initial as (dir: -1 | 1) => { x: number })(1);
+    const monthInitRev = (monthVars.initial as (dir: -1 | 1) => { x: number })(-1);
+    expect(monthInitFwd.x).toBeGreaterThan(0);
+    expect(monthInitRev.x).toBeLessThan(0);
+    expect(monthInitFwd.x).toBe(-monthInitRev.x);
     const monthExitFwd = (monthVars.exit as (dir: -1 | 1) => { x: number })(1);
     const monthExitRev = (monthVars.exit as (dir: -1 | 1) => { x: number })(-1);
     expect(monthExitFwd.x).toBeLessThan(0);
@@ -688,6 +708,20 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     );
     expect((container.firstElementChild as HTMLElement).style.perspective).toBe("1400px");
 
+    // Reversing direction to -1 on day sheet must apply negative-direction enter vector
+    rerender(
+      <DeskCalendarFlip flipKey="2026-12-29" direction={-1} variant="day" animationLevel="vivid">
+        <div>Prev Day Sheet</div>
+      </DeskCalendarFlip>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Prev Day Sheet")).toBeTruthy();
+    });
+    const prevSheet = screen.getByText("Prev Day Sheet").parentElement as HTMLElement;
+    const prevShadow = prevSheet.querySelector('[aria-hidden="true"]') as HTMLElement;
+    // Wait briefly or check inline transform carries rotate(180deg) for backward fold shadow
+    expect(prevShadow.getAttribute("style")).toContain("180deg");
+
     rerender(
       <DeskCalendarFlip
         flipKey="2026-12"
@@ -700,6 +734,22 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     );
     await waitFor(() => {
       expect(screen.getByText("Month Sheet")).toBeTruthy();
+    });
+    // Trigger backward month transition to verify negative-direction enter X offset
+    rerender(
+      <DeskCalendarFlip
+        flipKey="2026-11"
+        direction={-1}
+        variant="month"
+        animationLevel="smooth"
+      >
+        <div>Prev Month Sheet</div>
+      </DeskCalendarFlip>,
+    );
+    await waitFor(() => {
+      const monthNode = screen.getByText("Prev Month Sheet").parentElement as HTMLElement;
+      expect(monthNode).toBeTruthy();
+      expect(monthNode.style.transform).not.toMatch(/translateX\([1-9]/);
     });
   });
 

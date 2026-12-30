@@ -274,6 +274,7 @@ export function DeskCalendarFlip({
         <AnimatePresence mode="wait" initial={false} custom={direction}>
           <motion.div
             key={flipKey}
+            custom={direction}
             variants={monthVariants}
             initial="initial"
             animate="animate"
@@ -293,6 +294,7 @@ export function DeskCalendarFlip({
       <AnimatePresence mode="wait" initial={false} custom={direction}>
         <motion.div
           key={flipKey}
+          custom={direction}
           variants={dayVariants}
           initial="initial"
           animate="animate"
@@ -308,6 +310,7 @@ export function DeskCalendarFlip({
           {profile.showFoldShadow && (
             <motion.div
               aria-hidden="true"
+              custom={direction}
               variants={foldShadowVariants}
               transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
               className="pointer-events-none absolute inset-0 rounded-[inherit]"
