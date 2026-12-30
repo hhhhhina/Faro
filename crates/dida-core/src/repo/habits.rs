@@ -294,142 +294,205 @@ impl HabitRepo {
     }
 
     pub fn update(db: &DidaDb, id: &str, input: UpdateHabitInput) -> Result<Habit> {
+        Self::update_with_archived(db, id, input, None)
+    }
+
+    pub(crate) fn update_with_archived(
+        db: &DidaDb,
+        id: &str,
+        input: UpdateHabitInput,
+        is_archived: Option<bool>,
+    ) -> Result<Habit> {
         let now = Utc::now().timestamp_millis();
+        let mut next_hlc_val = db.peek_next_hlc();
+        let mut last_used_hlc: Option<i64> = None;
+        let mut alloc_hlc = || {
+            let h = next_hlc_val;
+            next_hlc_val += 1;
+            last_used_hlc = Some(h);
+            h
+        };
 
-        db.with_immediate_tx(|tx| {
-            let mut habit = fetch_habit_row(tx, id)?;
-            if habit.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot update deleted habit {id}"
-                )));
+        let habit = db.with_immediate_tx(|tx| {
+            let mut habit = Self::update_in_tx(tx, db.device_id(), &mut alloc_hlc, id, input, now)?;
+            if let Some(archived) = is_archived {
+                habit = Self::set_archived_in_tx(tx, db.device_id(), &mut alloc_hlc, id, archived, now)?;
             }
-
-            let mut patch = Map::new();
-
-            if let Some(name) = input.name {
-                let trimmed = name.trim();
-                if trimmed.is_empty() {
-                    return Err(DidaError::Validation("habit name cannot be empty".into()));
-                }
-                patch.insert("name".into(), json!(trimmed));
-                habit.name = trimmed.to_string();
-            }
-
-            if let Some(section) = input.section {
-                patch.insert("section".into(), json!(section.as_str()));
-                habit.section = section;
-            }
-
-            if let Some(frequency) = input.frequency {
-                let normalized = frequency.normalized()?;
-                let frequency_json = normalized.to_json()?;
-                patch.insert("frequency_json".into(), json!(frequency_json));
-                habit.frequency = normalized;
-            }
-
-            if let Some(target_count) = input.target_count {
-                if target_count < 1 {
-                    return Err(DidaError::Validation(
-                        "habit target_count must be at least 1".into(),
-                    ));
-                }
-                patch.insert("target_count".into(), json!(target_count));
-                habit.target_count = target_count;
-            }
-
-            if let Some(color) = input.color {
-                patch.insert("color".into(), json!(color));
-                habit.color = color;
-            }
-
-            if let Some(icon) = input.icon {
-                patch.insert("icon".into(), json!(icon));
-                habit.icon = icon;
-            }
-
-            if let Some(reminder_time) = input.reminder_time {
-                validate_hhmm_opt(reminder_time.as_deref())?;
-                patch.insert("reminder_time".into(), json!(reminder_time));
-                habit.reminder_time = reminder_time;
-            }
-
-            if let Some(sort_order) = input.sort_order {
-                patch.insert("sort_order".into(), json!(sort_order));
-                habit.sort_order = sort_order;
-            }
-
-            if patch.is_empty() {
-                return Ok(habit);
-            }
-
-            let hlc = db.next_hlc();
-            let frequency_json = habit.frequency.to_json()?;
-            habit.updated_at = now;
-            patch.insert("updated_at".into(), json!(now));
-
-            tx.execute(
-                "UPDATE habits
-                 SET name = ?1, section = ?2, frequency_json = ?3, target_count = ?4,
-                     color = ?5, icon = ?6, reminder_time = ?7, sort_order = ?8, updated_at = ?9
-                 WHERE id = ?10",
-                params![
-                    habit.name,
-                    habit.section.as_str(),
-                    frequency_json,
-                    i64::from(habit.target_count),
-                    habit.color,
-                    habit.icon,
-                    habit.reminder_time,
-                    habit.sort_order,
-                    now,
-                    id,
-                ],
-            )?;
-
-            DidaDb::record_sync_op(
-                tx,
-                db.device_id(),
-                hlc,
-                "habit",
-                id,
-                &Value::Object(patch).to_string(),
-            )?;
-
             Ok(habit)
-        })
+        })?;
+        if let Some(last) = last_used_hlc {
+            db.commit_hlc(last);
+        }
+        Ok(habit)
+    }
+
+    fn update_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: &mut impl FnMut() -> i64,
+        id: &str,
+        input: UpdateHabitInput,
+        now: i64,
+    ) -> Result<Habit> {
+        let mut habit = fetch_habit_row(tx, id)?;
+        if habit.deleted_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "cannot update deleted habit {id}"
+            )));
+        }
+
+        let mut patch = Map::new();
+
+        if let Some(name) = input.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(DidaError::Validation("habit name cannot be empty".into()));
+            }
+            patch.insert("name".into(), json!(trimmed));
+            habit.name = trimmed.to_string();
+        }
+
+        if let Some(section) = input.section {
+            patch.insert("section".into(), json!(section.as_str()));
+            habit.section = section;
+        }
+
+        if let Some(frequency) = input.frequency {
+            let normalized = frequency.normalized()?;
+            let frequency_json = normalized.to_json()?;
+            patch.insert("frequency_json".into(), json!(frequency_json));
+            habit.frequency = normalized;
+        }
+
+        if let Some(target_count) = input.target_count {
+            if target_count < 1 {
+                return Err(DidaError::Validation(
+                    "habit target_count must be at least 1".into(),
+                ));
+            }
+            patch.insert("target_count".into(), json!(target_count));
+            habit.target_count = target_count;
+        }
+
+        if let Some(color) = input.color {
+            patch.insert("color".into(), json!(color));
+            habit.color = color;
+        }
+
+        if let Some(icon) = input.icon {
+            patch.insert("icon".into(), json!(icon));
+            habit.icon = icon;
+        }
+
+        if let Some(reminder_time) = input.reminder_time {
+            validate_hhmm_opt(reminder_time.as_deref())?;
+            patch.insert("reminder_time".into(), json!(reminder_time));
+            habit.reminder_time = reminder_time;
+        }
+
+        if let Some(sort_order) = input.sort_order {
+            patch.insert("sort_order".into(), json!(sort_order));
+            habit.sort_order = sort_order;
+        }
+
+        if patch.is_empty() {
+            return Ok(habit);
+        }
+
+        let hlc = alloc_hlc();
+        let frequency_json = habit.frequency.to_json()?;
+        habit.updated_at = now;
+        patch.insert("updated_at".into(), json!(now));
+
+        tx.execute(
+            "UPDATE habits
+             SET name = ?1, section = ?2, frequency_json = ?3, target_count = ?4,
+                 color = ?5, icon = ?6, reminder_time = ?7, sort_order = ?8, updated_at = ?9
+             WHERE id = ?10",
+            params![
+                habit.name,
+                habit.section.as_str(),
+                frequency_json,
+                i64::from(habit.target_count),
+                habit.color,
+                habit.icon,
+                habit.reminder_time,
+                habit.sort_order,
+                now,
+                id,
+            ],
+        )?;
+
+        DidaDb::record_sync_op(
+            tx,
+            device_id,
+            hlc,
+            "habit",
+            id,
+            &Value::Object(patch).to_string(),
+        )?;
+
+        Ok(habit)
     }
 
     pub fn archive(db: &DidaDb, id: &str) -> Result<Habit> {
+        Self::set_archived(db, id, true)
+    }
+
+    pub(crate) fn set_archived(db: &DidaDb, id: &str, archived: bool) -> Result<Habit> {
         let now = Utc::now().timestamp_millis();
+        let mut next_hlc_val = db.peek_next_hlc();
+        let mut last_used_hlc: Option<i64> = None;
+        let mut alloc_hlc = || {
+            let h = next_hlc_val;
+            next_hlc_val += 1;
+            last_used_hlc = Some(h);
+            h
+        };
+        let habit = db.with_immediate_tx(|tx| {
+            Self::set_archived_in_tx(tx, db.device_id(), &mut alloc_hlc, id, archived, now)
+        })?;
+        if let Some(last) = last_used_hlc {
+            db.commit_hlc(last);
+        }
+        Ok(habit)
+    }
 
-        db.with_immediate_tx(|tx| {
-            let mut habit = fetch_habit_row(tx, id)?;
-            if habit.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot archive deleted habit {id}"
-                )));
-            }
-            if habit.is_archived {
-                return Ok(habit);
-            }
+    fn set_archived_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: &mut impl FnMut() -> i64,
+        id: &str,
+        archived: bool,
+        now: i64,
+    ) -> Result<Habit> {
+        let mut habit = fetch_habit_row(tx, id)?;
+        if habit.deleted_at.is_some() {
+            let verb = if archived { "archive" } else { "unarchive" };
+            return Err(DidaError::Validation(format!(
+                "cannot {verb} deleted habit {id}"
+            )));
+        }
+        if habit.is_archived == archived {
+            return Ok(habit);
+        }
 
-            let hlc = db.next_hlc();
-            habit.is_archived = true;
-            habit.updated_at = now;
+        let hlc = alloc_hlc();
+        habit.is_archived = archived;
+        habit.updated_at = now;
 
-            tx.execute(
-                "UPDATE habits SET is_archived = 1, updated_at = ?1 WHERE id = ?2",
-                params![now, id],
-            )?;
-            let patch = json!({
-                "is_archived": true,
-                "updated_at": now,
-            })
-            .to_string();
-            DidaDb::record_sync_op(tx, db.device_id(), hlc, "habit", id, &patch)?;
-
-            Ok(habit)
+        tx.execute(
+            "UPDATE habits SET is_archived = ?1, updated_at = ?2 WHERE id = ?3",
+            params![i64::from(archived), now, id],
+        )?;
+        let patch = json!({
+            "is_archived": archived,
+            "updated_at": now,
         })
+        .to_string();
+        DidaDb::record_sync_op(tx, device_id, hlc, "habit", id, &patch)?;
+
+        Ok(habit)
     }
 
     pub fn checkin(

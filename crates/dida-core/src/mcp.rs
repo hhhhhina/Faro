@@ -1,5 +1,4 @@
 use chrono::{NaiveDate, Utc};
-use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::ai_provider::AiProviderRepo;
@@ -12,11 +11,11 @@ use crate::models::{
     ResistanceLevel, TaskFilter, TaskReminderInput, TaskView, UpdateListInput, UpdateTaskInput,
 };
 use crate::planning::conflicts::{day_bounds_ms, ms_to_local_date, parse_tz};
-use crate::planning::{BatchOp, PlanningEngine};
+use crate::planning::{batch, BatchOp, PlanningEngine};
 use crate::recurrence::{parse_date_strict, HolidayCalendar};
 use crate::repo::{
-    CreateHabitInput, FocusRepo, Habit, HabitFrequency, HabitRepo, HabitSection, ListRepo,
-    TaskRepo, UpdateHabitInput,
+    CreateHabitInput, FocusRepo, HabitFrequency, HabitRepo, HabitSection, ListRepo, TaskRepo,
+    UpdateHabitInput,
 };
 use crate::settings::{AppPreferences, DeviceReminderSettings, SettingsRepo};
 use crate::theme::{LocalAppearanceConfig, ThemeConfig, ThemeRepo, VisibleModules, WidgetStyle};
@@ -854,10 +853,7 @@ fn dispatch_tool_call(
                 reminder_time,
                 sort_order: parse_opt_i64(args, "sort_order")?,
             };
-            let mut habit = HabitRepo::update(db, habit_id, input)?;
-            if let Some(archived) = is_archived {
-                habit = set_habit_archived(db, habit_id, archived)?;
-            }
+            let habit = HabitRepo::update_with_archived(db, habit_id, input, is_archived)?;
             Ok(ToolOutcome::with_flags(
                 to_val(habit)?,
                 true,
@@ -867,11 +863,9 @@ fn dispatch_tool_call(
         }
         "archive_habit" => {
             let habit_id = required_str(args, "habit_id")?;
-            let archived = args
-                .get("archived")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let habit = set_habit_archived(db, habit_id, archived)?;
+            let obj = as_args_object(args)?;
+            let archived = parse_opt_bool(obj, "archived")?.unwrap_or(true);
+            let habit = HabitRepo::set_archived(db, habit_id, archived)?;
             Ok(ToolOutcome::with_flags(to_val(habit)?, true, false, true))
         }
         "checkin_habit" => {
@@ -893,6 +887,7 @@ fn dispatch_tool_call(
             Ok(ToolOutcome::mutated(to_val(status)?))
         }
         "create_wish" => {
+            let obj = as_args_object(args)?;
             let title = required_str(args, "title")?.to_string();
             let tier = WishTier::parse(required_str(args, "tier")?)?;
             let cost = args
@@ -904,17 +899,14 @@ fn dispatch_tool_call(
                     "wish cost must be a positive integer".into(),
                 ));
             }
-            let lock_t3 = args
-                .get("lock_t3")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let lock_t3 = parse_opt_bool(obj, "lock_t3")?.unwrap_or(false);
             if lock_t3 && tier != WishTier::T3 {
                 return Err(DidaError::Validation(
                     "lock_t3 can only be set on tier 't3' wishes".into(),
                 ));
             }
             let action_url = parse_opt_nonempty_str(args, "action_url")?;
-            let mut wish = EconomyRepo::create_wish(
+            let wish = EconomyRepo::create_wish_and_maybe_lock(
                 db,
                 CreateWishInput {
                     tier,
@@ -922,10 +914,8 @@ fn dispatch_tool_call(
                     cost,
                     action_url,
                 },
+                lock_t3,
             )?;
-            if lock_t3 {
-                wish = EconomyRepo::lock_t3_wish(db, &wish.id)?;
-            }
             Ok(ToolOutcome::mutated(to_val(wish)?))
         }
         "update_wish" => {
@@ -1007,6 +997,8 @@ fn dispatch_tool_call(
             })))
         }
         "ingest_brain_dump" => {
+            let obj = as_args_object(args)?;
+            let resolve_immediately = parse_opt_bool(obj, "resolve_immediately")?.unwrap_or(false);
             let explicit_tasks: Option<Vec<CreateTaskInput>> = match args.get("tasks") {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(serde_json::from_value::<Vec<CreateTaskInput>>(v.clone()).map_err(
@@ -1033,14 +1025,30 @@ fn dispatch_tool_call(
                 ));
             }
             let raw_text = required_str(args, "raw_text")?;
+            // Validate explicit_tasks completely before inserting the brain dump row so
+            // invalid tasks never leave an orphaned brain dump while returning mutated = false.
+            if let Some(ref tasks) = explicit_tasks {
+                if tasks.is_empty() {
+                    return Err(DidaError::Validation(
+                        "explicit_tasks cannot be empty when resolving brain dump".into(),
+                    ));
+                }
+                let cal = HolidayCalendar::bundled();
+                let ops: Vec<BatchOp> = tasks.iter().cloned().map(BatchOp::Add).collect();
+                let _ = PlanningEngine::execute_batch(
+                    db,
+                    ops,
+                    source_agent,
+                    "mcp:ingest_brain_dump:validate",
+                    true,
+                    false,
+                    tz,
+                    &cal,
+                )?;
+            }
             let dump_source = args.get("source").and_then(Value::as_str).unwrap_or("mcp");
             let dump = MemoryRepo::add_brain_dump(db, raw_text, dump_source)?;
-            if explicit_tasks.is_some()
-                || args
-                    .get("resolve_immediately")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            {
+            if explicit_tasks.is_some() || resolve_immediately {
                 let resolved = MemoryRepo::resolve_brain_dump(
                     db,
                     &dump.id,
@@ -1311,68 +1319,81 @@ fn handle_update_settings(
         updated_sections.push("autostart");
     }
 
-    let batch_id = if touches_sqlite {
-        let summary = format!("mcp:update_settings:{}", updated_sections.join(","));
-        Some(PlanningEngine::record_settings_undo_batch(
-            db,
+    let appearance_changed = next_theme.is_some() || next_local.is_some();
+    let reminders_changed = next_prefs.is_some() || next_rem.is_some();
+
+    if !touches_sqlite {
+        let mut out = Map::new();
+        out.insert("batch_id".into(), Value::Null);
+        out.insert("source_agent".into(), json!(source_agent));
+        out.insert("updated_sections".into(), json!(updated_sections));
+        if let Some(enabled) = autostart_req {
+            let actual = host.set_autostart(enabled)?;
+            out.insert("autostart".into(), json!(actual));
+        }
+        return Ok(ToolOutcome::with_flags(
+            Value::Object(out),
+            true,
+            false,
+            false,
+        ));
+    }
+
+    let summary = format!("mcp:update_settings:{}", updated_sections.join(","));
+    let now = Utc::now().timestamp_millis();
+    let device_id = db.device_id().to_string();
+    let mut next_hlc_val = db.peek_next_hlc();
+    let mut last_used_hlc: Option<i64> = None;
+    let mut alloc_hlc = || {
+        let h = next_hlc_val;
+        next_hlc_val += 1;
+        last_used_hlc = Some(h);
+        h
+    };
+
+    // Execute undo batch insert, all touched SQLite saves, and final host.set_autostart
+    // inside ONE immediate transaction so any failure rolls back with zero phantom
+    // batch_undo_logs, zero sync_ops, and zero HLC advancement.
+    let out = db.with_immediate_tx(|tx| {
+        let batch_id = batch::record_settings_undo_batch_in_tx(
+            tx,
             source_agent,
             &summary,
             before_theme,
             before_local,
             before_prefs,
             before_rem,
-        )?)
-    } else {
-        None
-    };
+        )?;
+        let mut out = Map::new();
+        out.insert("batch_id".into(), json!(batch_id));
+        out.insert("source_agent".into(), json!(source_agent));
+        out.insert("updated_sections".into(), json!(updated_sections));
 
-    let mut out = Map::new();
-    out.insert("batch_id".into(), json!(batch_id));
-    out.insert("source_agent".into(), json!(source_agent));
-    out.insert("updated_sections".into(), json!(updated_sections));
-
-    let appearance_changed = next_theme.is_some() || next_local.is_some();
-    let reminders_changed = next_prefs.is_some() || next_rem.is_some();
-
-    let save_res: Result<()> = (|| {
         if let Some(theme) = next_theme {
-            let saved = ThemeRepo::save_theme(db, &theme)?;
+            let saved = ThemeRepo::save_theme_in_tx(tx, &device_id, alloc_hlc(), &theme, now)?;
             out.insert("theme".into(), to_val(saved)?);
         }
         if let Some(local) = next_local {
-            let saved = ThemeRepo::save_local_appearance(db, &local)?;
+            let saved = ThemeRepo::save_local_appearance_in_tx(tx, &local, now)?;
             out.insert("local_appearance".into(), to_val(saved)?);
         }
         if let Some(prefs) = next_prefs {
-            let saved = SettingsRepo::save_preferences(db, &prefs)?;
+            let saved =
+                SettingsRepo::save_preferences_in_tx(tx, &device_id, alloc_hlc(), &prefs, now)?;
             out.insert("preferences".into(), to_val(saved)?);
         }
         if let Some(rem) = next_rem {
-            let saved = SettingsRepo::save_device_reminder_settings(db, &rem)?;
+            let saved = SettingsRepo::save_device_reminder_settings_in_tx(tx, &rem, now)?;
             out.insert("reminder_settings".into(), to_val(saved)?);
         }
-        Ok(())
-    })();
-    if let Err(err) = save_res {
-        if let Some(ref bid) = batch_id {
-            let _ = PlanningEngine::undo_batch(db, Some(bid));
+        if let Some(enabled) = autostart_req {
+            let actual = host.set_autostart(enabled)?;
+            out.insert("autostart".into(), json!(actual));
         }
-        return Err(err);
-    }
-
-    // Apply OS-level autostart ONLY after all JSON validations, sound import, and SQLite writes succeed.
-    if let Some(enabled) = autostart_req {
-        match host.set_autostart(enabled) {
-            Ok(actual) => {
-                out.insert("autostart".into(), json!(actual));
-            }
-            Err(err) => {
-                if let Some(ref bid) = batch_id {
-                    let _ = PlanningEngine::undo_batch(db, Some(bid));
-                }
-                return Err(err);
-            }
-        }
+        Ok(out)
+    })?;
+    if let Some(last) = last_used_hlc {
+        db.commit_hlc(last);
     }
 
     Ok(ToolOutcome::with_flags(
@@ -1424,36 +1445,74 @@ fn handle_reset_settings(db: &DidaDb, args: &Value, source_agent: &str) -> Resul
         None
     };
 
-    let batch_id = PlanningEngine::record_settings_undo_batch(
-        db,
-        source_agent,
-        &format!("mcp:reset_settings:{section}"),
-        before_theme,
-        before_local,
-        before_prefs,
-        before_rem,
-    )?;
+    let summary = format!("mcp:reset_settings:{section}");
+    let now = Utc::now().timestamp_millis();
+    let device_id = db.device_id().to_string();
+    let mut next_hlc_val = db.peek_next_hlc();
+    let mut last_used_hlc: Option<i64> = None;
+    let mut alloc_hlc = || {
+        let h = next_hlc_val;
+        next_hlc_val += 1;
+        last_used_hlc = Some(h);
+        h
+    };
 
-    let mut out = Map::new();
-    out.insert("section".into(), json!(section));
-    out.insert("batch_id".into(), json!(batch_id));
-    out.insert("source_agent".into(), json!(source_agent));
+    let out = db.with_immediate_tx(|tx| {
+        let batch_id = batch::record_settings_undo_batch_in_tx(
+            tx,
+            source_agent,
+            &summary,
+            before_theme,
+            before_local,
+            before_prefs,
+            before_rem,
+        )?;
 
-    if reset_theme {
-        let saved = ThemeRepo::save_theme(db, &ThemeConfig::default())?;
-        out.insert("theme".into(), to_val(saved)?);
-    }
-    if reset_local {
-        let saved = ThemeRepo::save_local_appearance(db, &LocalAppearanceConfig::default())?;
-        out.insert("local_appearance".into(), to_val(saved)?);
-    }
-    if reset_prefs {
-        let saved = SettingsRepo::reset_preferences(db)?;
-        out.insert("preferences".into(), to_val(saved)?);
-    }
-    if reset_rem {
-        let saved = SettingsRepo::reset_device_reminder_settings(db)?;
-        out.insert("reminder_settings".into(), to_val(saved)?);
+        let mut out = Map::new();
+        out.insert("section".into(), json!(section));
+        out.insert("batch_id".into(), json!(batch_id));
+        out.insert("source_agent".into(), json!(source_agent));
+
+        if reset_theme {
+            let saved = ThemeRepo::save_theme_in_tx(
+                tx,
+                &device_id,
+                alloc_hlc(),
+                &ThemeConfig::default(),
+                now,
+            )?;
+            out.insert("theme".into(), to_val(saved)?);
+        }
+        if reset_local {
+            let saved = ThemeRepo::save_local_appearance_in_tx(
+                tx,
+                &LocalAppearanceConfig::default(),
+                now,
+            )?;
+            out.insert("local_appearance".into(), to_val(saved)?);
+        }
+        if reset_prefs {
+            let saved = SettingsRepo::save_preferences_in_tx(
+                tx,
+                &device_id,
+                alloc_hlc(),
+                &AppPreferences::default(),
+                now,
+            )?;
+            out.insert("preferences".into(), to_val(saved)?);
+        }
+        if reset_rem {
+            let saved = SettingsRepo::save_device_reminder_settings_in_tx(
+                tx,
+                &DeviceReminderSettings::default(),
+                now,
+            )?;
+            out.insert("reminder_settings".into(), to_val(saved)?);
+        }
+        Ok(out)
+    })?;
+    if let Some(last) = last_used_hlc {
+        db.commit_hlc(last);
     }
 
     Ok(ToolOutcome::with_flags(
@@ -1538,61 +1597,27 @@ fn handle_create_task(
 
     let cal = HolidayCalendar::bundled();
     let summary = format!("mcp:create_task:{}", input.title.trim());
-    let batch_res = PlanningEngine::execute_batch(
+    let (batch_id, id, subtask_ids) = batch::execute_create_task_with_subtasks(
         db,
-        vec![BatchOp::Add(input)],
+        input,
+        subtask_titles,
         source_agent,
         &summary,
-        false,
-        false,
         tz,
         &cal,
     )?;
-    let id = batch_res.applied_ids.first().cloned().unwrap_or_default();
     let task = TaskRepo::get(db, &id)?;
-
-    let mut subtasks = Vec::new();
-    let mut subtask_batch_id: Option<String> = None;
-    if !subtask_titles.is_empty() {
-        let sub_ops: Vec<BatchOp> = subtask_titles
-            .iter()
-            .enumerate()
-            .map(|(idx, st)| {
-                BatchOp::Add(CreateTaskInput {
-                    title: st.clone(),
-                    parent_task_id: Some(task.id.clone()),
-                    list_id: task.list_id.clone(),
-                    timezone: Some(tz.to_string()),
-                    sort_order: idx as i64,
-                    ..Default::default()
-                })
-            })
-            .collect();
-        let sub_batch = PlanningEngine::execute_batch(
-            db,
-            sub_ops,
-            source_agent,
-            &format!("mcp:create_subtasks:{}", task.id),
-            false,
-            false,
-            tz,
-            &cal,
-        )?;
-        subtask_batch_id = sub_batch.batch_id;
-        for sid in &sub_batch.applied_ids {
-            subtasks.push(TaskRepo::get(db, sid)?);
-        }
+    let mut subtasks = Vec::with_capacity(subtask_ids.len());
+    for sid in &subtask_ids {
+        subtasks.push(TaskRepo::get(db, sid)?);
     }
 
-    let mut out = json!({
+    let out = json!({
         "task": task,
         "subtasks": subtasks,
-        "batch_id": batch_res.batch_id,
+        "batch_id": batch_id,
         "source_agent": source_agent,
     });
-    if let Some(sbid) = subtask_batch_id {
-        out["subtask_batch_id"] = json!(sbid);
-    }
 
     Ok(ToolOutcome::with_flags(
         out,
@@ -1631,6 +1656,11 @@ fn handle_update_task(
     };
     let tags = match obj.get("tags") {
         None => None,
+        Some(Value::Null) => {
+            return Err(DidaError::Validation(
+                "tags must be an array of strings (use [] to clear tags)".into(),
+            ))
+        }
         Some(v) => Some(parse_opt_string_array(Some(v), "tags")?),
     };
     let reminders = match obj.get("reminders") {
@@ -1701,47 +1731,6 @@ fn handle_update_task(
         false,
         reminders_changed,
     ))
-}
-
-fn set_habit_archived(db: &DidaDb, habit_id: &str, archived: bool) -> Result<Habit> {
-    if archived {
-        return HabitRepo::archive(db, habit_id);
-    }
-    let now = Utc::now().timestamp_millis();
-    db.with_immediate_tx(|tx| {
-        let deleted_at: Option<Option<i64>> = tx
-            .query_row(
-                "SELECT deleted_at FROM habits WHERE id = ?1",
-                [habit_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match deleted_at {
-            None => return Err(DidaError::NotFound(format!("habit {habit_id}"))),
-            Some(Some(_)) => {
-                return Err(DidaError::Validation(format!(
-                    "cannot unarchive deleted habit {habit_id}"
-                )))
-            }
-            Some(None) => {}
-        }
-        let hlc = db.next_hlc();
-        tx.execute(
-            "UPDATE habits SET is_archived = 0, updated_at = ?1 WHERE id = ?2",
-            params![now, habit_id],
-        )?;
-        let patch = json!({
-            "is_archived": false,
-            "updated_at": now,
-        })
-        .to_string();
-        DidaDb::record_sync_op(tx, db.device_id(), hlc, "habit", habit_id, &patch)?;
-        Ok(())
-    })?;
-    HabitRepo::list(db, true)?
-        .into_iter()
-        .find(|h| h.id == habit_id)
-        .ok_or_else(|| DidaError::NotFound(format!("habit {habit_id}")))
 }
 
 fn validate_theme_patch_keys(patch: &Map<String, Value>) -> Result<()> {
@@ -3357,7 +3346,18 @@ mod tests {
         assert!(!no_call_host.autostart.get());
         assert_eq!(ThemeRepo::load_theme(&db).unwrap().accent_color, "#3b82f6");
 
-        // Failed autostart rolls back SQLite settings cleanly and keeps mutated == false
+        // Failed autostart rolls back entire transaction with ZERO phantom batch_undo_logs,
+        // ZERO sync_ops, and ZERO HLC advancement.
+        let undo_count_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM batch_undo_logs", [], |r| r.get(0))
+            .unwrap();
+        let sync_ops_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        let hlc_before = db.current_hlc();
+
         let failing_host = MockMcpHostOps {
             autostart: std::cell::Cell::new(false),
             last_imported_path: std::cell::RefCell::new(None),
@@ -3375,6 +3375,7 @@ mod tests {
                     "name": "update_settings",
                     "arguments": {
                         "theme": { "accent_color": "#000000" },
+                        "preferences": { "default_focus_minutes": 40 },
                         "autostart": true
                     }
                 }
@@ -3387,6 +3388,23 @@ mod tests {
         assert_eq!(fail_out.response.unwrap()["result"]["isError"], true);
         assert_eq!(failing_host.set_autostart_calls.get(), 1);
         assert_eq!(ThemeRepo::load_theme(&db).unwrap().accent_color, "#3b82f6");
+        assert_eq!(
+            SettingsRepo::load_preferences(&db)
+                .unwrap()
+                .default_focus_minutes,
+            25
+        );
+        let undo_count_after: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM batch_undo_logs", [], |r| r.get(0))
+            .unwrap();
+        let sync_ops_after: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(undo_count_after, undo_count_before);
+        assert_eq!(sync_ops_after, sync_ops_before);
+        assert_eq!(db.current_hlc(), hlc_before);
     }
 
     #[test]
@@ -3713,5 +3731,106 @@ mod tests {
         // Delete list last
         let ld = call("delete_list", json!({ "list_id": list_id }));
         assert!(ld.mutated);
+
+        // Fix Round 1 regression assertions:
+        // 1. update_task rejects "tags": null without wiping existing tags; [] clears tags.
+        let tagged = call("create_task", json!({ "title": "有标签任务", "tags": ["重要", "规划"] }));
+        let tagged_id = tagged.response.unwrap()["result"]["structuredContent"]["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let bad_tags = call("update_task", json!({ "task_id": tagged_id, "tags": null }));
+        assert!(!bad_tags.mutated);
+        assert_eq!(bad_tags.response.unwrap()["result"]["isError"], true);
+        assert_eq!(TaskRepo::get(&db, &tagged_id).unwrap().tags.len(), 2);
+        let clear_tags = call("update_task", json!({ "task_id": tagged_id, "tags": [] }));
+        assert!(clear_tags.mutated);
+        assert!(TaskRepo::get(&db, &tagged_id).unwrap().tags.is_empty());
+
+        // 2. create_task with invalid subtasks commits zero tasks; valid parent+subtasks undo together.
+        let tasks_before = TaskRepo::list(&db, TaskFilter { include_done: true, include_deleted: true, ..Default::default() })
+            .unwrap()
+            .len();
+        let bad_sub = call(
+            "create_task",
+            json!({ "title": "不应创建", "subtasks": ["合法", "   "] }),
+        );
+        assert!(!bad_sub.mutated);
+        assert_eq!(bad_sub.response.unwrap()["result"]["isError"], true);
+        assert_eq!(
+            TaskRepo::list(&db, TaskFilter { include_done: true, include_deleted: true, ..Default::default() })
+                .unwrap()
+                .len(),
+            tasks_before
+        );
+        let good_sub = call(
+            "create_task",
+            json!({ "title": "原子父任务", "subtasks": ["子1", "子2"] }),
+        );
+        assert!(good_sub.mutated);
+        let gsc = good_sub.response.unwrap()["result"]["structuredContent"].clone();
+        let parent_id = gsc["task"]["id"].as_str().unwrap().to_string();
+        let parent_batch_id = gsc["batch_id"].as_str().unwrap().to_string();
+        assert_eq!(gsc["subtasks"].as_array().unwrap().len(), 2);
+        let undo_sub = call("undo_batch", json!({ "batch_id": parent_batch_id }));
+        assert!(undo_sub.mutated);
+        assert!(TaskRepo::get(&db, &parent_id).is_err()
+            || TaskRepo::get(&db, &parent_id).unwrap().deleted_at.is_some());
+        for sub in gsc["subtasks"].as_array().unwrap() {
+            let sid = sub["id"].as_str().unwrap();
+            assert!(TaskRepo::get(&db, sid).is_err()
+                || TaskRepo::get(&db, sid).unwrap().deleted_at.is_some());
+        }
+
+        // 3. create_wish rejects invalid lock_t3 with zero orphan wish committed.
+        let wishes_before = EconomyRepo::list_wishes(&db, true).unwrap().len();
+        let bad_lock_tier = call(
+            "create_wish",
+            json!({ "title": "不应存在", "tier": "t1", "cost": 10, "lock_t3": true }),
+        );
+        assert!(!bad_lock_tier.mutated);
+        assert_eq!(bad_lock_tier.response.unwrap()["result"]["isError"], true);
+        let bad_lock_type = call(
+            "create_wish",
+            json!({ "title": "不应存在2", "tier": "t3", "cost": 100, "lock_t3": "true" }),
+        );
+        assert!(!bad_lock_type.mutated);
+        assert_eq!(bad_lock_type.response.unwrap()["result"]["isError"], true);
+        assert_eq!(EconomyRepo::list_wishes(&db, true).unwrap().len(), wishes_before);
+
+        // 4. ingest_brain_dump validates explicit tasks before inserting dump row.
+        let dumps_before = MemoryRepo::list_brain_dumps(&db, true).unwrap().len();
+        let bad_dump_empty = call(
+            "ingest_brain_dump",
+            json!({ "raw_text": "不应入队", "tasks": [] }),
+        );
+        assert!(!bad_dump_empty.mutated);
+        assert_eq!(bad_dump_empty.response.unwrap()["result"]["isError"], true);
+        let bad_dump_task = call(
+            "ingest_brain_dump",
+            json!({
+                "raw_text": "不应入队2",
+                "tasks": [{ "title": "   ", "notes_md": "", "priority": "none", "is_all_day": false, "sort_order": 0, "tags": [], "reminders": [] }]
+            }),
+        );
+        assert!(!bad_dump_task.mutated);
+        assert_eq!(bad_dump_task.response.unwrap()["result"]["isError"], true);
+        assert_eq!(MemoryRepo::list_brain_dumps(&db, true).unwrap().len(), dumps_before);
+
+        // 5. archive_habit rejects non-boolean "archived" instead of coercing to true.
+        let bad_arch = call("archive_habit", json!({ "habit_id": habit_id, "archived": "false" }));
+        assert!(!bad_arch.mutated);
+        assert_eq!(bad_arch.response.unwrap()["result"]["isError"], true);
+        let bad_arch_num = call("archive_habit", json!({ "habit_id": habit_id, "archived": 1 }));
+        assert!(!bad_arch_num.mutated);
+        assert_eq!(bad_arch_num.response.unwrap()["result"]["isError"], true);
+        assert!(
+            !HabitRepo::list(&db, true)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.id == habit_id)
+                .unwrap()
+                .is_archived
+        );
     }
 }

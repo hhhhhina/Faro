@@ -220,6 +220,14 @@ impl EconomyRepo {
     }
 
     pub fn create_wish(db: &DidaDb, input: CreateWishInput) -> Result<Wish> {
+        Self::create_wish_and_maybe_lock(db, input, false)
+    }
+
+    pub(crate) fn create_wish_and_maybe_lock(
+        db: &DidaDb,
+        input: CreateWishInput,
+        lock_t3: bool,
+    ) -> Result<Wish> {
         let title = input.title.trim();
         if title.is_empty() {
             return Err(DidaError::Validation("wish title cannot be empty".into()));
@@ -227,6 +235,11 @@ impl EconomyRepo {
         if input.cost <= 0 {
             return Err(DidaError::Validation(
                 "wish cost must be greater than 0".into(),
+            ));
+        }
+        if lock_t3 && input.tier != WishTier::T3 {
+            return Err(DidaError::Validation(
+                "only t3 wishes can be locked as dream goal".into(),
             ));
         }
         let action_url = input
@@ -239,9 +252,17 @@ impl EconomyRepo {
         let now = Utc::now().timestamp_millis();
         let id = Uuid::now_v7().to_string();
         let device_id = db.device_id().to_string();
+        let mut next_hlc_val = db.peek_next_hlc();
+        let mut last_used_hlc: Option<i64> = None;
+        let mut alloc_hlc = || {
+            let h = next_hlc_val;
+            next_hlc_val += 1;
+            last_used_hlc = Some(h);
+            h
+        };
 
-        db.with_immediate_tx(|tx| {
-            let hlc = db.next_hlc();
+        let wish = db.with_immediate_tx(|tx| {
+            let hlc = alloc_hlc();
             tx.execute(
                 "INSERT INTO wishes (
                     id, tier, title, cost, status, action_url, created_at, updated_at, deleted_at
@@ -261,18 +282,27 @@ impl EconomyRepo {
             })
             .to_string();
             DidaDb::record_sync_op(tx, &device_id, hlc, "wish", &id, &patch)?;
-            Ok(Wish {
-                id,
+            let wish = Wish {
+                id: id.clone(),
                 tier: input.tier,
                 title: title.to_string(),
                 cost: input.cost,
                 status: WishStatus::Active,
-                action_url,
+                action_url: action_url.clone(),
                 created_at: now,
                 updated_at: now,
                 deleted_at: None,
-            })
-        })
+            };
+            if lock_t3 {
+                Self::lock_t3_wish_in_tx(tx, &device_id, &mut alloc_hlc, &id, now)
+            } else {
+                Ok(wish)
+            }
+        })?;
+        if let Some(last) = last_used_hlc {
+            db.commit_hlc(last);
+        }
+        Ok(wish)
     }
 
     pub fn update_wish(db: &DidaDb, id: &str, input: UpdateWishInput) -> Result<Wish> {
@@ -387,68 +417,89 @@ impl EconomyRepo {
     pub fn lock_t3_wish(db: &DidaDb, wish_id: &str) -> Result<Wish> {
         let now = Utc::now().timestamp_millis();
         let device_id = db.device_id().to_string();
+        let mut next_hlc_val = db.peek_next_hlc();
+        let mut last_used_hlc: Option<i64> = None;
+        let mut alloc_hlc = || {
+            let h = next_hlc_val;
+            next_hlc_val += 1;
+            last_used_hlc = Some(h);
+            h
+        };
+        let wish = db.with_immediate_tx(|tx| {
+            Self::lock_t3_wish_in_tx(tx, &device_id, &mut alloc_hlc, wish_id, now)
+        })?;
+        if let Some(last) = last_used_hlc {
+            db.commit_hlc(last);
+        }
+        Ok(wish)
+    }
 
-        db.with_immediate_tx(|tx| {
-            let mut target = fetch_wish_row(tx, wish_id)?;
-            if target.deleted_at.is_some() {
-                return Err(DidaError::Validation(format!(
-                    "cannot lock deleted wish {wish_id}"
-                )));
-            }
-            if target.tier != WishTier::T3 {
-                return Err(DidaError::Validation(
-                    "only t3 wishes can be locked as dream goal".into(),
-                ));
-            }
-            if matches!(target.status, WishStatus::Redeemed | WishStatus::Archived) {
-                return Err(DidaError::Validation(format!(
-                    "cannot lock wish in status '{}'",
-                    target.status.as_str()
-                )));
-            }
+    fn lock_t3_wish_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: &mut impl FnMut() -> i64,
+        wish_id: &str,
+        now: i64,
+    ) -> Result<Wish> {
+        let mut target = fetch_wish_row(tx, wish_id)?;
+        if target.deleted_at.is_some() {
+            return Err(DidaError::Validation(format!(
+                "cannot lock deleted wish {wish_id}"
+            )));
+        }
+        if target.tier != WishTier::T3 {
+            return Err(DidaError::Validation(
+                "only t3 wishes can be locked as dream goal".into(),
+            ));
+        }
+        if matches!(target.status, WishStatus::Redeemed | WishStatus::Archived) {
+            return Err(DidaError::Validation(format!(
+                "cannot lock wish in status '{}'",
+                target.status.as_str()
+            )));
+        }
 
-            let hlc = db.next_hlc();
-            let prev_locked_ids: Vec<String> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM wishes
-                     WHERE status = 'locked_t3' AND deleted_at IS NULL AND id != ?1",
-                )?;
-                let rows = stmt
-                    .query_map([wish_id], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
+        let hlc = alloc_hlc();
+        let prev_locked_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM wishes
+                 WHERE status = 'locked_t3' AND deleted_at IS NULL AND id != ?1",
+            )?;
+            let rows = stmt
+                .query_map([wish_id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
 
-            for prev_id in prev_locked_ids {
-                tx.execute(
-                    "UPDATE wishes SET status = 'active', updated_at = ?1 WHERE id = ?2",
-                    params![now, prev_id],
-                )?;
-                let patch = json!({
-                    "status": WishStatus::Active.as_str(),
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(tx, &device_id, hlc, "wish", &prev_id, &patch)?;
-            }
+        for prev_id in prev_locked_ids {
+            tx.execute(
+                "UPDATE wishes SET status = 'active', updated_at = ?1 WHERE id = ?2",
+                params![now, prev_id],
+            )?;
+            let patch = json!({
+                "status": WishStatus::Active.as_str(),
+                "updated_at": now,
+            })
+            .to_string();
+            DidaDb::record_sync_op(tx, device_id, hlc, "wish", &prev_id, &patch)?;
+        }
 
-            if target.status != WishStatus::LockedT3 {
-                target.status = WishStatus::LockedT3;
-                target.updated_at = now;
-                tx.execute(
-                    "UPDATE wishes SET status = 'locked_t3', updated_at = ?1 WHERE id = ?2",
-                    params![now, wish_id],
-                )?;
-                let patch = json!({
-                    "status": WishStatus::LockedT3.as_str(),
-                    "updated_at": now,
-                })
-                .to_string();
-                DidaDb::record_sync_op(tx, &device_id, hlc, "wish", wish_id, &patch)?;
-            }
+        if target.status != WishStatus::LockedT3 {
+            target.status = WishStatus::LockedT3;
+            target.updated_at = now;
+            tx.execute(
+                "UPDATE wishes SET status = 'locked_t3', updated_at = ?1 WHERE id = ?2",
+                params![now, wish_id],
+            )?;
+            let patch = json!({
+                "status": WishStatus::LockedT3.as_str(),
+                "updated_at": now,
+            })
+            .to_string();
+            DidaDb::record_sync_op(tx, device_id, hlc, "wish", wish_id, &patch)?;
+        }
 
-            Ok(target)
-        })
+        Ok(target)
     }
 
     pub fn redeem_wish(db: &DidaDb, wish_id: &str) -> Result<WishRedeemResult> {

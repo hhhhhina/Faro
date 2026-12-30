@@ -720,6 +720,29 @@ pub fn record_settings_undo_batch(
     before_prefs: Option<AppPreferences>,
     before_reminders: Option<DeviceReminderSettings>,
 ) -> Result<String> {
+    db.with_immediate_tx(|tx| {
+        record_settings_undo_batch_in_tx(
+            tx,
+            source,
+            summary,
+            before_theme,
+            before_local,
+            before_prefs,
+            before_reminders,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_settings_undo_batch_in_tx(
+    tx: &Transaction<'_>,
+    source: &str,
+    summary: &str,
+    before_theme: Option<ThemeConfig>,
+    before_local: Option<LocalAppearanceConfig>,
+    before_prefs: Option<AppPreferences>,
+    before_reminders: Option<DeviceReminderSettings>,
+) -> Result<String> {
     let source = source.trim();
     if source.is_empty() {
         return Err(DidaError::Validation("batch source cannot be empty".into()));
@@ -740,15 +763,98 @@ pub fn record_settings_undo_batch(
         .map_err(|e| DidaError::Validation(format!("failed to serialize after snapshot: {e}")))?;
     let batch_id = Uuid::now_v7().to_string();
     let now = Utc::now().timestamp_millis();
-    db.with_immediate_tx(|tx| {
-        tx.execute(
-            "INSERT INTO batch_undo_logs (
-                batch_id, source, summary, before_json, after_json, undone_at, created_at, updated_at, deleted_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, NULL)",
-            params![batch_id, source, summary.trim(), before_json, after_json, now],
-        )?;
-        Ok(batch_id)
-    })
+    tx.execute(
+        "INSERT INTO batch_undo_logs (
+            batch_id, source, summary, before_json, after_json, undone_at, created_at, updated_at, deleted_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, NULL)",
+        params![batch_id, source, summary.trim(), before_json, after_json, now],
+    )?;
+    Ok(batch_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_create_task_with_subtasks(
+    db: &DidaDb,
+    parent_input: CreateTaskInput,
+    subtask_titles: Vec<String>,
+    source: &str,
+    summary: &str,
+    tz: &str,
+    cal: &HolidayCalendar,
+) -> Result<(String, String, Vec<String>)> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(DidaError::Validation("batch source cannot be empty".into()));
+    }
+    let _ = parse_tz(tz)?;
+
+    let device_id = db.device_id().to_string();
+    let mut conn = db.conn();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let mut next_hlc_val = db.peek_next_hlc();
+    let mut last_used_hlc: Option<i64> = None;
+    let mut alloc_hlc = || {
+        let h = next_hlc_val;
+        next_hlc_val += 1;
+        last_used_hlc = Some(h);
+        h
+    };
+
+    let mut tracker = SnapshotTracker::default();
+    let mut record_create = |input: CreateTaskInput| -> Result<crate::models::Task> {
+        tracker.record_tags_by_names_before(&tx, &input.tags)?;
+        let raw_tags = input.tags.clone();
+        let task = TaskRepo::create_in_tx(&tx, &device_id, &mut alloc_hlc, input)?;
+        tracker.touched_task_ids.insert(task.id.clone());
+        tracker.before_tasks.entry(task.id.clone()).or_insert(None);
+        tracker.record_task_tags_after(&tx, &task.id)?;
+        tracker.record_reminders_after(&tx, &task.id)?;
+        tracker.record_tags_by_names_after(&tx, &raw_tags)?;
+        if !task.is_all_day {
+            if let (Some(s), Some(e)) = (task.start_at, task.end_at) {
+                if e > s {
+                    let _ = detect_conflicts_with_conn(&tx, s, e, Some(&task.id), tz, cal)?;
+                }
+            }
+        }
+        Ok(task)
+    };
+
+    let parent = record_create(parent_input)?;
+    let mut subtask_ids = Vec::with_capacity(subtask_titles.len());
+    for (idx, st) in subtask_titles.into_iter().enumerate() {
+        let sub = record_create(CreateTaskInput {
+            title: st,
+            parent_task_id: Some(parent.id.clone()),
+            list_id: parent.list_id.clone(),
+            timezone: Some(tz.to_string()),
+            sort_order: idx as i64,
+            ..Default::default()
+        })?;
+        subtask_ids.push(sub.id);
+    }
+
+    let (before_snap, after_snap) = tracker.finalize(&tx)?;
+    let before_json = serde_json::to_string(&before_snap)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize before snapshot: {e}")))?;
+    let after_json = serde_json::to_string(&after_snap)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize after snapshot: {e}")))?;
+
+    let batch_id = Uuid::now_v7().to_string();
+    let now = Utc::now().timestamp_millis();
+    tx.execute(
+        "INSERT INTO batch_undo_logs (
+            batch_id, source, summary, before_json, after_json, undone_at, created_at, updated_at, deleted_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, NULL)",
+        params![batch_id, source, summary.trim(), before_json, after_json, now],
+    )?;
+
+    tx.commit()?;
+    if let Some(last) = last_used_hlc {
+        db.commit_hlc(last);
+    }
+    Ok((batch_id, parent.id, subtask_ids))
 }
 
 pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
