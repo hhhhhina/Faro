@@ -36,7 +36,10 @@ pub use io::{
 pub use ipc_protocol::{
     execute_ipc_command, CliEnvelope, IpcCommand, IpcExecOutcome, IpcExecRequest,
 };
-pub use mcp::handle_mcp_request;
+pub use mcp::{
+    handle_mcp_request, handle_mcp_request_with_meta, McpDispatchOutcome, McpHostOps,
+    NoopMcpHostOps,
+};
 pub use memory::{
     AgentMemory, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus, BriefTaskItem, FocusBrief,
     McpAccessConfig, McpPublicConfig, McpScope, MemoryRepo, ObjectiveFacts,
