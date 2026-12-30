@@ -298,7 +298,9 @@ fn handle_connection(
                     | IpcCommand::ImportTicktick { .. }
                     | IpcCommand::ImportIcs { .. }
                     | IpcCommand::TaskAttachPrep { .. }
+                    | IpcCommand::TaskDiagnose { .. }
                     | IpcCommand::TaskRestore { .. }
+                    | IpcCommand::DumpResolve { .. }
                     | IpcCommand::HabitCreate { .. }
                     | IpcCommand::HabitUpdate { .. }
                     | IpcCommand::HabitArchive { .. }
@@ -1279,6 +1281,89 @@ mod tests {
                 appearance_changed: true,
                 reminders_changed: true,
             }]
+        );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_v1_exec_task_diagnose_and_dump_resolve_set_reminders_changed() {
+        let ipc_path = temp_ipc_path("v1-reminders-changed");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
+        let signals_cb = Arc::clone(&signals_log);
+
+        let task = TaskRepo::create(&db, CreateTaskInput::title("拖延任务")).unwrap();
+        let dump = MemoryRepo::add_brain_dump(&db, "明天给设计发邮件", "test").unwrap();
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |sig| {
+                signals_cb.lock().unwrap().push(sig);
+            }),
+        )
+        .unwrap();
+
+        let diag_bytes = serde_json::to_vec(&IpcExecRequest {
+            command: IpcCommand::TaskDiagnose {
+                id: task.id,
+                action: dida_core::DiagnoseAction::MoveWaiting,
+                detail: Some("等待回复".into()),
+            },
+        })
+        .unwrap();
+        let (st_diag, body_diag) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&diag_bytes),
+        );
+        assert_eq!(st_diag, 200);
+        let env_diag: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body_diag).unwrap();
+        assert!(env_diag.ok, "unexpected TaskDiagnose envelope: {env_diag:?}");
+
+        let resolve_bytes = serde_json::to_vec(&IpcExecRequest {
+            command: IpcCommand::DumpResolve {
+                id: dump.id,
+                tasks: Some(vec![CreateTaskInput::title("给设计发邮件")]),
+                tz: "Asia/Shanghai".into(),
+                source_agent: Some("test-cli".into()),
+            },
+        })
+        .unwrap();
+        let (st_res, body_res) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&resolve_bytes),
+        );
+        assert_eq!(st_res, 200);
+        let env_res: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body_res).unwrap();
+        assert!(env_res.ok, "unexpected DumpResolve envelope: {env_res:?}");
+
+        let recorded = signals_log.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed: false,
+                    reminders_changed: true,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed: false,
+                    reminders_changed: true,
+                },
+            ]
         );
 
         drop(server);

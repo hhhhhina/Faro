@@ -2260,7 +2260,6 @@ fn write_custom_sound_atomic(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("failed to finalize custom sound file: {err}"));
     }
-    remove_custom_sound_files(sounds_dir, Some(&stored_filename));
     Ok(stored_filename)
 }
 
@@ -2287,11 +2286,26 @@ pub fn import_custom_sound_bytes(
         ));
     }
 
-    let stored_filename = write_custom_sound_atomic(sounds_dir, &ext, raw_bytes)?;
     let mut settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
-    settings.custom_sound_file = Some(stored_filename);
+    let previous_file = settings.custom_sound_file.clone();
+    let stored_filename = write_custom_sound_atomic(sounds_dir, &ext, raw_bytes)?;
+    settings.custom_sound_file = Some(stored_filename.clone());
     settings.custom_sound_name = Some(clean_name);
-    SettingsRepo::save_device_reminder_settings(db, &settings).map_err(err_to_string)
+    match SettingsRepo::save_device_reminder_settings(db, &settings) {
+        Ok(saved) => {
+            remove_custom_sound_files(sounds_dir, Some(&stored_filename));
+            Ok(saved)
+        }
+        Err(err) => {
+            if previous_file
+                .as_deref()
+                .is_none_or(|prev| !prev.eq_ignore_ascii_case(&stored_filename))
+            {
+                let _ = std::fs::remove_file(sounds_dir.join(&stored_filename));
+            }
+            Err(err_to_string(err))
+        }
+    }
 }
 
 pub fn import_custom_sound_from_disk_path(
@@ -3201,7 +3215,7 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, mp3_bytes);
 
-        // Importing a WAV replaces previous custom.mp3 cleanly
+        // Importing a WAV replaces previous custom.mp3 after DB commit
         let wav_bytes = b"RIFFtest-wav";
         let saved_wav = import_custom_sound_bytes(&sounds_dir, &db, "Bell.wav", wav_bytes).unwrap();
         assert_eq!(saved_wav.custom_sound_file.as_deref(), Some("custom.wav"));
@@ -3211,6 +3225,29 @@ mod tests {
             .unwrap()
             .expect("wav data url must exist");
         assert!(wav_url.starts_with("data:audio/wav;base64,"));
+
+        // Standalone write_custom_sound_atomic must NOT delete existing custom.* files
+        let standalone = write_custom_sound_atomic(&sounds_dir, "ogg", b"OggStest").unwrap();
+        assert_eq!(standalone, "custom.ogg");
+        assert!(sounds_dir.join("custom.wav").exists());
+        assert!(sounds_dir.join("custom.ogg").exists());
+
+        // DB save failure must keep existing custom.wav intact and remove orphan custom.flac
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_settings_update BEFORE UPDATE ON app_meta
+                 WHEN NEW.key = 'device_reminder_settings'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated settings write failure');
+                 END;",
+            )
+            .unwrap();
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "Broken.flac", b"fLaCtest").is_err());
+        assert!(sounds_dir.join("custom.wav").exists());
+        assert!(!sounds_dir.join("custom.flac").exists());
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_settings_update;")
+            .unwrap();
 
         // Clear removes file and resets Custom presets back to defaults
         let mut custom_cfg = saved_wav;
@@ -3224,6 +3261,7 @@ mod tests {
         assert_eq!(cleared.sound_preset, ReminderSoundPreset::ChimeSoft);
         assert_eq!(cleared.strong_sound_preset, ReminderSoundPreset::AlarmPulse);
         assert!(!sounds_dir.join("custom.wav").exists());
+        assert!(!sounds_dir.join("custom.ogg").exists());
         assert_eq!(read_custom_sound_data_url(&sounds_dir, &db).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&sounds_dir);
