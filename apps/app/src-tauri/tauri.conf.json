@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Faro · 澄屿",
         "width": 1240,
         "height": 820,

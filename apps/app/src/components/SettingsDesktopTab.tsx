@@ -831,7 +831,7 @@ export function SettingsDesktopTab() {
                     className="mt-0.5 text-[0.6875rem]"
                     style={{ color: "var(--text-tertiary)" }}
                   >
-                    登录 Windows 后自动驻留系统托盘
+                    登录 Windows 后直接静默驻留托盘（不拉起浏览器窗口，仅占约 3–6 MB）
                   </p>
                 </div>
                 <span

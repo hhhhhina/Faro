@@ -138,12 +138,19 @@
 
 ---
 
-## 当前版本验证快照（2026-12-30 · Faro M1–M6 全里程碑达成）
+### 4. 终版收尾优化（`--silent` 零浏览器自启、`FaroApp.exe`、7 日自动滚动备份）
+- **Windows 开机直接静默进托盘**：`tauri.conf.json` 主窗口设为 `"create": false`，仅在非 `--silent` / `--minimized` 启动时按需创建主窗口，并将 Windows 开机自启注册表写入 `"<exe>" --silent`、Toast AUMID 名称同步更新为 `Faro · 澄屿`。实机启动 `FaroApp.exe --silent` 验证：**WebView2 子进程数 = 0**，仅占 **Private 3.9 MB / 工作集 5.0 MB**，且 `POST /mcp`（12 工具）与 `faro.exe` CLI 即刻在线。
+- **正式产物命名与零清单警告**：桌面端二进制更名为 `FaroApp.exe`（规避 Windows 大小写不敏感与 CLI `faro.exe` 的覆盖冲突）；`crates/dida-cli` 拆出 `src/lib.rs` + `src/bin/{dida,faro}.rs`，彻底消除 Cargo 双 target 清单警告。
+- **每日本地自动滚动备份**：`dida-core` 新增 `run_auto_rolling_backup`，桌面端启动时后台静默原子落盘 `backups/faro-auto-YYYY-MM-DD.json`，自动仅保留最近 7 份快照（零 `sync_ops`、零 HLC 递增）。
+
+---
+
+## 当前版本验证快照（2026-12-30 · Faro M1–M6 全里程碑收官）
 
 - **前端**：`tsc --noEmit` 0 错误；Vitest **79 / 79** 通过（8 个测试套件）；`vite build` 通过。
-- **Rust（Release 模式全量验证）**：`dida-core` **119 / 119** + `dida-ffi` **8 / 8** + `dida-cli`（`dida` + `faro`）**16 / 16** + `dida-app --features custom-protocol` **34 / 34**（共 **256 项自动化检查全绿**，0 失败）。
+- **Rust（Release 模式全量验证）**：`dida-core` **120 / 120** + `dida-ffi` **8 / 8** + `dida-cli`（`dida` + `faro`）**16 / 16** + `dida-app --features custom-protocol` **35 / 35**（共 **258 项自动化检查全绿**，0 失败）。
 - **Windows 发行版实机采样**：
-  - 体积：`dida-app.exe`（**9.25 MB**）、`faro.exe` / `dida.exe`（**5.32 MB**）。
-  - 实机 E2E：`faro` CLI（`add` / `wish add` / `dump add` / `agent brief`）全回环通过。
-  - 关闭主窗口进静默托盘：WebView2 **6 → 0 进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / 工作集 **3.4 MB**；在 0-WebView2 静默态下直接调用宿主 `POST /mcp`（`tools/list` 12 工具 + `get_focus_brief`）2 次往返仅 **243 ms**。
-- **Android 发行版**：`app-universal-release.apk`（**12.81 MB**，稳控 $\le 13\text{ MB}$ 红线）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 与 **20 / 20** JNI 符号导出校验。
+  - 体积：`FaroApp.exe`（**9.27 MB**）、`faro.exe` / `dida.exe`（**5.34 MB**）。
+  - `--silent` 静默开机态：**WebView2 进程 = 0（0 MB）**，Rust 宿主 **Private 3.9 MB / 工作集 5.0 MB**，`POST /mcp`（12 工具）与 `faro.exe` CLI 即刻可用。
+  - 关闭主窗口进静默托盘：WebView2 **6 → 0 进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / 工作集 **3.4 MB**；静默态直接调宿主 `POST /mcp`（`tools/list` + `get_focus_brief`）2 次往返仅 **243 ms**。
+- **Android 发行版**：`Faro-HyperOS4-arm64-release.apk`（**12.83 MB**，稳控 $\le 13\text{ MB}$ 红线）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 与 **20 / 20** JNI 符号导出校验。

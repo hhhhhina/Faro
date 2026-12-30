@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -1788,6 +1789,74 @@ fn upsert_focus_session(
     Ok(true)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoBackupOutcome {
+    pub written: bool,
+    pub path: PathBuf,
+    pub pruned: usize,
+}
+
+const AUTO_BACKUP_PREFIX: &str = "faro-auto-";
+const AUTO_BACKUP_SUFFIX: &str = ".json";
+
+/// Writes at most one full JSON snapshot per calendar day (`faro-auto-YYYY-MM-DD.json`) atomically
+/// into `backup_dir` and retains only the newest `max_keep` auto-backups (default 7).
+/// Never mutates the database or emits `sync_ops`.
+pub fn run_auto_rolling_backup(
+    db: &DidaDb,
+    backup_dir: &Path,
+    today_date: &str,
+    max_keep: usize,
+) -> Result<AutoBackupOutcome> {
+    parse_date_strict("today_date", today_date)?;
+    std::fs::create_dir_all(backup_dir)?;
+
+    let target_name = format!("{AUTO_BACKUP_PREFIX}{today_date}{AUTO_BACKUP_SUFFIX}");
+    let target_path = backup_dir.join(&target_name);
+    let mut written = false;
+
+    if !target_path.exists() {
+        let payload = export_full_backup_json(db)?;
+        let tmp_path = backup_dir.join(format!(".{target_name}.{}.tmp", uuid::Uuid::now_v7()));
+        std::fs::write(&tmp_path, payload.as_bytes())?;
+        if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+        written = true;
+    }
+
+    let mut auto_files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(backup_dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(AUTO_BACKUP_PREFIX)
+            && name.ends_with(AUTO_BACKUP_SUFFIX)
+            && name.len() == AUTO_BACKUP_PREFIX.len() + 10 + AUTO_BACKUP_SUFFIX.len()
+        {
+            auto_files.push((name, entry.path()));
+        }
+    }
+    auto_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let keep = max_keep.max(1);
+    let mut pruned = 0usize;
+    if auto_files.len() > keep {
+        let remove_count = auto_files.len() - keep;
+        for (_, path) in auto_files.into_iter().take(remove_count) {
+            if std::fs::remove_file(&path).is_ok() {
+                pruned += 1;
+            }
+        }
+    }
+
+    Ok(AutoBackupOutcome {
+        written,
+        path: target_path,
+        pruned,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -2298,5 +2367,47 @@ mod tests {
             let parsed: serde_json::Value = serde_json::from_str(patch).unwrap();
             assert_eq!(parsed["deleted_at"], json!(*hlc));
         }
+    }
+
+    #[test]
+    fn auto_rolling_backup_writes_once_per_day_and_prunes_beyond_max_keep() {
+        let db = DidaDb::open_in_memory().unwrap();
+        TaskRepo::create(&db, CreateTaskInput::title("Auto backup task")).unwrap();
+        let hlc_before = db.current_hlc();
+
+        let dir = std::env::temp_dir().join(format!("faro-autobackup-{}", uuid::Uuid::now_v7()));
+        let first = run_auto_rolling_backup(&db, &dir, "2026-12-21", 3).unwrap();
+        assert!(first.written);
+        assert_eq!(first.pruned, 0);
+        assert!(first.path.exists());
+        assert_eq!(db.current_hlc(), hlc_before);
+
+        // Second call on same date is a clean no-op
+        let repeat = run_auto_rolling_backup(&db, &dir, "2026-12-21", 3).unwrap();
+        assert!(!repeat.written);
+        assert_eq!(repeat.pruned, 0);
+
+        // Add 3 more days -> oldest day (2026-12-21) pruned to keep max 3
+        assert!(run_auto_rolling_backup(&db, &dir, "2026-12-22", 3).unwrap().written);
+        assert!(run_auto_rolling_backup(&db, &dir, "2026-12-23", 3).unwrap().written);
+        let fourth = run_auto_rolling_backup(&db, &dir, "2026-12-24", 3).unwrap();
+        assert!(fourth.written);
+        assert_eq!(fourth.pruned, 1);
+
+        let mut remaining: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            vec![
+                "faro-auto-2026-12-22.json",
+                "faro-auto-2026-12-23.json",
+                "faro-auto-2026-12-24.json",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

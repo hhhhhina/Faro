@@ -101,7 +101,7 @@ mod imp {
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "DidaLike";
     const AUMID_KEY_PATH: &str = r"Software\Classes\AppUserModelId\com.didalike.app";
-    const AUMID_DISPLAY_NAME: &str = "DidaLike";
+    const AUMID_DISPLAY_NAME: &str = "Faro · 澄屿";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static REGISTER_AUMID: Once = Once::new();
 
@@ -181,7 +181,7 @@ mod imp {
         if enabled {
             let exe = std::env::current_exe()
                 .map_err(|err| format!("failed to resolve executable path: {err}"))?;
-            let command = format!("\"{}\"", exe.to_string_lossy());
+            let command = format!("\"{}\" --silent", exe.to_string_lossy());
             let value_w = to_wide(&command);
             let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, key_w.as_ptr(), &mut hkey) };
             if status != ERROR_SUCCESS {

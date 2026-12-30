@@ -5,11 +5,11 @@ edition.workspace = true
 
 [[bin]]
 name = "dida"
-path = "src/main.rs"
+path = "src/bin/dida.rs"
 
 [[bin]]
 name = "faro"
-path = "src/main.rs"
+path = "src/bin/faro.rs"
 
 [dependencies]
 dida-core = { path = "../dida-core" }

@@ -103,6 +103,18 @@ fn resolve_ipc_file_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("ipc.json"))
 }
 
+#[cfg(desktop)]
+pub fn should_start_silent_from_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| {
+        let a = arg.as_ref().trim();
+        a.eq_ignore_ascii_case("--silent") || a.eq_ignore_ascii_case("--minimized")
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -190,14 +202,50 @@ pub fn run() {
             #[cfg(desktop)]
             app.manage(IpcServerState(Mutex::new(Some(server))));
 
+            #[cfg(mobile)]
+            {
+                if app.get_webview_window("main").is_none() {
+                    tauri::WebviewWindowBuilder::new(
+                        app,
+                        "main",
+                        tauri::WebviewUrl::App("index.html".into()),
+                    )
+                    .build()?;
+                }
+            }
+
             #[cfg(desktop)]
             {
-                if let Some(main_win) = app.get_webview_window(windows::MAIN_WINDOW_LABEL) {
-                    windows::apply_main_backdrop_from_db(&main_win, &db);
+                if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
+                    eprintln!("[faro] warning: failed to initialize system tray: {err}");
                 }
 
-                if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
-                    eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
+                let start_silent = should_start_silent_from_args(std::env::args().skip(1));
+                if !start_silent {
+                    if let Err(err) = windows::ensure_main_window(app.handle()) {
+                        eprintln!("[faro] warning: failed to create main window: {err}");
+                    }
+                } else {
+                    desktop_win::trim_working_set();
+                }
+
+                if enable_daemons {
+                    if let Ok(backup_dir) = app_data_dir().map(|d| d.join("backups")) {
+                        let db_for_backup = Arc::clone(&db);
+                        let today_date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        let _ = std::thread::Builder::new()
+                            .name("faro-auto-backup".into())
+                            .spawn(move || {
+                                if let Err(err) = dida_core::run_auto_rolling_backup(
+                                    &db_for_backup,
+                                    &backup_dir,
+                                    &today_date,
+                                    7,
+                                ) {
+                                    eprintln!("[faro] warning: auto rolling backup failed: {err}");
+                                }
+                            });
+                    }
                 }
 
                 let worker = if enable_daemons {
@@ -409,5 +457,15 @@ mod custom_protocol_tests {
             widget_html.contains("<title>Faro") || widget_html.contains("<title>DidaLike Widget</title>"),
             "embedded widget.html should contain Faro or DidaLike Widget title"
         );
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn silent_startup_flag_detection_handles_silent_and_minimized() {
+        assert!(!crate::should_start_silent_from_args::<[&str; 0], &str>([]));
+        assert!(crate::should_start_silent_from_args(["--silent"]));
+        assert!(crate::should_start_silent_from_args(["--minimized"]));
+        assert!(crate::should_start_silent_from_args(["--foo", "--SILENT"]));
+        assert!(!crate::should_start_silent_from_args(["--verbose"]));
     }
 }

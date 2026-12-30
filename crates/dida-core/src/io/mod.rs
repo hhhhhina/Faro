@@ -17,7 +17,8 @@ use crate::models::TaskStatus;
 use crate::recurrence::{MonthlyMode, RecurrenceRule};
 
 pub use backup::{
-    export_full_backup_json, import_full_backup_json, BackupRestoreMode, BackupRestoreSummary,
+    export_full_backup_json, import_full_backup_json, run_auto_rolling_backup, AutoBackupOutcome,
+    BackupRestoreMode, BackupRestoreSummary,
 };
 pub use ics::{import_ics, preview_ics};
 pub use ticktick_csv::{import_ticktick_csv, preview_ticktick_csv};

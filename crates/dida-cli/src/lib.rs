@@ -85,7 +85,7 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
     0
 }
 
-fn main() {
+pub fn run_cli() {
     let raw_args: Vec<String> = std::env::args().collect();
     let json_hint = raw_args.iter().any(|a| a == "--json");
 
