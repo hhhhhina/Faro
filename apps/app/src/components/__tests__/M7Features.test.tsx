@@ -71,6 +71,10 @@ vi.mock("../../lib/api", async () => {
 
 import { App } from "../../App";
 import {
+  createDayFlipVariants,
+  createDayFoldShadowVariants,
+  createMonthSlideVariants,
+  createPageTransitionVariants,
   DeskCalendarFlip,
   getViewOrderIndex,
   resolveMotionProfile,
@@ -630,7 +634,7 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     });
   });
 
-  it("androidBridge exposes calendar permission & sync helpers and DeskCalendarFlip supports day/month variants", () => {
+  it("androidBridge exposes calendar permission & sync helpers and DeskCalendarFlip supports day/month variants", async () => {
     const bridge = makeBridge();
     window.DidaAndroidBridge = bridge;
 
@@ -642,6 +646,40 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
       { id: 9, displayName: "工作日程", accountName: "work@local", isPrimary: false },
     ]);
     expect(triggerAndroidCalendarSync()).toBe(true);
+
+    // Dynamic variant functions invert exit vectors when custom flips 1 -> -1
+    const smoothProfile = resolveMotionProfile("smooth");
+    const pageVars = createPageTransitionVariants(smoothProfile);
+    const pageExitFwd = (pageVars.exit as (dir: -1 | 1) => { x: number })(1);
+    const pageExitRev = (pageVars.exit as (dir: -1 | 1) => { x: number })(-1);
+    expect(pageExitFwd.x).toBeLessThan(0);
+    expect(pageExitRev.x).toBeGreaterThan(0);
+    expect(pageExitFwd.x).toBe(-pageExitRev.x);
+
+    const dayVars = createDayFlipVariants(smoothProfile);
+    const dayExitFwd = (dayVars.exit as (dir: -1 | 1) => { rotateX: number; y: number })(1);
+    const dayExitRev = (dayVars.exit as (dir: -1 | 1) => { rotateX: number; y: number })(-1);
+    expect(dayExitFwd.rotateX).toBe(-dayExitRev.rotateX);
+    expect(dayExitFwd.y).toBe(-dayExitRev.y);
+
+    const foldVars = createDayFoldShadowVariants(smoothProfile);
+    const foldExitFwd = (foldVars.exit as (dir: -1 | 1) => { rotate: number })(1);
+    const foldExitRev = (foldVars.exit as (dir: -1 | 1) => { rotate: number })(-1);
+    expect(foldExitFwd.rotate).toBe(0);
+    expect(foldExitRev.rotate).toBe(180);
+
+    const monthVars = createMonthSlideVariants(smoothProfile);
+    const monthExitFwd = (monthVars.exit as (dir: -1 | 1) => { x: number })(1);
+    const monthExitRev = (monthVars.exit as (dir: -1 | 1) => { x: number })(-1);
+    expect(monthExitFwd.x).toBeLessThan(0);
+    expect(monthExitRev.x).toBeGreaterThan(0);
+    expect(monthExitFwd.x).toBe(-monthExitRev.x);
+
+    const minimalVars = createPageTransitionVariants(resolveMotionProfile("minimal"));
+    const minimalExit = (minimalVars.exit as (dir: -1 | 1) => Record<string, unknown>)(-1);
+    expect(minimalExit.x).toBeUndefined();
+    expect(minimalExit.scale).toBeUndefined();
+    expect(minimalExit.opacity).toBe(0);
 
     const { rerender, container } = render(
       <DeskCalendarFlip flipKey="2026-12-30" direction={1} variant="day" animationLevel="vivid">
@@ -660,7 +698,9 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
         <div>Month Sheet</div>
       </DeskCalendarFlip>,
     );
-    expect(screen.getByText(/Sheet/)).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText("Month Sheet")).toBeTruthy();
+    });
   });
 
   it("api browser fallback and Tauri invoke parameter casing match commands.rs", async () => {

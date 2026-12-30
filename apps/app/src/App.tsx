@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
   Calendar,
@@ -25,6 +25,7 @@ import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
 import {
+  createPageTransitionVariants,
   getViewOrderIndex,
   resolveMotionProfile,
   SPRING_SNAPPY,
@@ -61,6 +62,15 @@ export function App() {
   const motionProfile = resolveMotionProfile(
     animationLevel,
     prefersReducedMotion,
+  );
+  const pageVariants = useMemo(
+    () => createPageTransitionVariants(motionProfile),
+    [
+      motionProfile.effectiveLevel,
+      motionProfile.pageOffsetPx,
+      motionProfile.pageScale,
+      motionProfile.exitDuration,
+    ],
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -412,41 +422,13 @@ export function App() {
             <AnimatePresence mode="wait" initial={false} custom={navDirection}>
               <motion.div
                 key={viewTransitionKey}
-                custom={navDirection}
                 data-testid="view-transition-stage"
                 data-animation-level={motionProfile.effectiveLevel}
                 data-nav-direction={navDirection}
-                initial={
-                  motionProfile.effectiveLevel === "minimal"
-                    ? { opacity: 0 }
-                    : {
-                        opacity: 0,
-                        x: navDirection * motionProfile.pageOffsetPx,
-                        scale: motionProfile.pageScale,
-                      }
-                }
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={
-                  motionProfile.effectiveLevel === "minimal"
-                    ? {
-                        opacity: 0,
-                        transition: {
-                          duration: motionProfile.exitDuration,
-                          ease: "easeOut",
-                        },
-                      }
-                    : {
-                        opacity: 0,
-                        x:
-                          -navDirection *
-                          Math.round(motionProfile.pageOffsetPx * 0.55),
-                        scale: motionProfile.pageScale,
-                        transition: {
-                          duration: motionProfile.exitDuration,
-                          ease: "easeIn",
-                        },
-                      }
-                }
+                variants={pageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
                 transition={motionProfile.transition}
                 className="flex min-h-0 flex-1 flex-col overflow-hidden"
               >
