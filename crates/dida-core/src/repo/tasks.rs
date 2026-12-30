@@ -11,8 +11,9 @@ use crate::error::{DidaError, Result};
 use crate::models::{
     CreateTaskInput, DiagnoseAction, Priority, Quadrant, ReminderMode, ResistanceLevel,
     TagWithCount, Task, TaskFilter, TaskReminder, TaskReminderInput, TaskStatus, TaskView,
-    UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    UpdateTaskInput,
 };
+use crate::settings::{SettingsRepo, MAX_REMINDER_MESSAGE_CHARS};
 
 pub struct TaskRepo;
 
@@ -47,6 +48,7 @@ impl TaskRepo {
                 "postpone_days cannot be negative".into(),
             ));
         }
+        let reminder_message = normalize_reminder_message(input.reminder_message)?;
         let normalized_tags = normalize_tags(&input.tags)?;
 
         let now = Utc::now().timestamp_millis();
@@ -73,14 +75,14 @@ impl TaskRepo {
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
                 completed_at, created_at, updated_at, deleted_at,
                 resistance_level, postpone_days, ice_broken, ice_broken_at,
-                micro_step_0, prep_draft_md, waiting_reason
+                micro_step_0, prep_draft_md, waiting_reason, reminder_message
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, 'todo', ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 NULL, ?18, ?18, NULL,
                 ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25
+                ?23, ?24, ?25, ?26
             )",
             params![
                 id,
@@ -108,6 +110,7 @@ impl TaskRepo {
                 input.micro_step_0,
                 input.prep_draft_md,
                 input.waiting_reason,
+                reminder_message,
             ],
         )?;
 
@@ -141,11 +144,19 @@ impl TaskRepo {
             "micro_step_0": input.micro_step_0,
             "prep_draft_md": input.prep_draft_md,
             "waiting_reason": input.waiting_reason,
+            "reminder_message": reminder_message,
         })
         .to_string();
         DidaDb::record_sync_op(tx, device_id, hlc, "task", &id, &patch)?;
 
         let tags = sync_task_tags(tx, device_id, hlc, &id, &normalized_tags, now)?;
+        let default_all_day_time = if input.is_all_day
+            && input.reminders.iter().any(|r| r.fixed_time.is_none())
+        {
+            SettingsRepo::load_preferences_with_conn(tx)?.default_all_day_reminder_time
+        } else {
+            String::new()
+        };
         let reminders = insert_reminders(
             tx,
             device_id,
@@ -153,6 +164,7 @@ impl TaskRepo {
             &id,
             &input.reminders,
             input.is_all_day,
+            &default_all_day_time,
             now,
         )?;
 
@@ -186,6 +198,7 @@ impl TaskRepo {
             micro_step_0: input.micro_step_0,
             prep_draft_md: input.prep_draft_md,
             waiting_reason: input.waiting_reason,
+            reminder_message,
             tags,
             reminders,
         })
@@ -371,6 +384,12 @@ impl TaskRepo {
             task.waiting_reason = waiting_reason;
         }
 
+        if let Some(reminder_message_opt) = input.reminder_message {
+            let normalized_msg = normalize_reminder_message(reminder_message_opt)?;
+            patch.insert("reminder_message".into(), json!(normalized_msg));
+            task.reminder_message = normalized_msg;
+        }
+
         let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
         if let Some(new_reminders) = input.reminders.as_deref() {
             for reminder in new_reminders {
@@ -411,8 +430,9 @@ impl TaskRepo {
                     micro_step_0 = ?21,
                     prep_draft_md = ?22,
                     waiting_reason = ?23,
-                    updated_at = ?24
-                 WHERE id = ?25",
+                    reminder_message = ?24,
+                    updated_at = ?25
+                 WHERE id = ?26",
                 params![
                     task.parent_task_id,
                     task.root_task_id,
@@ -437,6 +457,7 @@ impl TaskRepo {
                     task.micro_step_0,
                     task.prep_draft_md,
                     task.waiting_reason,
+                    task.reminder_message,
                     now,
                     id,
                 ],
@@ -467,6 +488,13 @@ impl TaskRepo {
         if let Some(new_reminders) = input.reminders {
             let hlc = hlc.expect("hlc allocated when reminders are updated");
             soft_delete_active_reminders(tx, device_id, hlc, id, now)?;
+            let default_all_day_time = if task.is_all_day
+                && new_reminders.iter().any(|r| r.fixed_time.is_none())
+            {
+                SettingsRepo::load_preferences_with_conn(tx)?.default_all_day_reminder_time
+            } else {
+                String::new()
+            };
             task.reminders = insert_reminders(
                 tx,
                 device_id,
@@ -474,12 +502,22 @@ impl TaskRepo {
                 id,
                 &new_reminders,
                 task.is_all_day,
+                &default_all_day_time,
                 now,
             )?;
         } else {
             if task.is_all_day && !old_is_all_day {
                 let hlc = hlc.expect("hlc allocated when is_all_day changes");
-                backfill_all_day_reminder_defaults(tx, device_id, hlc, id, now)?;
+                let default_all_day_time =
+                    SettingsRepo::load_preferences_with_conn(tx)?.default_all_day_reminder_time;
+                backfill_all_day_reminder_defaults(
+                    tx,
+                    device_id,
+                    hlc,
+                    id,
+                    &default_all_day_time,
+                    now,
+                )?;
             }
             task.reminders = load_reminders_for_task(tx, id)?;
         }
@@ -622,7 +660,7 @@ impl TaskRepo {
                 t.start_at, t.end_at, t.timezone, t.recurrence_rule_json, t.sort_order,
                 t.completed_at, t.created_at, t.updated_at, t.deleted_at,
                 t.resistance_level, t.postpone_days, t.ice_broken, t.ice_broken_at,
-                t.micro_step_0, t.prep_draft_md, t.waiting_reason
+                t.micro_step_0, t.prep_draft_md, t.waiting_reason, t.reminder_message
              FROM tasks t
              {where_sql}
              ORDER BY
@@ -1216,7 +1254,7 @@ fn fetch_task_row(conn: &Connection, id: &str) -> Result<Task> {
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
                 completed_at, created_at, updated_at, deleted_at,
                 resistance_level, postpone_days, ice_broken, ice_broken_at,
-                micro_step_0, prep_draft_md, waiting_reason
+                micro_step_0, prep_draft_md, waiting_reason, reminder_message
              FROM tasks
              WHERE id = ?1",
             [id],
@@ -1265,6 +1303,7 @@ fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Result<Task>> {
             micro_step_0: row.get(26)?,
             prep_draft_md: row.get(27)?,
             waiting_reason: row.get(28)?,
+            reminder_message: row.get(29)?,
             tags: Vec::new(),
             reminders: Vec::new(),
         })
@@ -1400,6 +1439,7 @@ fn insert_reminders(
     task_id: &str,
     inputs: &[TaskReminderInput],
     is_all_day: bool,
+    default_all_day_time: &str,
     now: i64,
 ) -> Result<Vec<TaskReminder>> {
     let mut created = Vec::with_capacity(inputs.len());
@@ -1407,7 +1447,7 @@ fn insert_reminders(
         let id = Uuid::now_v7().to_string();
         let resolved_fixed_time = match &item.fixed_time {
             Some(ft) => Some(ft.clone()),
-            None if is_all_day => Some(DEFAULT_ALL_DAY_REMINDER_TIME.to_string()),
+            None if is_all_day => Some(default_all_day_time.to_string()),
             None => None,
         };
         tx.execute(
@@ -1455,6 +1495,7 @@ fn backfill_all_day_reminder_defaults(
     device_id: &str,
     hlc: i64,
     task_id: &str,
+    default_all_day_time: &str,
     now: i64,
 ) -> Result<()> {
     let mut stmt = tx.prepare(
@@ -1469,16 +1510,32 @@ fn backfill_all_day_reminder_defaults(
     for reminder_id in ids {
         tx.execute(
             "UPDATE task_reminders SET fixed_time = ?1, updated_at = ?2 WHERE id = ?3",
-            params![DEFAULT_ALL_DAY_REMINDER_TIME, now, reminder_id],
+            params![default_all_day_time, now, reminder_id],
         )?;
         let patch = json!({
-            "fixed_time": DEFAULT_ALL_DAY_REMINDER_TIME,
+            "fixed_time": default_all_day_time,
             "updated_at": now,
         })
         .to_string();
         DidaDb::record_sync_op(tx, device_id, hlc, "task_reminder", &reminder_id, &patch)?;
     }
     Ok(())
+}
+
+fn normalize_reminder_message(raw: Option<String>) -> Result<Option<String>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_REMINDER_MESSAGE_CHARS {
+        return Err(DidaError::Validation(format!(
+            "reminder_message cannot exceed {MAX_REMINDER_MESSAGE_CHARS} chars"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn soft_delete_active_reminders(

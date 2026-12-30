@@ -12,6 +12,7 @@ use crate::io::strip_utf8_bom;
 use crate::models::{Priority, Quadrant, ReminderMode, ResistanceLevel, TaskStatus};
 use crate::recurrence::{parse_date_strict, OccurrenceStatus, RecurrenceRule};
 use crate::repo::{FocusMode, HabitFrequency, HabitSection};
+use crate::settings::{AppPreferences, APP_PREFERENCES_META_KEY, MAX_REMINDER_MESSAGE_CHARS};
 use crate::theme::{ThemeConfig, THEME_CONFIG_META_KEY};
 
 pub const BACKUP_SCHEMA_VERSION: u32 = 1;
@@ -60,6 +61,8 @@ struct BackupPayload {
     focus_sessions: Vec<FocusSessionRow>,
     #[serde(default)]
     theme_config: Option<ThemeConfig>,
+    #[serde(default)]
+    app_preferences: Option<AppPreferences>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +131,8 @@ struct TaskRow {
     prep_draft_md: Option<String>,
     #[serde(default)]
     waiting_reason: Option<String>,
+    #[serde(default)]
+    reminder_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,7 +281,7 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
                     start_at, end_at, timezone, recurrence_rule_json, sort_order,
                     completed_at, created_at, updated_at, deleted_at,
                     resistance_level, postpone_days, ice_broken, ice_broken_at,
-                    micro_step_0, prep_draft_md, waiting_reason
+                    micro_step_0, prep_draft_md, waiting_reason, reminder_message
              FROM tasks
              ORDER BY depth ASC, sort_order ASC, created_at ASC, id ASC",
         )?;
@@ -312,6 +317,7 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
                     micro_step_0: r.get(26)?,
                     prep_draft_md: r.get(27)?,
                     waiting_reason: r.get(28)?,
+                    reminder_message: r.get(29)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -504,6 +510,23 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
         })
         .transpose()?;
 
+    let raw_prefs: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+            [APP_PREFERENCES_META_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let app_preferences = raw_prefs
+        .map(|raw| {
+            serde_json::from_str::<AppPreferences>(&raw)
+                .map_err(|e| {
+                    DidaError::Validation(format!("corrupt app_preferences metadata: {e}"))
+                })?
+                .normalized()
+        })
+        .transpose()?;
+
     let payload = BackupPayload {
         schema_version: BACKUP_SCHEMA_VERSION,
         exported_at_ms: Utc::now().timestamp_millis(),
@@ -518,6 +541,7 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
         habit_logs,
         focus_sessions,
         theme_config,
+        app_preferences,
     };
 
     serde_json::to_string_pretty(&payload)
@@ -538,6 +562,11 @@ pub fn import_full_backup_json(
         .as_ref()
         .map(ThemeConfig::normalized)
         .transpose()?;
+    let normalized_prefs = payload
+        .app_preferences
+        .as_ref()
+        .map(AppPreferences::normalized)
+        .transpose()?;
 
     let now = Utc::now().timestamp_millis();
     let device_id = db.device_id().to_string();
@@ -555,7 +584,13 @@ pub fn import_full_backup_json(
         };
 
         if mode == BackupRestoreMode::Replace {
-            clear_synced_tables(tx, &device_id, &mut alloc_hlc, normalized_theme.is_none())?;
+            clear_synced_tables(
+                tx,
+                &device_id,
+                &mut alloc_hlc,
+                normalized_theme.is_none(),
+                normalized_prefs.is_none(),
+            )?;
         }
 
         let mut summary = BackupRestoreSummary {
@@ -650,6 +685,17 @@ pub fn import_full_backup_json(
             summary.theme_restored = true;
         }
 
+        if let Some(prefs) = normalized_prefs {
+            let hlc = alloc_hlc();
+            crate::settings::SettingsRepo::save_preferences_in_tx(
+                tx,
+                &device_id,
+                hlc,
+                &prefs,
+                now,
+            )?;
+        }
+
         if used_hlc {
             db.commit_hlc(next_hlc - 1);
         }
@@ -679,6 +725,14 @@ fn validate_backup(payload: &BackupPayload) -> Result<Vec<usize>> {
                 "backup task '{}' has negative postpone_days",
                 task.id
             )));
+        }
+        if let Some(msg) = task.reminder_message.as_deref() {
+            if msg.chars().count() > MAX_REMINDER_MESSAGE_CHARS {
+                return Err(DidaError::Validation(format!(
+                    "backup task '{}' reminder_message exceeds {MAX_REMINDER_MESSAGE_CHARS} chars",
+                    task.id
+                )));
+            }
         }
         if let Some(q) = task.quadrant_override {
             Quadrant::from_i64(q)?;
@@ -1004,6 +1058,7 @@ fn clear_synced_tables(
     device_id: &str,
     alloc_hlc: &mut impl FnMut() -> i64,
     clear_theme: bool,
+    clear_prefs: bool,
 ) -> Result<()> {
     for (entity_type, sql) in [
         (
@@ -1060,6 +1115,28 @@ fn clear_synced_tables(
         }
     }
 
+    if clear_prefs {
+        let has_active_prefs: Option<String> = tx
+            .query_row(
+                "SELECT key FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+                [APP_PREFERENCES_META_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has_active_prefs.is_some() {
+            let hlc = alloc_hlc();
+            let patch = json!({ "deleted_at": hlc }).to_string();
+            DidaDb::record_sync_op(
+                tx,
+                device_id,
+                hlc,
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                &patch,
+            )?;
+        }
+    }
+
     tx.execute_batch(
         "DELETE FROM task_tags;
          DELETE FROM task_reminders;
@@ -1077,6 +1154,12 @@ fn clear_synced_tables(
         tx.execute(
             "DELETE FROM app_meta WHERE key = ?1",
             [THEME_CONFIG_META_KEY],
+        )?;
+    }
+    if clear_prefs {
+        tx.execute(
+            "DELETE FROM app_meta WHERE key = ?1",
+            [APP_PREFERENCES_META_KEY],
         )?;
     }
     Ok(())
@@ -1230,14 +1313,14 @@ fn upsert_task(
             start_at, end_at, timezone, recurrence_rule_json, sort_order,
             completed_at, created_at, updated_at, deleted_at,
             resistance_level, postpone_days, ice_broken, ice_broken_at,
-            micro_step_0, prep_draft_md, waiting_reason
+            micro_step_0, prep_draft_md, waiting_reason, reminder_message
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
             ?19, ?20, ?21, ?22,
             ?23, ?24, ?25, ?26,
-            ?27, ?28, ?29
+            ?27, ?28, ?29, ?30
         )
         ON CONFLICT(id) DO UPDATE SET
             parent_task_id = excluded.parent_task_id,
@@ -1267,7 +1350,8 @@ fn upsert_task(
             ice_broken_at = excluded.ice_broken_at,
             micro_step_0 = excluded.micro_step_0,
             prep_draft_md = excluded.prep_draft_md,
-            waiting_reason = excluded.waiting_reason",
+            waiting_reason = excluded.waiting_reason,
+            reminder_message = excluded.reminder_message",
         params![
             row.id,
             row.parent_task_id,
@@ -1297,7 +1381,8 @@ fn upsert_task(
             row.ice_broken_at,
             row.micro_step_0,
             row.prep_draft_md,
-            row.waiting_reason
+            row.waiting_reason,
+            row.reminder_message
         ],
     )?;
     let patch = json!({
@@ -1330,6 +1415,7 @@ fn upsert_task(
         "micro_step_0": row.micro_step_0,
         "prep_draft_md": row.prep_draft_md,
         "waiting_reason": row.waiting_reason,
+        "reminder_message": row.reminder_message,
     })
     .to_string();
     DidaDb::record_sync_op(tx, device_id, hlc, "task", &row.id, &patch)?;
@@ -1911,6 +1997,7 @@ mod tests {
                     fixed_time: Some("09:00".into()),
                     mode: ReminderMode::Strong,
                 }],
+                reminder_message: Some("带好年度 OKR 表格".into()),
                 ..Default::default()
             },
         )
@@ -1977,6 +2064,12 @@ mod tests {
             ..ThemeConfig::default()
         };
         ThemeRepo::save_theme(&src, &theme).unwrap();
+        let prefs = crate::settings::AppPreferences {
+            default_focus_minutes: 35,
+            default_all_day_reminder_time: "08:15".into(),
+            ..crate::settings::AppPreferences::default()
+        };
+        crate::settings::SettingsRepo::save_preferences(&src, &prefs).unwrap();
 
         let mut src_widgets = BTreeMap::new();
         src_widgets.insert(
@@ -2049,6 +2142,7 @@ mod tests {
         assert_eq!(dst.device_id(), dst_device_id);
         assert_eq!(ThemeRepo::load_local_appearance(&dst).unwrap(), dst_local);
         assert_eq!(ThemeRepo::load_theme(&dst).unwrap(), theme);
+        assert_eq!(crate::settings::SettingsRepo::load_preferences(&dst).unwrap(), prefs);
         assert!(TaskRepo::get(&dst, &stale.id).is_err());
 
         // All synced entities restored intact.
@@ -2068,6 +2162,10 @@ mod tests {
         assert_eq!(restored_parent.tags, vec!["Q4".to_string(), "规划".to_string()]);
         assert_eq!(restored_parent.reminders.len(), 1);
         assert_eq!(restored_parent.reminders[0].mode, ReminderMode::Strong);
+        assert_eq!(
+            restored_parent.reminder_message.as_deref(),
+            Some("带好年度 OKR 表格")
+        );
 
         let restored_child = TaskRepo::get(&dst, &child.id).unwrap();
         assert_eq!(
@@ -2308,7 +2406,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_ver, "6");
+        assert_eq!(schema_ver, "7");
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
         let fire_count: i64 = db
             .conn()

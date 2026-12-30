@@ -13,6 +13,7 @@ pub mod planning;
 pub mod recurrence;
 pub mod reminders;
 pub mod repo;
+pub mod settings;
 pub mod sync;
 pub mod theme;
 
@@ -63,6 +64,12 @@ pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
     DEFAULT_MIN_PERSIST_SEC,
+};
+pub use settings::{
+    render_reminder_text, AnimationLevel, AppPreferences, CalendarDefaultMode, DeskCalendarMode,
+    DeviceReminderSettings, ReminderSoundPreset, ReminderTemplateContext, SettingsRepo,
+    APP_PREFERENCES_META_KEY, DESKTOP_EXE_PATH_META_KEY, DEVICE_REMINDER_SETTINGS_META_KEY,
+    MAX_CUSTOM_SOUND_BYTES, MAX_REMINDER_MESSAGE_CHARS,
 };
 pub use sync::{
     constant_time_eq, derive_pairing_key, discover_lan_hosts, generate_random_hex,

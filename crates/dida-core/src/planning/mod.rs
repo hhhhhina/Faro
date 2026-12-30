@@ -12,6 +12,8 @@ use crate::error::{DidaError, Result};
 use crate::models::{TaskFilter, TaskStatus};
 use crate::recurrence::{HolidayCalendar, OccurrenceStatus, ProjectedOccurrence, RecurrenceEngine};
 use crate::repo::{FocusRepo, FocusSession, HabitRepo, HabitStatusItem, TaskRepo};
+use crate::settings::{AppPreferences, DeviceReminderSettings};
+use crate::theme::{LocalAppearanceConfig, ThemeConfig};
 
 pub use batch::{BatchOp, BatchResult, BatchUndoEntry, UndoSummary};
 pub use conflicts::ConflictInfo;
@@ -226,6 +228,27 @@ impl PlanningEngine {
         cal: &HolidayCalendar,
     ) -> Result<BatchResult> {
         batch::execute_batch(db, ops, source, summary, dry_run, strict, tz, cal)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_settings_undo_batch(
+        db: &DidaDb,
+        source: &str,
+        summary: &str,
+        before_theme: Option<ThemeConfig>,
+        before_local: Option<LocalAppearanceConfig>,
+        before_prefs: Option<AppPreferences>,
+        before_reminders: Option<DeviceReminderSettings>,
+    ) -> Result<String> {
+        batch::record_settings_undo_batch(
+            db,
+            source,
+            summary,
+            before_theme,
+            before_local,
+            before_prefs,
+            before_reminders,
+        )
     }
 
     pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {

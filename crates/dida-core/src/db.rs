@@ -11,13 +11,14 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_m2_indexes_and_reminders.sql");
 const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_m3_sync_engine.sql");
 const MIGRATION_0004_SQL: &str = include_str!("migrations/0004_m4_reminder_escalation.sql");
 const MIGRATION_0005_SQL: &str = include_str!("migrations/0005_m5_icebreaker_and_economy.sql");
 const MIGRATION_0006_SQL: &str = include_str!("migrations/0006_m6_memory_and_brain_dump.sql");
+const MIGRATION_0007_SQL: &str = include_str!("migrations/0007_m7_task_reminder_message.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -106,6 +107,9 @@ impl DidaDb {
             }
             if current_version < 6 {
                 tx.execute_batch(MIGRATION_0006_SQL)?;
+            }
+            if current_version < 7 {
+                tx.execute_batch(MIGRATION_0007_SQL)?;
             }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
@@ -386,7 +390,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "6");
+        assert_eq!(schema_version, "7");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -612,7 +616,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "6");
+        assert_eq!(ver, "7");
         for table in [
             "sync_field_clocks",
             "sync_paired_devices",
@@ -699,7 +703,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "6");
+        assert_eq!(ver, "7");
 
         let read_clock = |field: &str| -> (i64, String) {
             db.conn()
@@ -765,7 +769,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "6");
+        assert_eq!(ver, "7");
         let snooze_count: i64 = db
             .conn()
             .query_row(
@@ -834,7 +838,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "6");
+        assert_eq!(ver, "7");
 
         for table in ["wishes", "reward_ledger", "agent_memories", "brain_dump_queue"] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
@@ -874,28 +878,38 @@ mod tests {
         assert_eq!(micro_step_0, None);
         assert_eq!(prep_draft_md, None);
         assert_eq!(waiting_reason, None);
+        let reminder_message: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT reminder_message FROM tasks WHERE id = 't-legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reminder_message, None);
 
         db.conn()
             .execute(
-                "UPDATE tasks SET resistance_level = 'l3', postpone_days = 2, ice_broken = 1 WHERE id = 't-legacy'",
+                "UPDATE tasks SET resistance_level = 'l3', postpone_days = 2, ice_broken = 1, reminder_message = '带好证件' WHERE id = 't-legacy'",
                 [],
             )
             .unwrap();
         drop(db);
 
-        // Re-opening is idempotent and preserves M5/M6 column values.
+        // Re-opening is idempotent and preserves M5/M6/M7 column values.
         let db2 = DidaDb::open(&db_path).unwrap();
-        let (res_lvl2, postpone2, ice2): (String, i64, i64) = db2
+        let (res_lvl2, postpone2, ice2, rem_msg2): (String, i64, i64, Option<String>) = db2
             .conn()
             .query_row(
-                "SELECT resistance_level, postpone_days, ice_broken FROM tasks WHERE id = 't-legacy'",
+                "SELECT resistance_level, postpone_days, ice_broken, reminder_message FROM tasks WHERE id = 't-legacy'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
         assert_eq!(res_lvl2, "l3");
         assert_eq!(postpone2, 2);
         assert_eq!(ice2, 1);
+        assert_eq!(rem_msg2.as_deref(), Some("带好证件"));
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }

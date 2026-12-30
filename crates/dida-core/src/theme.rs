@@ -412,30 +412,41 @@ impl ThemeRepo {
 
     pub fn save_theme(db: &DidaDb, config: &ThemeConfig) -> Result<ThemeConfig> {
         let normalized = config.normalized()?;
-        let serialized = serde_json::to_string(&normalized)
-            .map_err(|err| DidaError::Validation(format!("failed to serialize theme: {err}")))?;
         let now = Utc::now().timestamp_millis();
 
         db.with_immediate_tx(|tx| {
             let hlc = db.next_hlc();
-            upsert_meta(tx, THEME_CONFIG_META_KEY, &serialized, now)?;
-            let patch = json!({
-                "key": THEME_CONFIG_META_KEY,
-                "value": serialized,
-                "updated_at": now,
-                "deleted_at": serde_json::Value::Null,
-            })
-            .to_string();
-            DidaDb::record_sync_op(
-                tx,
-                db.device_id(),
-                hlc,
-                "app_meta",
-                THEME_CONFIG_META_KEY,
-                &patch,
-            )?;
-            Ok(normalized)
+            Self::save_theme_in_tx(tx, db.device_id(), hlc, &normalized, now)
         })
+    }
+
+    pub(crate) fn save_theme_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        hlc: i64,
+        config: &ThemeConfig,
+        now: i64,
+    ) -> Result<ThemeConfig> {
+        let normalized = config.normalized()?;
+        let serialized = serde_json::to_string(&normalized)
+            .map_err(|err| DidaError::Validation(format!("failed to serialize theme: {err}")))?;
+        upsert_meta(tx, THEME_CONFIG_META_KEY, &serialized, now)?;
+        let patch = json!({
+            "key": THEME_CONFIG_META_KEY,
+            "value": serialized,
+            "updated_at": now,
+            "deleted_at": serde_json::Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(
+            tx,
+            device_id,
+            hlc,
+            "app_meta",
+            THEME_CONFIG_META_KEY,
+            &patch,
+        )?;
+        Ok(normalized)
     }
 
     pub fn load_local_appearance(db: &DidaDb) -> Result<LocalAppearanceConfig> {
@@ -450,16 +461,26 @@ impl ThemeRepo {
         config: &LocalAppearanceConfig,
     ) -> Result<LocalAppearanceConfig> {
         let normalized = config.normalized()?;
-        let serialized = serde_json::to_string(&normalized).map_err(|err| {
-            DidaError::Validation(format!("failed to serialize local appearance: {err}"))
-        })?;
         let now = Utc::now().timestamp_millis();
 
         db.with_immediate_tx(|tx| {
             // Device-local appearance must never emit sync_ops or allocate HLCs.
-            upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, &serialized, now)?;
-            Ok(normalized)
+            Self::save_local_appearance_in_tx(tx, &normalized, now)
         })
+    }
+
+    pub(crate) fn save_local_appearance_in_tx(
+        tx: &Transaction<'_>,
+        config: &LocalAppearanceConfig,
+        now: i64,
+    ) -> Result<LocalAppearanceConfig> {
+        let normalized = config.normalized()?;
+        let serialized = serde_json::to_string(&normalized).map_err(|err| {
+            DidaError::Validation(format!("failed to serialize local appearance: {err}"))
+        })?;
+        // Device-local appearance must never emit sync_ops or allocate HLCs.
+        upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, &serialized, now)?;
+        Ok(normalized)
     }
 }
 
@@ -476,14 +497,14 @@ fn validate_hex_color(color: &str) -> Result<String> {
     }
 }
 
-fn validate_finite_and_clamp(value: f64, min: f64, max: f64, field: &str) -> Result<f64> {
+pub(crate) fn validate_finite_and_clamp(value: f64, min: f64, max: f64, field: &str) -> Result<f64> {
     if !value.is_finite() {
         return Err(DidaError::Validation(format!("{field} must be finite")));
     }
     Ok(value.clamp(min, max))
 }
 
-fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<T>> {
+pub(crate) fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<T>> {
     let raw: Option<String> = db
         .conn()
         .query_row(
@@ -499,7 +520,7 @@ fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<
     .transpose()
 }
 
-fn upsert_meta(tx: &Transaction<'_>, key: &str, value: &str, now: i64) -> Result<()> {
+pub(crate) fn upsert_meta(tx: &Transaction<'_>, key: &str, value: &str, now: i64) -> Result<()> {
     tx.execute(
         "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
          VALUES (?1, ?2, ?3, ?3, NULL)

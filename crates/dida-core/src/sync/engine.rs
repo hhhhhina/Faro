@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::db::{upsert_field_clock, DidaDb};
 use crate::error::Result;
+use crate::settings::APP_PREFERENCES_META_KEY;
 use crate::theme::THEME_CONFIG_META_KEY;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +165,7 @@ const TASK_SPEC: EntitySpec = EntitySpec {
         ColSpec { name: "micro_step_0", kind: ColKind::Text, nullable: true, is_pk: false },
         ColSpec { name: "prep_draft_md", kind: ColKind::Text, nullable: true, is_pk: false },
         ColSpec { name: "waiting_reason", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "reminder_message", kind: ColKind::Text, nullable: true, is_pk: false },
     ],
 };
 
@@ -671,15 +673,20 @@ fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome>
         return Ok(OpOutcome::Rejected);
     };
 
-    // Strict app_meta whitelist: only theme_config may arrive over sync.
-    // Device-local keys (local_appearance_config, sync_webdav_config, device_reminder_policy,
-    // mcp_access_config, ai_provider_config, sync_vault_key, device_id) are always rejected.
+    // Strict app_meta whitelist: only theme_config and app_preferences may arrive over sync.
+    // Device-local keys (local_appearance_config, device_reminder_settings, desktop_exe_path,
+    // sync_webdav_config, device_reminder_policy, mcp_access_config, ai_provider_config,
+    // sync_vault_key, device_id) are always rejected.
     if op.entity_type == "app_meta" {
-        if op.entity_id != THEME_CONFIG_META_KEY {
+        let allowed = matches!(
+            op.entity_id.as_str(),
+            THEME_CONFIG_META_KEY | APP_PREFERENCES_META_KEY
+        );
+        if !allowed {
             return Ok(OpOutcome::Rejected);
         }
         if let Some(key_val) = patch.get("key") {
-            if key_val.as_str() != Some(THEME_CONFIG_META_KEY) {
+            if key_val.as_str() != Some(op.entity_id.as_str()) {
                 return Ok(OpOutcome::Rejected);
             }
         }
@@ -2797,5 +2804,67 @@ mod tests {
             .unwrap()
             .api_key
             .is_empty());
+    }
+
+    #[test]
+    fn app_meta_whitelist_allows_app_preferences_and_rejects_device_local_keys() {
+        use crate::settings::{
+            AppPreferences, SettingsRepo, APP_PREFERENCES_META_KEY, DESKTOP_EXE_PATH_META_KEY,
+            DEVICE_REMINDER_SETTINGS_META_KEY,
+        };
+        use crate::theme::LOCAL_APPEARANCE_META_KEY;
+
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+
+        let prefs = AppPreferences {
+            default_focus_minutes: 40,
+            default_all_day_reminder_time: "07:45".into(),
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db_a, &prefs).unwrap();
+        let (ops, _) = SyncEngine::list_ops_since(&db_a, 0, 100).unwrap();
+        let rep = SyncEngine::apply_remote_ops(&db_b, &ops).unwrap();
+        assert_eq!(rep.applied, 1);
+        assert_eq!(rep.rejected_ops, 0);
+        assert_eq!(SettingsRepo::load_preferences(&db_b).unwrap(), prefs);
+
+        let blocked_ops = vec![
+            mk_op(
+                "op-block-rem-settings",
+                "dev-a",
+                "app_meta",
+                DEVICE_REMINDER_SETTINGS_META_KEY,
+                json!({ "key": DEVICE_REMINDER_SETTINGS_META_KEY, "value": "{}", "updated_at": 9000 }),
+                9000,
+            ),
+            mk_op(
+                "op-block-local-app",
+                "dev-a",
+                "app_meta",
+                LOCAL_APPEARANCE_META_KEY,
+                json!({ "key": LOCAL_APPEARANCE_META_KEY, "value": "{}", "updated_at": 9001 }),
+                9001,
+            ),
+            mk_op(
+                "op-block-exe",
+                "dev-a",
+                "app_meta",
+                DESKTOP_EXE_PATH_META_KEY,
+                json!({ "key": DESKTOP_EXE_PATH_META_KEY, "value": "\"C:\\\\evil.exe\"", "updated_at": 9002 }),
+                9002,
+            ),
+            mk_op(
+                "op-block-mismatch",
+                "dev-a",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({ "key": LOCAL_APPEARANCE_META_KEY, "value": "{}", "updated_at": 9003 }),
+                9003,
+            ),
+        ];
+        let rep2 = SyncEngine::apply_remote_ops(&db_b, &blocked_ops).unwrap();
+        assert_eq!(rep2.applied, 0);
+        assert_eq!(rep2.rejected_ops, 4);
     }
 }
