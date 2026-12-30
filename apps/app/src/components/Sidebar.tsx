@@ -233,9 +233,9 @@ export function Sidebar({
           data-sidebar-mode={sidebarMode}
           className={`flex flex-col ${
             isCapsule
-              ? "sidebar-capsule-dock h-full max-h-[620px] w-[58px] items-center py-3"
+              ? "sidebar-capsule-dock h-full max-h-[620px] w-[60px] items-center px-0 py-3"
               : isCompact
-                ? "glass-surface h-full w-[62px] border-y-0 border-l-0 py-2"
+                ? "glass-surface h-full w-[62px] items-center border-y-0 border-l-0 px-0 py-2.5"
                 : "glass-surface h-full w-[204px] border-y-0 border-l-0"
           }`}
         >
@@ -244,8 +244,8 @@ export function Sidebar({
             data-tauri-drag-region={androidMode ? undefined : true}
             className={`flex shrink-0 items-center ${
               isCompact
-                ? "flex-col gap-2 px-1 pb-2 pt-1"
-                : "h-11 justify-between px-3"
+                ? "w-full justify-center pb-2.5 pt-0.5"
+                : "h-11 w-full justify-between px-3"
             }`}
           >
             <div
@@ -253,7 +253,9 @@ export function Sidebar({
               className="flex items-center gap-2"
             >
               <span
-                className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-xs font-bold text-white shadow-sm"
+                className={`inline-flex items-center justify-center font-bold text-white shadow-sm ${
+                  isCompact ? "h-8 w-8 rounded-xl text-xs" : "h-6 w-6 rounded-lg text-xs"
+                }`}
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 D
@@ -296,13 +298,19 @@ export function Sidebar({
 
           {/* Primary & Utility Navigation */}
           <div
-            className={`custom-scrollbar flex flex-1 flex-col overflow-y-auto ${
-              isCompact ? "items-center gap-1.5 px-1.5 py-2" : "px-2.5 pb-3 pt-1"
+            className={`flex flex-1 flex-col overflow-y-auto ${
+              isCompact
+                ? "w-full items-center gap-1.5 px-0 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                : "custom-scrollbar w-full px-2.5 pb-3 pt-1"
             }`}
           >
             <nav
               aria-label="主导航"
-              className={isCompact ? "flex flex-col items-center gap-1.5" : "space-y-1"}
+              className={
+                isCompact
+                  ? "flex w-full flex-col items-center gap-1.5"
+                  : "space-y-1"
+              }
             >
               {renderNavItems(
                 primaryItems,
@@ -313,15 +321,22 @@ export function Sidebar({
               )}
             </nav>
 
+            {isCompact && (
+              <div
+                aria-hidden="true"
+                className="my-2 h-px w-6 shrink-0"
+                style={{ backgroundColor: "var(--border-subtle)" }}
+              />
+            )}
+
             <div
               className={
                 isCompact
-                  ? "mt-3 flex flex-col items-center gap-1.5 pt-3"
+                  ? "flex w-full flex-col items-center gap-1.5"
                   : "mt-4 space-y-1 pt-3"
               }
               style={{
-                borderTop: "1px solid var(--border-subtle)",
-                width: isCompact ? "32px" : undefined,
+                borderTop: isCompact ? "none" : "1px solid var(--border-subtle)",
               }}
             >
               {renderNavItems(
@@ -338,8 +353,8 @@ export function Sidebar({
           <div
             className={`flex shrink-0 ${
               isCompact
-                ? "flex-col items-center gap-1.5 px-1 pt-2"
-                : "items-center justify-between gap-1.5 px-2.5 py-2.5"
+                ? "w-full flex-col items-center gap-1.5 px-0 pt-2"
+                : "w-full items-center justify-between gap-1.5 px-2.5 py-2.5"
             }`}
             style={{
               borderTop: isCapsule ? "none" : "1px solid var(--border-subtle)",

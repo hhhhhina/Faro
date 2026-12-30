@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type MouseEvent } from "react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   BellRing,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Database,
   Download,
   Image as ImageIcon,
+  LayoutGrid,
   Monitor,
   Moon,
   Palette,
   PanelLeft,
-  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -34,17 +36,17 @@ import { SettingsBackupTab } from "./SettingsBackupTab";
 import { SettingsDesktopTab } from "./SettingsDesktopTab";
 import { SettingsSyncTab } from "./SettingsSyncTab";
 
-type SettingsTabId = "appearance" | "desktop" | "sync" | "backup";
+type SettingsTabId = "appearance" | "desktop" | "data";
 
 const SETTINGS_TABS: Array<{
   id: SettingsTabId;
   label: string;
+  subtitle: string;
   icon: typeof Palette;
 }> = [
-  { id: "appearance", label: "外观", icon: Palette },
-  { id: "desktop", label: "桌面与提醒", icon: BellRing },
-  { id: "sync", label: "同步", icon: RefreshCw },
-  { id: "backup", label: "导入与备份", icon: Database },
+  { id: "appearance", label: "外观", subtitle: "材质、氛围与字号", icon: Palette },
+  { id: "desktop", label: "桌面与提醒", subtitle: "胶囊浮窗与策略", icon: BellRing },
+  { id: "data", label: "数据与同步", subtitle: "多端同步与备份", icon: Database },
 ];
 
 export interface SettingsAppearanceModalProps {
@@ -83,11 +85,23 @@ const GLASS_STYLE_OPTIONS: Array<{ value: GlassStyle; label: string }> = [
   { value: "frosted", label: "柔和毛玻璃" },
 ];
 
-const AMBIENT_MODE_OPTIONS: Array<{ value: AmbientMode; label: string }> = [
-  { value: "silk", label: "丝绸流光" },
-  { value: "glow", label: "柔和微光" },
-  { value: "minimal", label: "极简纯色" },
+const AMBIENT_MODE_OPTIONS: Array<{
+  value: AmbientMode;
+  label: string;
+  desc: string;
+}> = [
+  { value: "silk", label: "丝绸流光", desc: "柔和光团缓流" },
+  { value: "aurora", label: "极光纱幕", desc: "倾斜流动极光" },
+  { value: "dots", label: "静谧点阵", desc: "微点纸感聚光" },
+  { value: "minimal", label: "极简纯色", desc: "零动效纯玻璃" },
 ];
+
+const AMBIENT_LABEL: Record<AmbientMode, string> = {
+  silk: "丝绸流光",
+  aurora: "极光纱幕",
+  dots: "静谧点阵",
+  minimal: "极简纯色",
+};
 
 const SIDEBAR_MODE_OPTIONS: Array<{ value: SidebarMode; label: string }> = [
   { value: "expanded", label: "展开" },
@@ -105,21 +119,28 @@ const MODULE_TOGGLES: Array<{
     key: "eisenhower",
     label: "四象限",
     viewKey: "eisenhower",
-    description: "按重要紧急程度矩阵管理任务",
+    description: "重要紧急矩阵管理",
   },
   {
     key: "habits",
     label: "习惯打卡",
     viewKey: "habits",
-    description: "独立于任务的温和节律打卡板",
+    description: "任务页右侧独立栏",
   },
   {
     key: "pomodoro",
     label: "番茄专注",
     viewKey: "pomodoro",
-    description: "倒计时与正计时心流专注记录",
+    description: "倒计时与心流统计",
   },
 ];
+
+function normalizeAmbient(raw: string | undefined): AmbientMode {
+  if (raw === "aurora" || raw === "glow") return "aurora";
+  if (raw === "dots") return "dots";
+  if (raw === "minimal") return "minimal";
+  return "silk";
+}
 
 export function SettingsAppearanceModal({
   open: controlledOpen,
@@ -146,6 +167,7 @@ export function SettingsAppearanceModal({
   const [wallpaperDraft, setWallpaperDraft] = useState(
     localAppearance.background_image_path ?? "",
   );
+  const [themeJsonOpen, setThemeJsonOpen] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
@@ -180,7 +202,7 @@ export function SettingsAppearanceModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, handleClose]);
 
-  if (!isOpen) return null;
+  const currentAmbient = normalizeAmbient(theme.ambient_mode);
 
   function commitWallpaper(nextPath: string) {
     const trimmed = nextPath.trim();
@@ -227,7 +249,7 @@ export function SettingsAppearanceModal({
         });
         return;
       } catch {
-        // Fall through to direct theme switch if View Transition is unavailable.
+        // Fall through if View Transition is unavailable.
       }
     }
     apply();
@@ -259,6 +281,7 @@ export function SettingsAppearanceModal({
   async function handleExport() {
     setJsonError(null);
     setStatusMessage(null);
+    setThemeJsonOpen(true);
     try {
       const raw = await exportThemeJson();
       setJsonText(raw);
@@ -306,6 +329,7 @@ export function SettingsAppearanceModal({
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setJsonText(reader.result);
+        setThemeJsonOpen(true);
         setJsonError(null);
       }
     };
@@ -313,799 +337,992 @@ export function SettingsAppearanceModal({
   }
 
   return (
-    <div
-      data-testid="settings-appearance-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="设置中心"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose();
-      }}
-    >
-      <div
-        className="glass-drawer flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden"
-        style={{
-          borderRadius: "var(--radius-card)",
-          border: "1px solid var(--border-subtle)",
-        }}
-      >
-        {/* Header */}
-        <header
-          className="flex shrink-0 flex-col gap-3 px-5 py-4"
-          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="settings-modal-backdrop"
+          data-testid="settings-appearance-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="设置中心"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-[3px] sm:p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleClose();
+          }}
         >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal size={18} style={{ color: "var(--accent)" }} />
-              <div>
-                <h2
-                  className="text-base font-semibold"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  设置中心
-                </h2>
-                <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-                  液态玻璃外观、番茄悬浮胶囊、多端同步与数据备份
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              aria-label="关闭外观设置"
-              onClick={handleClose}
-              className="dida-transition flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="设置分类"
-            className="glass-surface flex w-fit items-center gap-0.5 p-0.5"
-            style={{ borderRadius: "var(--radius-control)" }}
-          >
-            {SETTINGS_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveTab(tab.id)}
-                  className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                  style={{
-                    color: active ? "#fff" : "var(--text-secondary)",
-                  }}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="settings-tab-pill"
-                      transition={SPRING_SNAPPY}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 -z-10 rounded-lg"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    />
-                  )}
-                  <Icon size={13} />
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </header>
-
-        {/* Scrollable body */}
-        <div className="custom-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-4">
-          {activeTab === "desktop" && <SettingsDesktopTab />}
-          {activeTab === "sync" && <SettingsSyncTab />}
-          {activeTab === "backup" && <SettingsBackupTab />}
-          {activeTab === "appearance" && (
-            <>
-          {themeError && (
-            <div
-              role="alert"
-              data-testid="appearance-error-banner"
-              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-              style={{
-                borderColor: "rgba(239, 68, 68, 0.35)",
-                backgroundColor: "rgba(239, 68, 68, 0.12)",
-                color: "#ef4444",
-              }}
-            >
-              <span>外观保存失败：{themeError}</span>
-              <button
-                type="button"
-                aria-label="关闭外观错误提示"
-                onClick={clearThemeError}
-                className="rounded p-0.5 hover:bg-black/10"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
-          {/* Live Cloudy optical material & ambient preview */}
-          <section
-            aria-label="实时外观预览"
-            className="relative overflow-hidden border p-4"
+          <motion.div
+            key="settings-modal-panel"
+            initial={{ opacity: 0, scale: 0.94, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{
+              opacity: 0,
+              scale: 0.96,
+              y: 8,
+              transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] },
+            }}
+            transition={SPRING_LIQUID}
+            className="glass-drawer flex h-[min(660px,90vh)] w-[min(860px,96vw)] flex-col overflow-hidden sm:flex-row"
             style={{
               borderRadius: "var(--radius-card)",
-              borderColor: "var(--glass-border-rim)",
-              backgroundColor: "var(--bg-surface-solid)",
+              border: "1px solid var(--glass-border-rim)",
             }}
           >
-            <AmbientBackdrop mode={theme.ambient_mode ?? "silk"} />
-            <div className="glass-card relative z-10 flex items-center justify-between gap-3 p-3.5">
-              <div>
-                <p
-                  className="text-sm font-semibold"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  {(theme.glass_style ?? "liquid") === "liquid"
-                    ? "液态玻璃 · 光学折射"
-                    : "柔和毛玻璃 · 哑光雾面"}
-                </p>
-                <p
-                  className="mt-0.5 text-xs"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  氛围：
-                  {(theme.ambient_mode ?? "silk") === "silk"
-                    ? "丝绸流光"
-                    : theme.ambient_mode === "glow"
-                      ? "柔和微光"
-                      : "极简纯色"}{" "}
-                  · 模糊 {localAppearance.background_blur_px}px · 不透明度{" "}
-                  {Math.round(localAppearance.window_opacity * 100)}%
-                </p>
-              </div>
-              <span
-                className="liquid-pill px-3 py-1.5 text-xs font-semibold"
-                style={{
-                  color: "var(--accent)",
-                }}
-              >
-                强调色光泽
-              </span>
-            </div>
-          </section>
-
-          {/* Color mode & accent */}
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <span
-                className="block text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                明暗模式
-              </span>
-              <div
-                className="flex gap-1 rounded-full p-1"
-                style={{
-                  backgroundColor: "var(--bg-hover)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                {COLOR_MODES.map((m) => {
-                  const Icon = m.icon;
-                  const active = theme.color_mode === m.value;
-                  return (
-                    <button
-                      key={m.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={(e) => handleColorModeSelect(m.value, e)}
-                      className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full py-1.5 text-xs font-medium"
-                      style={{
-                        color: active ? "var(--accent)" : "var(--text-secondary)",
-                      }}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="appearance-color-mode-lens"
-                          transition={SPRING_LIQUID}
-                          aria-hidden="true"
-                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                        />
-                      )}
-                      <Icon size={12} />
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <span
-                className="block text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                强调色
-              </span>
-              <div className="flex items-center gap-2">
-                {ACCENT_SWATCHES.map((swatch) => {
-                  const active = theme.accent_color.toLowerCase() === swatch.toLowerCase();
-                  return (
-                    <button
-                      key={swatch}
-                      type="button"
-                      aria-label={`强调色 ${swatch}`}
-                      onClick={() =>
-                        void updateTheme({ accent_color: swatch }).catch(() => {})
-                      }
-                      className="cloudy-press-icon h-6 w-6 rounded-full transition-transform"
-                      style={{
-                        backgroundColor: swatch,
-                        outline: active ? "2px solid var(--text-primary)" : "none",
-                        outlineOffset: "2px",
-                      }}
-                    />
-                  );
-                })}
-                <input
-                  type="color"
-                  aria-label="自定义强调色"
-                  value={theme.accent_color}
-                  onChange={(e) =>
-                    void updateTheme({ accent_color: e.target.value }).catch(() => {})
-                  }
-                  className="h-7 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Cloudy glass material, dynamic ambient & sidebar layout mode */}
-          <section
-            className="space-y-3 pt-4"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            <h3
-              className="flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
+            {/* Left fixed narrow navigation rail (collapses to top strip on narrow mobile) */}
+            <aside
+              className="flex shrink-0 flex-col justify-between sm:w-[176px]"
+              style={{
+                borderBottom: "1px solid var(--border-subtle)",
+                backgroundColor: "var(--bg-glass)",
+              }}
             >
-              <Sparkles size={14} style={{ color: "var(--accent)" }} />
-              材质、氛围与侧边栏形态
-            </h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <span
-                  className="block text-[0.6875rem] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  玻璃材质
-                </span>
-                <div
-                  className="flex gap-1 rounded-full p-1"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  {GLASS_STYLE_OPTIONS.map((opt) => {
-                    const current = theme.glass_style ?? "liquid";
-                    const active = current === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          void updateTheme({ glass_style: opt.value }).catch(() => {})
-                        }
-                        className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
-                        style={{
-                          color: active ? "var(--accent)" : "var(--text-secondary)",
-                        }}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="appearance-glass-style-lens"
-                            transition={SPRING_LIQUID}
-                            aria-hidden="true"
-                            className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                          />
-                        )}
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <span
-                  className="block text-[0.6875rem] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  氛围背景
-                </span>
-                <div
-                  className="flex gap-1 rounded-full p-1"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  {AMBIENT_MODE_OPTIONS.map((opt) => {
-                    const current = theme.ambient_mode ?? "silk";
-                    const active = current === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          void updateTheme({ ambient_mode: opt.value }).catch(() => {})
-                        }
-                        className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
-                        style={{
-                          color: active ? "var(--accent)" : "var(--text-secondary)",
-                        }}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="appearance-ambient-mode-lens"
-                            transition={SPRING_LIQUID}
-                            aria-hidden="true"
-                            className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                          />
-                        )}
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              <span
-                className="flex items-center gap-1.5 text-[0.6875rem] font-medium"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <PanelLeft size={12} style={{ color: "var(--accent)" }} />
-                侧边栏形态（仅本机生效）
-              </span>
-              <div
-                className="flex max-w-sm gap-1 rounded-full p-1"
-                style={{
-                  backgroundColor: "var(--bg-hover)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                {SIDEBAR_MODE_OPTIONS.map((opt) => {
-                  const current = localAppearance.sidebar_mode ?? "expanded";
-                  const active = current === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        void updateLocalAppearance({ sidebar_mode: opt.value }).catch(() => {})
-                      }
-                      className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
+              <div className="flex flex-col gap-3 p-3.5 sm:h-full sm:border-r sm:border-b-0 sm:p-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
                       style={{
-                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                        backgroundColor: "var(--accent-soft)",
+                        color: "var(--accent)",
                       }}
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="appearance-sidebar-mode-lens"
-                          transition={SPRING_LIQUID}
-                          aria-hidden="true"
-                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                        />
-                      )}
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          {/* Device-local wallpaper & translucency */}
-          <section
-            className="space-y-3 pt-4"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3
-                className="flex items-center gap-1.5 text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <ImageIcon size={14} style={{ color: "var(--accent)" }} />
-                本机背景与毛玻璃
-              </h3>
-              <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-                仅保存在本机，不会写入 theme.json
-              </span>
-            </div>
-
-            <div className="flex gap-2">
-              <input
-                type="text"
-                aria-label="背景图片路径"
-                value={wallpaperDraft}
-                onChange={(e) => setWallpaperDraft(e.target.value)}
-                onBlur={() => commitWallpaper(wallpaperDraft)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    commitWallpaper(wallpaperDraft);
-                  }
-                }}
-                placeholder="输入本地图片路径或 URL（留空为纯色毛玻璃）"
-                className="control-surface min-w-0 flex-1 px-3 py-1.5 text-xs"
-              />
-              {wallpaperDraft && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWallpaperDraft("");
-                    commitWallpaper("");
-                  }}
-                  className="dida-transition px-2.5 py-1.5 text-xs"
-                  style={{
-                    borderRadius: "var(--radius-control)",
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  清除
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span style={{ color: "var(--text-secondary)" }}>背景模糊</span>
-                  <span className="tabular-nums" style={{ color: "var(--text-tertiary)" }}>
-                    {localAppearance.background_blur_px}px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={60}
-                  step={1}
-                  value={localAppearance.background_blur_px}
-                  onChange={(e) =>
-                    void updateLocalAppearance(
-                      { background_blur_px: Number(e.target.value) },
-                      { debounceMs: 200 },
-                    ).catch(() => {})
-                  }
-                  className="w-full accent-[var(--accent)]"
-                />
-              </label>
-
-              <label className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span style={{ color: "var(--text-secondary)" }}>背景遮罩</span>
-                  <span className="tabular-nums" style={{ color: "var(--text-tertiary)" }}>
-                    {Math.round(localAppearance.background_dim_opacity * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={localAppearance.background_dim_opacity}
-                  onChange={(e) =>
-                    void updateLocalAppearance(
-                      { background_dim_opacity: Number(e.target.value) },
-                      { debounceMs: 200 },
-                    ).catch(() => {})
-                  }
-                  className="w-full accent-[var(--accent)]"
-                />
-              </label>
-
-              <label className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span style={{ color: "var(--text-secondary)" }}>窗口不透明度</span>
-                  <span className="tabular-nums" style={{ color: "var(--text-tertiary)" }}>
-                    {Math.round(localAppearance.window_opacity * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.35}
-                  max={1}
-                  step={0.01}
-                  value={localAppearance.window_opacity}
-                  onChange={(e) =>
-                    void updateLocalAppearance(
-                      { window_opacity: Number(e.target.value) },
-                      { debounceMs: 200 },
-                    ).catch(() => {})
-                  }
-                  className="w-full accent-[var(--accent)]"
-                />
-              </label>
-            </div>
-          </section>
-
-          {/* Corner radius, font scale, density */}
-          <section
-            className="grid grid-cols-1 gap-4 pt-4 sm:grid-cols-3"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            <div className="space-y-2">
-              <span
-                className="block text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                圆角风格
-              </span>
-              <div className="flex gap-1">
-                {CORNER_OPTIONS.map((opt) => {
-                  const active = theme.corner_radius === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        void updateTheme({ corner_radius: opt.value }).catch(() => {})
-                      }
-                      className="dida-transition flex-1 border py-1.5 text-xs font-medium"
-                      style={{
-                        borderRadius: "var(--radius-control)",
-                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
-                        color: active ? "var(--accent)" : "var(--text-secondary)",
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <span
-                className="block text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                界面密度
-              </span>
-              <div className="flex gap-1">
-                {DENSITY_OPTIONS.map((opt) => {
-                  const active = theme.density === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        void updateTheme({ density: opt.value }).catch(() => {})
-                      }
-                      className="dida-transition flex-1 border py-1.5 text-xs font-medium"
-                      style={{
-                        borderRadius: "var(--radius-control)",
-                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
-                        color: active ? "var(--accent)" : "var(--text-secondary)",
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <label className="space-y-2 text-xs">
-              <div className="flex justify-between font-semibold">
-                <span style={{ color: "var(--text-primary)" }}>字体缩放</span>
-                <span className="tabular-nums" style={{ color: "var(--text-tertiary)" }}>
-                  {Math.round(theme.font_scale * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                aria-label="字体缩放"
-                min={0.85}
-                max={1.35}
-                step={0.05}
-                value={theme.font_scale}
-                onChange={(e) =>
-                  void updateTheme(
-                    { font_scale: Number(e.target.value) },
-                    { debounceMs: 200 },
-                  ).catch(() => {})
-                }
-                className="w-full accent-[var(--accent)]"
-              />
-            </label>
-          </section>
-
-          {/* Module visibility toggles */}
-          <section
-            className="space-y-2.5 pt-4"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            <h3
-              className="text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              极简模块显隐
-            </h3>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {MODULE_TOGGLES.map((item) => {
-                const enabled = theme.visible_modules[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="switch"
-                    aria-checked={enabled}
-                    aria-label={`显示${item.label}`}
-                    onClick={() => void handleToggleModule(item.key, item.viewKey)}
-                    className="dida-transition flex items-center justify-between gap-2 border p-3 text-left"
-                    style={{
-                      borderRadius: "var(--radius-control)",
-                      borderColor: enabled ? "var(--accent)" : "var(--border-subtle)",
-                      backgroundColor: enabled ? "var(--accent-soft)" : "var(--bg-elevated)",
-                    }}
-                  >
+                      <SlidersHorizontal size={14} />
+                    </span>
                     <div className="min-w-0">
-                      <p
-                        className="text-xs font-semibold"
+                      <h2
+                        className="truncate text-[14px] font-semibold leading-tight"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        {item.label}
-                      </p>
+                        设置中心
+                      </h2>
                       <p
-                        className="mt-0.5 truncate text-[0.6875rem]"
+                        className="hidden truncate text-[11px] sm:block"
                         style={{ color: "var(--text-tertiary)" }}
                       >
-                        {item.description}
+                        液态玻璃 · 同步备份
                       </p>
                     </div>
-                    <span
-                      className="flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors"
-                      style={{
-                        backgroundColor: enabled ? "var(--accent)" : "var(--border-strong)",
-                      }}
-                    >
-                      <span
-                        className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
-                        style={{
-                          transform: enabled ? "translateX(16px)" : "translateX(0)",
-                        }}
-                      />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* theme.json export / import */}
-          <section
-            className="space-y-2.5 pt-4"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3
-                className="text-xs font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                theme.json 导入 / 导出
-              </h3>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleExport()}
-                  className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1 text-xs font-medium"
-                  style={{
-                    borderRadius: "var(--radius-control)",
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <Download size={12} />
-                  导出 theme.json
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleImport()}
-                  className="dida-transition inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white"
-                  style={{
-                    borderRadius: "var(--radius-control)",
-                    backgroundColor: "var(--accent)",
-                  }}
-                >
-                  <Upload size={12} />
-                  导入 theme.json
-                </button>
-                {jsonText.trim() && (
+                  </div>
                   <button
                     type="button"
-                    onClick={handleDownload}
-                    className="dida-transition border px-2.5 py-1 text-xs font-medium"
-                    style={{
-                      borderRadius: "var(--radius-control)",
-                      borderColor: "var(--border-subtle)",
-                      backgroundColor: "var(--bg-hover)",
-                      color: "var(--text-secondary)",
-                    }}
+                    aria-label="关闭设置"
+                    onClick={handleClose}
+                    className="dida-transition cloudy-press-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 sm:hidden dark:hover:bg-white/10"
+                    style={{ color: "var(--text-secondary)" }}
                   >
-                    下载文件
+                    <X size={15} />
                   </button>
-                )}
-                <label
-                  className="dida-transition cursor-pointer border px-2.5 py-1 text-xs font-medium"
-                  style={{
-                    borderRadius: "var(--radius-control)",
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)",
-                  }}
+                </div>
+
+                <div
+                  role="tablist"
+                  aria-label="设置分类"
+                  className="flex gap-1 sm:flex-col sm:gap-1.5"
                 >
-                  选择文件
-                  <input
-                    type="file"
-                    accept=".json,application/json"
-                    onChange={handleFilePick}
-                    className="hidden"
-                  />
-                </label>
+                  {SETTINGS_TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveTab(tab.id)}
+                        className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-left sm:flex-none sm:justify-start sm:px-3 sm:py-2.5"
+                        style={{
+                          color: active ? "var(--accent)" : "var(--text-primary)",
+                        }}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="settings-tab-pill"
+                            transition={SPRING_SNAPPY}
+                            aria-hidden="true"
+                            className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-xl"
+                          />
+                        )}
+                        <Icon size={15} className="shrink-0" />
+                        <div className="min-w-0">
+                          <span className="block truncate text-[12px] font-semibold leading-tight">
+                            {tab.label}
+                          </span>
+                          <span
+                            className="hidden truncate text-[10px] sm:block"
+                            style={{ color: "var(--text-tertiary)" }}
+                          >
+                            {tab.subtitle}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </aside>
+
+            {/* Right content pane */}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {/* Stable top header bar */}
+              <header
+                className="hidden h-[52px] shrink-0 items-center justify-between px-5 sm:flex"
+                style={{ borderBottom: "1px solid var(--border-subtle)" }}
+              >
+                <div>
+                  <h3
+                    className="text-[14px] font-semibold"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {SETTINGS_TABS.find((t) => t.id === activeTab)?.label}
+                  </h3>
+                  <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    {activeTab === "appearance"
+                      ? "液态玻璃外观、动态氛围、侧边栏形态与内容字号"
+                      : activeTab === "desktop"
+                        ? "番茄悬浮胶囊、提醒策略与系统自启设置"
+                        : "局域网 / WebDAV 端到端加密同步、数据导入导出与主题迁移"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭外观设置"
+                  onClick={handleClose}
+                  className="dida-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <X size={16} />
+                </button>
+              </header>
+
+              {/* Scrollable body */}
+              <div className="custom-scrollbar flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+                <motion.div
+                  key={activeTab}
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-4"
+                >
+                  {activeTab === "desktop" && <SettingsDesktopTab />}
+
+                  {activeTab === "data" && (
+                    <div className="space-y-5">
+                      {/* Section 1: Sync */}
+                      <section
+                        data-testid="settings-data-sync-section"
+                        className="glass-surface space-y-3 rounded-2xl p-4"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                          <h4
+                            className="text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            多端双向加密同步
+                          </h4>
+                          <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                            局域网直连 · WebDAV 兜底
+                          </span>
+                        </div>
+                        <SettingsSyncTab />
+                      </section>
+
+                      {/* Section 2: Import & Backup */}
+                      <section
+                        data-testid="settings-data-backup-section"
+                        className="glass-surface space-y-3 rounded-2xl p-4"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                          <h4
+                            className="text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            数据导入与全量备份
+                          </h4>
+                          <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                            滴答 CSV · ICS 日历 · JSON 快照
+                          </span>
+                        </div>
+                        <SettingsBackupTab />
+                      </section>
+
+                      {/* Section 3: Collapsible theme.json */}
+                      <section
+                        data-testid="settings-theme-json-section"
+                        className="glass-surface rounded-2xl p-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setThemeJsonOpen((prev) => !prev)}
+                            className="flex items-center gap-1.5 text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            {themeJsonOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            <span>theme.json 主题配置导入 / 导出</span>
+                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleExport()}
+                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-elevated)",
+                                color: "var(--text-primary)",
+                              }}
+                            >
+                              <Download size={12} />
+                              导出 theme.json
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setThemeJsonOpen(true);
+                                void handleImport();
+                              }}
+                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            >
+                              <Upload size={12} />
+                              导入 theme.json
+                            </button>
+                            {jsonText.trim() && (
+                              <button
+                                type="button"
+                                onClick={handleDownload}
+                                className="dida-transition inline-flex h-[30px] items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                下载文件
+                              </button>
+                            )}
+                            <label
+                              className="dida-transition inline-flex h-[30px] cursor-pointer items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-hover)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              选择文件
+                              <input
+                                type="file"
+                                accept=".json,application/json"
+                                onChange={handleFilePick}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        {statusMessage && (
+                          <div
+                            className="mt-2.5 flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px]"
+                            style={{
+                              backgroundColor: "var(--accent-soft)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            <CheckCircle2 size={13} />
+                            {statusMessage}
+                          </div>
+                        )}
+
+                        {jsonError && (
+                          <div
+                            role="alert"
+                            className="mt-2.5 rounded-xl bg-rose-500/10 px-3 py-1.5 text-[12px] text-rose-500"
+                          >
+                            {jsonError}
+                          </div>
+                        )}
+
+                        {themeJsonOpen && (
+                          <textarea
+                            aria-label="theme.json 内容"
+                            value={jsonText}
+                            onChange={(e) => {
+                              setJsonText(e.target.value);
+                              if (jsonError) setJsonError(null);
+                            }}
+                            rows={4}
+                            placeholder='点击「导出 theme.json」生成可迁移的主题配置，或粘贴 JSON 后点击「导入 theme.json」...'
+                            className="control-surface mt-2.5 w-full resize-y px-3 py-2 font-mono text-[12px]"
+                          />
+                        )}
+                      </section>
+                    </div>
+                  )}
+
+                  {activeTab === "appearance" && (
+                    <>
+                      {themeError && (
+                        <div
+                          role="alert"
+                          data-testid="appearance-error-banner"
+                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                          style={{
+                            borderColor: "rgba(239, 68, 68, 0.35)",
+                            backgroundColor: "rgba(239, 68, 68, 0.12)",
+                            color: "#ef4444",
+                          }}
+                        >
+                          <span>外观保存失败：{themeError}</span>
+                          <button
+                            type="button"
+                            aria-label="关闭外观错误提示"
+                            onClick={clearThemeError}
+                            className="rounded p-0.5 hover:bg-black/10"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Live optical material, ambient & scalable typography preview */}
+                      <section
+                        aria-label="实时外观预览"
+                        className="relative overflow-hidden rounded-2xl border p-4"
+                        style={{
+                          borderColor: "var(--glass-border-rim)",
+                          backgroundColor: "var(--bg-surface-solid)",
+                        }}
+                      >
+                        <AmbientBackdrop mode={currentAmbient} />
+                        <div className="glass-card relative z-10 flex items-center justify-between gap-3 px-4 py-3">
+                          <div className="min-w-0">
+                            <p
+                              className="dida-content-text truncate font-semibold leading-snug"
+                              style={{ color: "var(--text-primary)" }}
+                            >
+                              {(theme.glass_style ?? "liquid") === "liquid"
+                                ? "液态玻璃 · 光学折射预览"
+                                : "柔和毛玻璃 · 哑光雾面预览"}
+                            </p>
+                            <p
+                              className="mt-0.5 text-[11px]"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              氛围：{AMBIENT_LABEL[currentAmbient]} · 模糊{" "}
+                              {localAppearance.background_blur_px}px · 字号{" "}
+                              {Math.round(theme.font_scale * 100)}%
+                            </p>
+                          </div>
+                          <span
+                            className="liquid-pill shrink-0 px-3 py-1.5 text-[12px] font-semibold"
+                            style={{ color: "var(--accent)" }}
+                          >
+                            强调色光泽
+                          </span>
+                        </div>
+                      </section>
+
+                      {/* Card 1: Theme & Accent */}
+                      <section className="glass-surface space-y-3 rounded-2xl p-4">
+                        <h4
+                          className="flex items-center gap-1.5 text-[12px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Palette size={13} style={{ color: "var(--accent)" }} />
+                          主题与色彩
+                        </h4>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              明暗模式
+                            </span>
+                            <div
+                              className="flex h-[36px] gap-1 rounded-full p-1"
+                              style={{
+                                backgroundColor: "var(--bg-hover)",
+                                border: "1px solid var(--border-subtle)",
+                              }}
+                            >
+                              {COLOR_MODES.map((m) => {
+                                const Icon = m.icon;
+                                const active = theme.color_mode === m.value;
+                                return (
+                                  <button
+                                    key={m.value}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={(e) => handleColorModeSelect(m.value, e)}
+                                    className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full text-[12px] font-medium"
+                                    style={{
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {active && (
+                                      <motion.span
+                                        layoutId="appearance-color-mode-lens"
+                                        transition={SPRING_LIQUID}
+                                        aria-hidden="true"
+                                        className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                                      />
+                                    )}
+                                    <Icon size={12} />
+                                    {m.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              强调色
+                            </span>
+                            <div className="flex h-[36px] items-center gap-2">
+                              {ACCENT_SWATCHES.map((swatch) => {
+                                const active =
+                                  theme.accent_color.toLowerCase() === swatch.toLowerCase();
+                                return (
+                                  <button
+                                    key={swatch}
+                                    type="button"
+                                    aria-label={`强调色 ${swatch}`}
+                                    onClick={() =>
+                                      void updateTheme({ accent_color: swatch }).catch(() => {})
+                                    }
+                                    className="cloudy-press-icon h-6 w-6 rounded-full transition-transform"
+                                    style={{
+                                      backgroundColor: swatch,
+                                      outline: active
+                                        ? "2px solid var(--text-primary)"
+                                        : "none",
+                                      outlineOffset: "2px",
+                                    }}
+                                  />
+                                );
+                              })}
+                              <input
+                                type="color"
+                                aria-label="自定义强调色"
+                                value={theme.accent_color}
+                                onChange={(e) =>
+                                  void updateTheme({ accent_color: e.target.value }).catch(
+                                    () => {},
+                                  )
+                                }
+                                className="h-7 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Card 2: Glass Material, 4-mode Ambient & Local Wallpaper */}
+                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
+                        <h4
+                          className="flex items-center gap-1.5 text-[12px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Sparkles size={13} style={{ color: "var(--accent)" }} />
+                          材质与动态氛围
+                        </h4>
+
+                        <div className="space-y-1.5">
+                          <span
+                            className="block text-[11px] font-medium"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            玻璃材质
+                          </span>
+                          <div
+                            className="flex h-[36px] max-w-[300px] gap-1 rounded-full p-1"
+                            style={{
+                              backgroundColor: "var(--bg-hover)",
+                              border: "1px solid var(--border-subtle)",
+                            }}
+                          >
+                            {GLASS_STYLE_OPTIONS.map((opt) => {
+                              const current = theme.glass_style ?? "liquid";
+                              const active = current === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    void updateTheme({ glass_style: opt.value }).catch(
+                                      () => {},
+                                    )
+                                  }
+                                  className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
+                                  style={{
+                                    color: active
+                                      ? "var(--accent)"
+                                      : "var(--text-secondary)",
+                                  }}
+                                >
+                                  {active && (
+                                    <motion.span
+                                      layoutId="appearance-glass-style-lens"
+                                      transition={SPRING_LIQUID}
+                                      aria-hidden="true"
+                                      className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                                    />
+                                  )}
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <span
+                            className="block text-[11px] font-medium"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            氛围背景
+                          </span>
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            {AMBIENT_MODE_OPTIONS.map((opt) => {
+                              const active = currentAmbient === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    void updateTheme({ ambient_mode: opt.value }).catch(
+                                      () => {},
+                                    )
+                                  }
+                                  className="dida-transition cloudy-press relative z-0 flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
+                                  style={{
+                                    borderColor: active
+                                      ? "var(--accent)"
+                                      : "var(--border-subtle)",
+                                    backgroundColor: active
+                                      ? "var(--accent-soft)"
+                                      : "var(--bg-elevated)",
+                                  }}
+                                >
+                                  <span
+                                    className="text-[12px] font-semibold leading-tight"
+                                    style={{
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-primary)",
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </span>
+                                  <span
+                                    className="mt-0.5 text-[10px]"
+                                    style={{ color: "var(--text-tertiary)" }}
+                                  >
+                                    {opt.desc}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Local wallpaper + translucency sliders */}
+                        <div
+                          className="space-y-2.5 pt-3"
+                          style={{ borderTop: "1px solid var(--border-subtle)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="flex items-center gap-1.5 text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              <ImageIcon size={12} style={{ color: "var(--accent)" }} />
+                              本机壁纸与通透度（仅本机生效）
+                            </span>
+                          </div>
+
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              aria-label="背景图片路径"
+                              value={wallpaperDraft}
+                              onChange={(e) => setWallpaperDraft(e.target.value)}
+                              onBlur={() => commitWallpaper(wallpaperDraft)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") commitWallpaper(wallpaperDraft);
+                              }}
+                              placeholder="输入本地图片路径或 URL（留空使用原生玻璃透底）"
+                              className="control-surface h-[34px] min-w-0 flex-1 px-3 text-[12px]"
+                            />
+                            {wallpaperDraft && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWallpaperDraft("");
+                                  commitWallpaper("");
+                                }}
+                                className="dida-transition h-[34px] rounded-lg px-3 text-[12px]"
+                                style={{
+                                  backgroundColor: "var(--bg-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                清除
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <label className="space-y-1 text-[12px]">
+                              <div className="flex justify-between">
+                                <span style={{ color: "var(--text-secondary)" }}>
+                                  背景模糊
+                                </span>
+                                <span
+                                  className="tabular-nums"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
+                                  {localAppearance.background_blur_px}px
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={60}
+                                step={1}
+                                value={localAppearance.background_blur_px}
+                                onChange={(e) =>
+                                  void updateLocalAppearance(
+                                    { background_blur_px: Number(e.target.value) },
+                                    { debounceMs: 200 },
+                                  ).catch(() => {})
+                                }
+                                className="w-full accent-[var(--accent)]"
+                              />
+                            </label>
+
+                            <label className="space-y-1 text-[12px]">
+                              <div className="flex justify-between">
+                                <span style={{ color: "var(--text-secondary)" }}>
+                                  壁纸遮罩
+                                </span>
+                                <span
+                                  className="tabular-nums"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
+                                  {Math.round(localAppearance.background_dim_opacity * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.01}
+                                value={localAppearance.background_dim_opacity}
+                                onChange={(e) =>
+                                  void updateLocalAppearance(
+                                    { background_dim_opacity: Number(e.target.value) },
+                                    { debounceMs: 200 },
+                                  ).catch(() => {})
+                                }
+                                className="w-full accent-[var(--accent)]"
+                              />
+                            </label>
+
+                            <label className="space-y-1 text-[12px]">
+                              <div className="flex justify-between">
+                                <span style={{ color: "var(--text-secondary)" }}>
+                                  窗口不透明度
+                                </span>
+                                <span
+                                  className="tabular-nums"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
+                                  {Math.round(localAppearance.window_opacity * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.35}
+                                max={1}
+                                step={0.01}
+                                value={localAppearance.window_opacity}
+                                onChange={(e) =>
+                                  void updateLocalAppearance(
+                                    { window_opacity: Number(e.target.value) },
+                                    { debounceMs: 200 },
+                                  ).catch(() => {})
+                                }
+                                className="w-full accent-[var(--accent)]"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Card 3: Layout, Sidebar & Stable Font Scale */}
+                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
+                        <h4
+                          className="flex items-center gap-1.5 text-[12px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <PanelLeft size={13} style={{ color: "var(--accent)" }} />
+                          布局与阅读字号
+                        </h4>
+
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              侧边栏形态（仅本机生效）
+                            </span>
+                            <div
+                              className="flex h-[36px] gap-1 rounded-full p-1"
+                              style={{
+                                backgroundColor: "var(--bg-hover)",
+                                border: "1px solid var(--border-subtle)",
+                              }}
+                            >
+                              {SIDEBAR_MODE_OPTIONS.map((opt) => {
+                                const current = localAppearance.sidebar_mode ?? "expanded";
+                                const active = current === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      void updateLocalAppearance({
+                                        sidebar_mode: opt.value,
+                                      }).catch(() => {})
+                                    }
+                                    className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
+                                    style={{
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {active && (
+                                      <motion.span
+                                        layoutId="appearance-sidebar-mode-lens"
+                                        transition={SPRING_LIQUID}
+                                        aria-hidden="true"
+                                        className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                                      />
+                                    )}
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <label className="space-y-1.5 text-[12px]">
+                            <div className="flex items-center justify-between">
+                              <span
+                                className="text-[11px] font-medium"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                字体缩放（仅缩放内容文字，按钮固定）
+                              </span>
+                              <span
+                                className="tabular-nums font-semibold"
+                                style={{ color: "var(--accent)" }}
+                              >
+                                {Math.round(theme.font_scale * 100)}%
+                              </span>
+                            </div>
+                            <div className="flex h-[36px] items-center">
+                              <input
+                                type="range"
+                                aria-label="字体缩放"
+                                min={0.85}
+                                max={1.35}
+                                step={0.05}
+                                value={theme.font_scale}
+                                onChange={(e) =>
+                                  void updateTheme(
+                                    { font_scale: Number(e.target.value) },
+                                    { debounceMs: 200 },
+                                  ).catch(() => {})
+                                }
+                                className="w-full accent-[var(--accent)]"
+                              />
+                            </div>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              圆角风格
+                            </span>
+                            <div className="flex gap-1.5">
+                              {CORNER_OPTIONS.map((opt) => {
+                                const active = theme.corner_radius === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      void updateTheme({ corner_radius: opt.value }).catch(
+                                        () => {},
+                                      )
+                                    }
+                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                    style={{
+                                      borderColor: active
+                                        ? "var(--accent)"
+                                        : "var(--border-subtle)",
+                                      backgroundColor: active
+                                        ? "var(--accent-soft)"
+                                        : "var(--bg-elevated)",
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              界面密度
+                            </span>
+                            <div className="flex gap-1.5">
+                              {DENSITY_OPTIONS.map((opt) => {
+                                const active = theme.density === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      void updateTheme({ density: opt.value }).catch(
+                                        () => {},
+                                      )
+                                    }
+                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                    style={{
+                                      borderColor: active
+                                        ? "var(--accent)"
+                                        : "var(--border-subtle)",
+                                      backgroundColor: active
+                                        ? "var(--accent-soft)"
+                                        : "var(--bg-elevated)",
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Card 4: Module visibility toggles */}
+                      <section className="glass-surface space-y-2.5 rounded-2xl p-4">
+                        <h4
+                          className="flex items-center gap-1.5 text-[12px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <LayoutGrid size={13} style={{ color: "var(--accent)" }} />
+                          极简模块显隐
+                        </h4>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {MODULE_TOGGLES.map((item) => {
+                            const enabled = theme.visible_modules[item.key];
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                aria-label={`显示${item.label}`}
+                                onClick={() => void handleToggleModule(item.key, item.viewKey)}
+                                className="dida-transition cloudy-press flex h-[56px] items-center justify-between gap-2 rounded-xl border px-3 text-left"
+                                style={{
+                                  borderColor: enabled
+                                    ? "var(--accent)"
+                                    : "var(--border-subtle)",
+                                  backgroundColor: enabled
+                                    ? "var(--accent-soft)"
+                                    : "var(--bg-elevated)",
+                                }}
+                              >
+                                <div className="min-w-0">
+                                  <p
+                                    className="text-[12px] font-semibold leading-tight"
+                                    style={{ color: "var(--text-primary)" }}
+                                  >
+                                    {item.label}
+                                  </p>
+                                  <p
+                                    className="mt-0.5 truncate text-[10px]"
+                                    style={{ color: "var(--text-tertiary)" }}
+                                  >
+                                    {item.description}
+                                  </p>
+                                </div>
+                                <span
+                                  className="flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors"
+                                  style={{
+                                    backgroundColor: enabled
+                                      ? "var(--accent)"
+                                      : "var(--border-strong)",
+                                  }}
+                                >
+                                  <span
+                                    className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
+                                    style={{
+                                      transform: enabled
+                                        ? "translateX(16px)"
+                                        : "translateX(0)",
+                                    }}
+                                  />
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    </>
+                  )}
+                </motion.div>
               </div>
             </div>
-
-            {statusMessage && (
-              <div
-                className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs"
-                style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)",
-                }}
-              >
-                <CheckCircle2 size={13} />
-                {statusMessage}
-              </div>
-            )}
-
-            {jsonError && (
-              <div
-                role="alert"
-                className="rounded-xl bg-rose-500/10 px-3 py-1.5 text-xs text-rose-500"
-              >
-                {jsonError}
-              </div>
-            )}
-
-            <textarea
-              aria-label="theme.json 内容"
-              value={jsonText}
-              onChange={(e) => {
-                setJsonText(e.target.value);
-                if (jsonError) setJsonError(null);
-              }}
-              rows={5}
-              placeholder='点击「导出 theme.json」生成可迁移的主题配置，或粘贴 JSON 后点击「导入 theme.json」...'
-              className="control-surface w-full resize-y px-3 py-2 font-mono text-xs"
-            />
-          </section>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

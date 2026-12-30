@@ -261,10 +261,15 @@ export function applyCssTokensToRoot(
 
   const glassStyle = theme.glass_style === "frosted" ? "frosted" : "liquid";
   const isLiquid = glassStyle === "liquid";
+  const rawAmbient = theme.ambient_mode as string | undefined;
   const ambientMode =
-    theme.ambient_mode === "glow" || theme.ambient_mode === "minimal"
-      ? theme.ambient_mode
-      : "silk";
+    rawAmbient === "aurora" || rawAmbient === "glow"
+      ? "aurora"
+      : rawAmbient === "dots"
+        ? "dots"
+        : rawAmbient === "minimal"
+          ? "minimal"
+          : "silk";
 
   root.setAttribute("data-theme", palettePreset.id);
   root.setAttribute("data-preset-id", preset.id);
@@ -338,6 +343,7 @@ export function applyCssTokensToRoot(
   root.style.setProperty("--accent-soft", `rgba(${accentRgb}, 0.16)`);
   root.style.setProperty("--ambient-secondary-rgb", secondaryRgb);
   root.style.setProperty("--ambient-tertiary-rgb", tertiaryRgb);
+  root.style.setProperty("--dots-ink-rgb", isDark ? "226, 232, 240" : "15, 23, 42");
   root.style.setProperty("--radius-card", radius.card);
   root.style.setProperty("--radius-control", radius.control);
   root.style.setProperty("--density-gap", density.gap);

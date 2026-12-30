@@ -115,6 +115,78 @@ export function RollingClockText({
   );
 }
 
+const SPARK_RAYS = [
+  { angle: 0, dist: 16, r: 2.1, delay: 0 },
+  { angle: 45, dist: 13, r: 1.5, delay: 0.02 },
+  { angle: 90, dist: 17, r: 2.0, delay: 0.01 },
+  { angle: 135, dist: 13, r: 1.4, delay: 0.03 },
+  { angle: 180, dist: 16, r: 2.1, delay: 0 },
+  { angle: 225, dist: 13, r: 1.5, delay: 0.02 },
+  { angle: 270, dist: 17, r: 2.0, delay: 0.01 },
+  { angle: 315, dist: 13, r: 1.4, delay: 0.03 },
+] as const;
+
+export interface SparkBurstProps {
+  /** Increment to fire a one-shot 420ms radial particle burst (0 idle cost). */
+  burstKey: number;
+  color?: string;
+}
+
+export function SparkBurst({
+  burstKey,
+  color = "var(--accent)",
+}: SparkBurstProps) {
+  const [visibleKey, setVisibleKey] = useState<number>(0);
+
+  useEffect(() => {
+    if (burstKey <= 0) return;
+    setVisibleKey(burstKey);
+    const timer = window.setTimeout(() => {
+      setVisibleKey((cur) => (cur === burstKey ? 0 : cur));
+    }, 460);
+    return () => window.clearTimeout(timer);
+  }, [burstKey]);
+
+  return (
+    <AnimatePresence>
+      {visibleKey > 0 && (
+        <span
+          key={visibleKey}
+          aria-hidden="true"
+          data-testid="spark-burst"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-visible"
+        >
+          {SPARK_RAYS.map((ray) => {
+            const rad = (ray.angle * Math.PI) / 180;
+            const tx = Math.cos(rad) * ray.dist;
+            const ty = Math.sin(rad) * ray.dist;
+            return (
+              <motion.span
+                key={ray.angle}
+                initial={{ x: 0, y: 0, scale: 0.4, opacity: 1 }}
+                animate={{ x: tx, y: ty, scale: [0.6, 1.15, 0], opacity: [1, 0.95, 0] }}
+                exit={{ opacity: 0 }}
+                transition={{
+                  duration: 0.4,
+                  delay: ray.delay,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className="absolute rounded-full"
+                style={{
+                  width: `${ray.r * 2}px`,
+                  height: `${ray.r * 2}px`,
+                  backgroundColor: color,
+                  boxShadow: `0 0 6px ${color}`,
+                }}
+              />
+            );
+          })}
+        </span>
+      )}
+    </AnimatePresence>
+  );
+}
+
 export interface AnimatedCheckboxProps {
   checked: boolean;
   onToggle: () => void;
@@ -137,13 +209,27 @@ export function AnimatedCheckbox({
   const accentColor = "var(--accent)";
   const dimensionClass = size === "sm" ? "h-4 w-4" : "h-[18px] w-[18px]";
   const iconClass = size === "sm" ? "h-2.5 w-2.5" : "h-3 w-3";
+  const prevCheckedRef = useRef(checked);
+  const [burstKey, setBurstKey] = useState(0);
+
+  useEffect(() => {
+    if (!prevCheckedRef.current && checked) {
+      setBurstKey((k) => k + 1);
+    }
+    prevCheckedRef.current = checked;
+  }, [checked]);
 
   return (
     <motion.button
       type="button"
       disabled={disabled}
       aria-label={ariaLabel}
-      onClick={onToggle}
+      onClick={() => {
+        if (!checked && !disabled) {
+          setBurstKey((k) => k + 1);
+        }
+        onToggle();
+      }}
       whileTap={disabled ? undefined : { scale: 0.84 }}
       transition={SPRING_SNAPPY}
       className={`dida-transition relative flex shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40 ${dimensionClass} ${className}`}
@@ -153,6 +239,7 @@ export function AnimatedCheckbox({
         color: "#fff",
       }}
     >
+      <SparkBurst burstKey={burstKey} color={accentColor} />
       <AnimatePresence initial={false}>
         {checked && (
           <motion.span

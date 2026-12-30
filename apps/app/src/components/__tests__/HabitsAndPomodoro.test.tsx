@@ -583,7 +583,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       expect(useAppStore.getState().activeView).toEqual({ key: "today" });
     });
 
-    // Export theme.json
+    // Export & import theme.json in unified 数据与同步 tab
+    fireEvent.click(screen.getByRole("tab", { name: /数据与同步/ }));
     fireEvent.click(screen.getByRole("button", { name: /导出 theme\.json/ }));
     await waitFor(() => {
       expect(mockApi.themeExportJson).toHaveBeenCalled();
@@ -1039,7 +1040,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(screen.queryByText("精选预设")).toBeNull();
 
     // Switch to 桌面与提醒 tab
-    fireEvent.click(screen.getByRole("tab", { name: "桌面与提醒" }));
+    fireEvent.click(screen.getByRole("tab", { name: /桌面与提醒/ }));
 
     await waitFor(() => {
       expect(mockApi.widgetListState).toHaveBeenCalledTimes(1);
@@ -1199,7 +1200,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       });
 
       render(<SettingsAppearanceModal />);
-      fireEvent.click(screen.getByRole("tab", { name: "导入与备份" }));
+      fireEvent.click(screen.getByRole("tab", { name: /数据与同步/ }));
 
       // 1. TickTick CSV file pick -> preview -> import
       const csvInput = screen.getByLabelText("选择滴答清单 CSV 文件");

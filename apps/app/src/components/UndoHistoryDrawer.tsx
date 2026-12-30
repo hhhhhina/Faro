@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, History, RotateCcw, Terminal, X } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
+import { SPRING_SNAPPY } from "./MotionPrimitives";
 
 function formatTimestamp(ms: number): string {
   const dt = new Date(ms);
@@ -32,8 +34,6 @@ export function UndoHistoryDrawer() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, setUndoDrawerOpen]);
 
-  if (!open) return null;
-
   async function handleUndo(batchId: string) {
     setBusyBatchId(batchId);
     setError(null);
@@ -51,16 +51,29 @@ export function UndoHistoryDrawer() {
   }
 
   return (
-    <div
-      data-testid="undo-history-drawer"
-      className="fixed inset-0 z-40 flex justify-end bg-black/15 backdrop-blur-[2px]"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          setUndoDrawerOpen(false);
-        }
-      }}
-    >
-      <aside className="glass-drawer flex h-full w-full max-w-md flex-col">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="undo-history-backdrop"
+          data-testid="undo-history-drawer"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-40 flex justify-end bg-black/20 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setUndoDrawerOpen(false);
+            }
+          }}
+        >
+          <motion.aside
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%", transition: { duration: 0.15, ease: [0.22, 1, 0.36, 1] } }}
+            transition={SPRING_SNAPPY}
+            className="glass-drawer flex h-full w-full max-w-md flex-col"
+          >
         <header
           className="flex items-center justify-between px-5 py-4"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
@@ -194,7 +207,9 @@ export function UndoHistoryDrawer() {
             </div>
           )}
         </div>
-      </aside>
-    </div>
+      </motion.aside>
+    </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -416,7 +416,7 @@ export function TaskListView() {
                   e.stopPropagation();
                   selectTask(task.id);
                 }}
-                className={`text-left text-[0.875rem] leading-snug font-medium ${
+                className={`dida-content-text text-left leading-snug font-medium ${
                   task.status === "done" ? "line-through opacity-55" : ""
                 }`}
                 style={{ color: "var(--text-primary)" }}

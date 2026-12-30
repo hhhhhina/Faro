@@ -17,7 +17,7 @@ import {
   type HabitStatusItem,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
-import { SPRING_BOUNCY, SPRING_SNAPPY } from "./MotionPrimitives";
+import { SPRING_BOUNCY, SPRING_SNAPPY, SparkBurst } from "./MotionPrimitives";
 
 export interface HabitPanelProps {
   refreshSignal?: number;
@@ -76,6 +76,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [form, setForm] = useState<CompactHabitForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [sparkByHabit, setSparkByHabit] = useState<Record<string, number>>({});
 
   const fetchSeqRef = useRef(0);
 
@@ -123,6 +124,12 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
 
   async function handleCheckin(item: HabitStatusItem, delta: number) {
     if (busyId) return;
+    if (delta > 0) {
+      setSparkByHabit((prev) => ({
+        ...prev,
+        [item.habit.id]: (prev[item.habit.id] ?? 0) + 1,
+      }));
+    }
     setBusyId(item.habit.id);
     setError(null);
     try {
@@ -487,20 +494,24 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
                             item.completed && !multiTarget ? -1 : 1,
                           )
                         }
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.75px] transition-colors disabled:opacity-50"
+                        className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-[1.75px] transition-colors disabled:opacity-50"
                         style={{
                           borderColor: color,
                           backgroundColor: item.completed ? color : "transparent",
                           color: item.completed ? "#fff" : color,
                         }}
                       >
+                        <SparkBurst
+                          burstKey={sparkByHabit[item.habit.id] ?? 0}
+                          color={color}
+                        />
                         {item.completed ? <Check size={12} strokeWidth={2.5} /> : <Plus size={12} />}
                       </motion.button>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span
-                            className={`truncate text-xs font-medium ${
+                            className={`dida-content-text truncate font-medium ${
                               item.completed ? "line-through opacity-60" : ""
                             }`}
                             style={{ color: "var(--text-primary)" }}

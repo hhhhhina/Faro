@@ -155,17 +155,23 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     cleanup();
   });
 
-  it("AmbientBackdrop renders silk, glow, and minimal modes cleanly with zero canvas/WebGL", () => {
+  it("AmbientBackdrop renders silk, aurora, dots, and minimal modes cleanly with zero canvas/WebGL", () => {
     const { container, rerender } = render(<AmbientBackdrop mode="silk" />);
     const silk = screen.getByTestId("ambient-backdrop");
     expect(silk.getAttribute("data-ambient-mode")).toBe("silk");
-    expect(silk.children.length).toBeGreaterThanOrEqual(2);
+    expect(silk.children.length).toBe(3);
     expect(container.querySelector("canvas")).toBeNull();
 
-    rerender(<AmbientBackdrop mode="glow" />);
-    const glow = screen.getByTestId("ambient-backdrop");
-    expect(glow.getAttribute("data-ambient-mode")).toBe("glow");
-    expect(glow.children.length).toBe(1);
+    rerender(<AmbientBackdrop mode="aurora" />);
+    const aurora = screen.getByTestId("ambient-backdrop");
+    expect(aurora.getAttribute("data-ambient-mode")).toBe("aurora");
+    expect(aurora.children.length).toBe(2);
+    expect(container.querySelector("canvas")).toBeNull();
+
+    rerender(<AmbientBackdrop mode="dots" />);
+    const dots = screen.getByTestId("ambient-backdrop");
+    expect(dots.getAttribute("data-ambient-mode")).toBe("dots");
+    expect(dots.children.length).toBe(2);
     expect(container.querySelector("canvas")).toBeNull();
 
     rerender(<AmbientBackdrop mode="minimal" />);
@@ -276,13 +282,13 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     });
   });
 
-  it("SettingsAppearanceModal toggles Cloudy glass_style (液态玻璃/柔和毛玻璃), ambient_mode (丝绸流光/柔和微光/极简纯色), sidebar_mode, and omits 精选预设", async () => {
+  it("SettingsAppearanceModal toggles Cloudy glass_style (液态玻璃/柔和毛玻璃), 4-mode ambient_mode (丝绸流光/极光纱幕/静谧点阵/极简纯色), sidebar_mode, and omits 精选预设 & 柔和微光", async () => {
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
     expect(screen.queryByText("精选预设")).toBeNull();
-    expect(screen.getByText("材质、氛围与侧边栏形态")).toBeTruthy();
-    expect(screen.getByText(/液态玻璃外观、番茄悬浮胶囊/)).toBeTruthy();
+    expect(screen.queryByText("柔和微光")).toBeNull();
+    expect(screen.getByText("材质与动态氛围")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "柔和毛玻璃" }));
     await waitFor(() => {
@@ -292,15 +298,23 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "柔和微光" }));
+    fireEvent.click(screen.getByRole("button", { name: /极光纱幕/ }));
     await waitFor(() => {
-      expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("glow");
+      expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("aurora");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
-        expect.objectContaining({ ambient_mode: "glow" }),
+        expect.objectContaining({ ambient_mode: "aurora" }),
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "极简纯色" }));
+    fireEvent.click(screen.getByRole("button", { name: /静谧点阵/ }));
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("dots");
+      expect(mockApi.themeSave).toHaveBeenCalledWith(
+        expect.objectContaining({ ambient_mode: "dots" }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /极简纯色/ }));
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("minimal");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
@@ -320,7 +334,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       expect(document.documentElement.getAttribute("data-glass-style")).toBe("liquid");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "丝绸流光" }));
+    fireEvent.click(screen.getByRole("button", { name: /丝绸流光/ }));
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("silk");
     });

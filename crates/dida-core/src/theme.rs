@@ -56,7 +56,9 @@ pub enum GlassStyle {
 pub enum AmbientMode {
     #[default]
     Silk,
-    Glow,
+    #[serde(alias = "glow")]
+    Aurora,
+    Dots,
     Minimal,
 }
 
@@ -805,5 +807,17 @@ mod tests {
         assert_eq!(saved.glass_style, GlassStyle::Frosted);
         assert_eq!(saved.ambient_mode, AmbientMode::Minimal);
         assert_eq!(ThemeRepo::load_theme(&db).unwrap(), custom);
+
+        // Legacy "glow" deserializes cleanly as Aurora, and Aurora/Dots round-trip.
+        let legacy_glow = ThemeConfig::import_json(r##"{"ambient_mode":"glow"}"##).unwrap();
+        assert_eq!(legacy_glow.ambient_mode, AmbientMode::Aurora);
+        let dots = ThemeConfig {
+            ambient_mode: AmbientMode::Dots,
+            ..custom
+        };
+        assert_eq!(
+            ThemeConfig::import_json(&dots.export_json()).unwrap().ambient_mode,
+            AmbientMode::Dots
+        );
     }
 }

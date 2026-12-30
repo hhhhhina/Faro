@@ -253,8 +253,8 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     expect(screen.getByText("明暗模式")).toBeTruthy();
     expect(screen.queryByText("精选预设")).toBeNull();
 
-    // Switch to 同步 tab
-    fireEvent.click(screen.getByRole("tab", { name: "同步" }));
+    // Switch to unified 数据与同步 tab
+    fireEvent.click(screen.getByRole("tab", { name: /数据与同步/ }));
 
     await waitFor(() => {
       expect(mockApi.syncStatus).toHaveBeenCalledTimes(1);
