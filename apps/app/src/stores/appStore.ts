@@ -12,6 +12,7 @@ import {
   type Task,
   type TaskFilter,
   type UndoSummary,
+  type UpdateListInput,
   type UpdateTaskInput,
 } from "../lib/api";
 
@@ -159,6 +160,7 @@ export interface AppStoreState {
   refreshSelectedSubtasks: (taskId: string, includeDeleted?: boolean) => Promise<void>;
   refreshUndoHistory: () => Promise<void>;
   createList: (name: string, color?: string | null) => Promise<List>;
+  updateList: (id: string, input: UpdateListInput) => Promise<List>;
   deleteList: (id: string) => Promise<void>;
   createTask: (input: CreateTaskInput) => Promise<Task>;
   updateTask: (id: string, input: UpdateTaskInput) => Promise<Task>;
@@ -376,6 +378,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         color,
         sort_order: get().lists.length,
       });
+      get().bumpDataVersion();
+      await get().refreshAll();
+      return list;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
+  },
+
+  updateList: async (id, input) => {
+    try {
+      const list = await api.listUpdate(id, input);
       get().bumpDataVersion();
       await get().refreshAll();
       return list;

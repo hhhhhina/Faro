@@ -4,9 +4,10 @@ import { useThemeStore } from "../stores/themeStore";
 
 export interface AmbientBackdropProps {
   mode?: AmbientMode;
+  className?: string;
 }
 
-export function AmbientBackdrop({ mode }: AmbientBackdropProps = {}) {
+export function AmbientBackdrop({ mode, className = "" }: AmbientBackdropProps = {}) {
   const storeMode = useThemeStore((s) => s.theme.ambient_mode ?? "silk");
   const isFocusRunning = useFocusStore((s) =>
     Boolean(s.activeSession || (s.phase === "break" && s.breakRunning)),
@@ -21,12 +22,13 @@ export function AmbientBackdrop({ mode }: AmbientBackdropProps = {}) {
       aria-hidden="true"
       className={`ambient-backdrop-root ${
         resolvedMode === "silk" && isFocusRunning ? "ambient-silk-focus" : ""
-      }`}
+      } ${className}`}
     >
       {resolvedMode === "silk" && (
         <>
           <div className="ambient-silk-orb-a" />
           <div className="ambient-silk-orb-b" />
+          <div className="ambient-silk-orb-c" />
         </>
       )}
       {resolvedMode === "glow" && <div className="ambient-glow-layer" />}

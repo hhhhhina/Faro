@@ -187,13 +187,10 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<Sidebar />);
 
-    expect(screen.getByText("收集箱")).toBeTruthy();
-    expect(screen.getByText("今天")).toBeTruthy();
-    expect(screen.getByText("最近7天")).toBeTruthy();
-    expect(screen.getByText("日历")).toBeTruthy();
-    expect(screen.queryByText("四象限")).toBeNull();
-    expect(screen.queryByText("习惯")).toBeNull();
-    expect(screen.queryByText("番茄专注")).toBeNull();
+    expect(screen.getByRole("button", { name: "任务" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "日历" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "四象限" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "番茄专注" })).toBeNull();
   });
 
   it("renders nested subtasks under their parent with independent due-date badges and invokes taskComplete on check", async () => {
@@ -776,18 +773,22 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       </div>,
     );
 
-    const tasksGroup = screen.getByTestId("sidebar-tasks-group");
-    expect(within(tasksGroup).getByRole("button", { name: "收集箱" })).toBeTruthy();
-    expect(within(tasksGroup).getByRole("button", { name: "今天" })).toBeTruthy();
-    expect(within(tasksGroup).getByRole("button", { name: "最近7天" })).toBeTruthy();
+    const sidebar = screen.getByTestId("app-sidebar");
+    expect(sidebar.getAttribute("data-sidebar-mode")).toBe("expanded");
 
-    // Collapse & expand the grouped "任务" slot
-    const groupToggle = within(tasksGroup).getByRole("button", { name: /任务/ });
-    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(groupToggle);
-    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(groupToggle);
-    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
+    // Collapse to icon rail, then switch to floating capsule dock, then back to expanded
+    fireEvent.click(within(sidebar).getByRole("button", { name: "收缩侧边栏" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("collapsed");
+    });
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "切换胶囊侧边栏" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("capsule");
+    });
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "展开侧边栏" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("expanded");
+    });
 
     // Task header segmented switcher tabs
     const scopeTabs = screen.getByRole("tablist", { name: "任务范围切换" });
@@ -850,11 +851,11 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       </div>,
     );
 
-    const tagsSection = screen.getByTestId("sidebar-tags-section");
-    expect(within(tagsSection).getByText("#工作")).toBeTruthy();
-    expect(within(tagsSection).getByText("2")).toBeTruthy();
-    expect(within(tagsSection).getByText("#读书")).toBeTruthy();
-    expect(within(tagsSection).getByText("1")).toBeTruthy();
+    const classificationBar = screen.getByTestId("task-classification-bar");
+    expect(within(classificationBar).getByText("#工作")).toBeTruthy();
+    expect(within(classificationBar).getByText("2")).toBeTruthy();
+    expect(within(classificationBar).getByText("#读书")).toBeTruthy();
+    expect(within(classificationBar).getByText("1")).toBeTruthy();
 
     // Clicking tag chip on a task row filters without selecting task
     const row = screen.getByTestId("task-row-work-1");
@@ -889,8 +890,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       expect(useAppStore.getState().activeView).toEqual({ key: "today" });
     });
 
-    // Sidebar tag item navigates to that tag view
-    fireEvent.click(within(tagsSection).getByRole("button", { name: /#读书/ }));
+    // Inline classification bar tag chip navigates to that tag view
+    fireEvent.click(within(classificationBar).getByRole("button", { name: /#读书/ }));
     await waitFor(() => {
       expect(useAppStore.getState().activeView).toEqual({ key: "tag", tag: "读书" });
       expect(mockApi.tasksList).toHaveBeenCalledWith(

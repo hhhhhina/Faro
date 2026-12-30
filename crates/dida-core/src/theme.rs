@@ -60,6 +60,15 @@ pub enum AmbientMode {
     Minimal,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    #[default]
+    Expanded,
+    Collapsed,
+    Capsule,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisibleModules {
@@ -301,16 +310,18 @@ pub struct LocalAppearanceConfig {
     pub background_dim_opacity: f64,
     pub window_opacity: f64,
     pub widget_styles: BTreeMap<String, WidgetStyle>,
+    pub sidebar_mode: SidebarMode,
 }
 
 impl Default for LocalAppearanceConfig {
     fn default() -> Self {
         Self {
             background_image_path: None,
-            background_blur_px: 12.0,
-            background_dim_opacity: 0.15,
-            window_opacity: 0.92,
+            background_blur_px: 16.0,
+            background_dim_opacity: 0.0,
+            window_opacity: 0.78,
             widget_styles: BTreeMap::new(),
+            sidebar_mode: SidebarMode::Expanded,
         }
     }
 }
@@ -382,6 +393,7 @@ impl LocalAppearanceConfig {
             background_dim_opacity,
             window_opacity,
             widget_styles,
+            sidebar_mode: self.sidebar_mode,
         })
     }
 }
@@ -557,6 +569,7 @@ mod tests {
             background_dim_opacity: 0.35,
             window_opacity: 0.85,
             widget_styles,
+            sidebar_mode: SidebarMode::Capsule,
         };
         ThemeRepo::save_local_appearance(&db, &local).unwrap();
 
@@ -705,6 +718,7 @@ mod tests {
             background_dim_opacity: 1.8,
             window_opacity: -0.2,
             widget_styles: styles,
+            sidebar_mode: SidebarMode::Collapsed,
         };
 
         let hlc_before = db.current_hlc();

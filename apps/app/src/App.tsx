@@ -4,7 +4,6 @@ import {
   Calendar,
   CheckSquare,
   Menu,
-  Repeat2,
   SlidersHorizontal,
   Timer,
   X,
@@ -20,13 +19,12 @@ import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { SPRING_SNAPPY } from "./components/MotionPrimitives";
-import { Sidebar } from "./components/Sidebar";
+import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
 import { TaskListView } from "./components/TaskListView";
 import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
 import { EisenhowerView } from "./components/EisenhowerView";
 import { UndoHistoryDrawer } from "./components/UndoHistoryDrawer";
 import { CalendarView } from "./components/calendar/CalendarView";
-import { HabitsView } from "./components/HabitsView";
 import { PomodoroView } from "./components/PomodoroView";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
 
@@ -39,6 +37,12 @@ export function App() {
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const colorMode = useThemeStore((s) => s.theme.color_mode);
   const visibleModules = useThemeStore((s) => s.theme.visible_modules);
+  const hasWallpaper = useThemeStore(
+    (s) => Boolean(s.localAppearance.background_image_path),
+  );
+  const hasDimLayer = useThemeStore(
+    (s) => s.localAppearance.background_dim_opacity > 0.005,
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   useEffect(() => {
@@ -199,7 +203,7 @@ export function App() {
       case "eisenhower":
         return <EisenhowerView />;
       case "habits":
-        return <HabitsView refreshSignal={dataVersion} />;
+        return <TaskListView />;
       case "pomodoro":
         return (
           <PomodoroView
@@ -229,6 +233,7 @@ export function App() {
     activeView.key === "next7" ||
     activeView.key === "list" ||
     activeView.key === "tag" ||
+    activeView.key === "habits" ||
     activeView.key === "completed" ||
     activeView.key === "trash";
 
@@ -259,14 +264,6 @@ export function App() {
       onClick: () => void setActiveView({ key: "pomodoro" }),
     },
     {
-      id: "habits",
-      label: "习惯",
-      icon: Repeat2,
-      active: activeView.key === "habits",
-      visible: visibleModules.habits,
-      onClick: () => void setActiveView({ key: "habits" }),
-    },
-    {
       id: "settings",
       label: "设置",
       icon: SlidersHorizontal,
@@ -279,9 +276,9 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell-root flex h-screen w-screen">
-        {/* Device-local wallpaper, dim & pure-GPU Cloudy ambient layers */}
-        <div className="app-wallpaper-layer" aria-hidden="true" />
-        <div className="app-dim-layer" aria-hidden="true" />
+        {/* Device-local wallpaper, dim (mounted only when active) & pure-GPU Cloudy ambient layers */}
+        {hasWallpaper && <div className="app-wallpaper-layer" aria-hidden="true" />}
+        {hasDimLayer && <div className="app-dim-layer" aria-hidden="true" />}
         <AmbientBackdrop />
 
         {/* Main translucent shell */}
@@ -295,6 +292,7 @@ export function App() {
           />
 
           <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden pb-20 md:pb-0">
+            <DesktopWindowTitleBar />
             {/* Compact HyperOS 4 mobile top bar */}
             <header
               className="glass-surface flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 md:hidden"

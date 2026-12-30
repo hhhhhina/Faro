@@ -1,36 +1,34 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Calendar,
-  CalendarClock,
   CheckCircle2,
   CheckSquare,
-  ChevronDown,
   Grid2x2,
   History,
-  Inbox,
   Minus,
-  Plus,
-  Repeat2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pill,
   SlidersHorizontal,
   Square,
-  Sun,
-  Tag,
   Timer,
   Trash2,
   X,
 } from "lucide-react";
-import { windowControls } from "../lib/api";
+import { windowControls, type SidebarMode } from "../lib/api";
 import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
-import { SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
+import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
 
 interface NavItem {
+  id: string;
   view: ActiveView;
   label: string;
   icon: ReactNode;
   visible: boolean;
+  isActive: (activeView: ActiveView) => boolean;
 }
 
 export interface SidebarProps {
@@ -39,37 +37,22 @@ export interface SidebarProps {
   onCloseMobileDrawer?: () => void;
 }
 
-function isSameView(a: ActiveView, b: ActiveView): boolean {
-  if (a.key !== b.key) return false;
-  if (a.key === "list" && b.key === "list") {
-    return a.listId === b.listId;
-  }
-  if (a.key === "tag" && b.key === "tag") {
-    return a.tag === b.tag;
-  }
-  return true;
-}
-
-const TASK_SUB_BADGE: Partial<Record<ActiveView["key"], string>> = {
-  inbox: "收集箱",
-  today: "今天",
-  next7: "近7天",
-};
-
-function renderActivePill(layoutId: string) {
+function isTaskWorkspaceView(view: ActiveView): boolean {
   return (
-    <motion.span
-      layoutId={layoutId}
-      transition={SPRING_SNAPPY}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 -z-10"
-      style={{
-        borderRadius: "var(--radius-control)",
-        backgroundColor: "var(--accent-soft)",
-      }}
-    />
+    view.key === "today" ||
+    view.key === "inbox" ||
+    view.key === "next7" ||
+    view.key === "list" ||
+    view.key === "tag" ||
+    view.key === "habits"
   );
 }
+
+const NEXT_MODE_LABEL: Record<SidebarMode, string> = {
+  expanded: "收缩侧边栏",
+  collapsed: "切换为胶囊导航",
+  capsule: "展开侧边栏",
+};
 
 export function Sidebar({
   onOpenSettings,
@@ -77,21 +60,16 @@ export function Sidebar({
   onCloseMobileDrawer,
 }: SidebarProps) {
   const activeView = useAppStore((s) => s.activeView);
-  const lists = useAppStore((s) => s.lists);
-  const tags = useAppStore((s) => s.tags);
   const undoHistory = useAppStore((s) => s.undoHistory);
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const createList = useAppStore((s) => s.createList);
   const setUndoDrawerOpen = useAppStore((s) => s.setUndoDrawerOpen);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const visibleModules = useThemeStore((s) => s.theme.visible_modules);
+  const sidebarMode: SidebarMode = useThemeStore(
+    (s) => s.localAppearance.sidebar_mode ?? "expanded",
+  );
+  const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
   const androidMode = isAndroidNative();
-
-  const [tasksExpanded, setTasksExpanded] = useState(true);
-  const [tagsExpanded, setTagsExpanded] = useState(true);
-  const [addingList, setAddingList] = useState(false);
-  const [newListName, setNewListName] = useState("");
-  const [listError, setListError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!mobileDrawerOpen || !onCloseMobileDrawer) return;
@@ -104,88 +82,61 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [mobileDrawerOpen, onCloseMobileDrawer]);
 
-  const taskScopeItems: NavItem[] = [
-    {
-      view: { key: "inbox" },
-      label: "收集箱",
-      icon: <Inbox size={15} />,
-      visible: true,
-    },
-    {
-      view: { key: "today" },
-      label: "今天",
-      icon: <Sun size={15} />,
-      visible: visibleModules.today,
-    },
-    {
-      view: { key: "next7" },
-      label: "最近7天",
-      icon: <CalendarClock size={15} />,
-      visible: visibleModules.next_7_days,
-    },
-  ];
-
   const primaryItems: NavItem[] = [
     {
+      id: "tasks",
+      view: { key: visibleModules.today ? "today" : "inbox" },
+      label: "任务",
+      icon: <CheckSquare size={17} />,
+      visible: true,
+      isActive: isTaskWorkspaceView,
+    },
+    {
+      id: "calendar",
       view: { key: "calendar" },
       label: "日历",
-      icon: <Calendar size={16} />,
+      icon: <Calendar size={17} />,
       visible: visibleModules.calendar,
+      isActive: (v) => v.key === "calendar",
     },
     {
+      id: "eisenhower",
       view: { key: "eisenhower" },
       label: "四象限",
-      icon: <Grid2x2 size={16} />,
+      icon: <Grid2x2 size={17} />,
       visible: visibleModules.eisenhower,
+      isActive: (v) => v.key === "eisenhower",
     },
     {
-      view: { key: "habits" },
-      label: "习惯",
-      icon: <Repeat2 size={16} />,
-      visible: visibleModules.habits,
-    },
-    {
+      id: "pomodoro",
       view: { key: "pomodoro" },
       label: "番茄专注",
-      icon: <Timer size={16} />,
+      icon: <Timer size={17} />,
       visible: visibleModules.pomodoro,
+      isActive: (v) => v.key === "pomodoro",
     },
   ];
-
-  const activeTaskSubBadge = TASK_SUB_BADGE[activeView.key] ?? null;
 
   const utilityItems: NavItem[] = [
     {
+      id: "completed",
       view: { key: "completed" },
       label: "已完成",
       icon: <CheckCircle2 size={16} />,
       visible: true,
+      isActive: (v) => v.key === "completed",
     },
     {
+      id: "trash",
       view: { key: "trash" },
       label: "回收站",
       icon: <Trash2 size={16} />,
       visible: true,
+      isActive: (v) => v.key === "trash",
     },
   ];
 
   const pendingUndoCount = undoHistory.filter((entry) => entry.undone_at === null).length;
-
-  async function handleCreateList(e: FormEvent, isMobile: boolean) {
-    e.preventDefault();
-    const trimmed = newListName.trim();
-    if (!trimmed) return;
-    setListError(null);
-    try {
-      const created = await createList(trimmed);
-      setNewListName("");
-      setAddingList(false);
-      await setActiveView({ key: "list", listId: created.id });
-      if (isMobile) onCloseMobileDrawer?.();
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : String(err));
-    }
-  }
 
   function handleSelectView(view: ActiveView, isMobile: boolean) {
     void setActiveView(view);
@@ -201,410 +152,286 @@ export function Sidebar({
     }
   }
 
-  function renderSidebarBody(isMobile: boolean) {
-    const pillLayoutId = isMobile ? "mobile-sidebar-active-pill" : "sidebar-active-pill";
-    return (
-      <>
-        {/* Navigation */}
-        <div className="custom-scrollbar flex-1 overflow-y-auto px-2.5 pb-3 pt-1">
-          <nav aria-label={isMobile ? "移动端导航" : "主导航"} className="space-y-0.5">
-            {/* Grouped collapsible Tasks slot (Inbox / Today / Next 7 Days) */}
-            <div data-testid={isMobile ? "mobile-sidebar-tasks-group" : "sidebar-tasks-group"} className="mb-1">
-              <button
-                type="button"
-                aria-expanded={tasksExpanded}
-                onClick={() => setTasksExpanded((prev) => !prev)}
-                className="dida-transition flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[0.8125rem] font-semibold hover:bg-black/5 dark:hover:bg-white/5"
+  function setMode(next: SidebarMode) {
+    void updateLocalAppearance({ sidebar_mode: next }).catch(() => {});
+  }
+
+  function cycleCollapse() {
+    setMode(sidebarMode === "expanded" ? "collapsed" : "expanded");
+  }
+
+  function toggleCapsule() {
+    setMode(sidebarMode === "capsule" ? "expanded" : "capsule");
+  }
+
+  const isCompact = sidebarMode !== "expanded";
+  const isCapsule = sidebarMode === "capsule";
+
+  function renderNavItems(
+    items: NavItem[],
+    pillLayoutId: string,
+    compact: boolean,
+    capsule: boolean,
+    isMobile: boolean,
+  ) {
+    return items
+      .filter((item) => item.visible)
+      .map((item) => {
+        const active = item.isActive(activeView);
+        return (
+          <button
+            key={item.id}
+            type="button"
+            title={item.label}
+            aria-label={item.label}
+            aria-current={active ? "page" : undefined}
+            onClick={() => handleSelectView(item.view, isMobile)}
+            className={`dida-transition cloudy-press relative z-0 flex items-center ${
+              compact
+                ? capsule
+                  ? "mx-auto h-10 w-10 justify-center rounded-full"
+                  : "mx-auto h-9 w-10 justify-center rounded-xl"
+                : "w-full gap-2.5 px-3 py-2 text-left text-[0.8125rem] font-medium"
+            } hover:bg-black/5 dark:hover:bg-white/10`}
+            style={{
+              borderRadius: compact ? undefined : "var(--radius-control)",
+              color: active ? "var(--accent)" : "var(--text-primary)",
+            }}
+          >
+            {active && (
+              <motion.span
+                layoutId={pillLayoutId}
+                transition={SPRING_LIQUID}
+                aria-hidden="true"
+                className={`liquid-lens-pill pointer-events-none absolute inset-0 -z-10 ${
+                  capsule ? "rounded-full" : compact ? "rounded-xl" : ""
+                }`}
                 style={{
-                  borderRadius: "var(--radius-control)",
-                  color: activeTaskSubBadge
-                    ? "var(--accent)"
-                    : "var(--text-primary)",
+                  borderRadius: compact ? undefined : "var(--radius-control)",
                 }}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <CheckSquare size={16} className="shrink-0 opacity-90" />
-                  <span className="truncate">任务</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {!tasksExpanded && activeTaskSubBadge && (
-                    <span
-                      className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none font-medium"
-                      style={{
-                        backgroundColor: "var(--accent-soft)",
-                        color: "var(--accent)",
-                      }}
-                    >
-                      {activeTaskSubBadge}
-                    </span>
-                  )}
-                  <motion.span
-                    animate={{ rotate: tasksExpanded ? 0 : -90 }}
-                    transition={SPRING_SNAPPY}
-                    className="inline-flex opacity-70"
-                  >
-                    <ChevronDown size={13} />
-                  </motion.span>
-                </span>
-              </button>
-
-              <SmoothCollapse open={tasksExpanded}>
-                <div className="mt-0.5 space-y-0.5 pl-3">
-                  {taskScopeItems
-                    .filter((item) => item.visible)
-                    .map((item) => {
-                      const active = isSameView(activeView, item.view);
-                      return (
-                        <button
-                          key={item.view.key}
-                          type="button"
-                          onClick={() => handleSelectView(item.view, isMobile)}
-                          className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-                          style={{
-                            borderRadius: "var(--radius-control)",
-                            color: active ? "var(--accent)" : "var(--text-primary)",
-                          }}
-                        >
-                          {active && renderActivePill(pillLayoutId)}
-                          <span className="shrink-0 opacity-90">{item.icon}</span>
-                          <span className="truncate">{item.label}</span>
-                        </button>
-                      );
-                    })}
-                </div>
-              </SmoothCollapse>
-            </div>
-
-            {primaryItems
-              .filter((item) => item.visible)
-              .map((item) => {
-                const active = isSameView(activeView, item.view);
-                return (
-                  <button
-                    key={item.view.key}
-                    type="button"
-                    onClick={() => handleSelectView(item.view, isMobile)}
-                    className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-[0.8125rem] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-                    style={{
-                      borderRadius: "var(--radius-control)",
-                      color: active ? "var(--accent)" : "var(--text-primary)",
-                    }}
-                  >
-                    {active && renderActivePill(pillLayoutId)}
-                    <span className="shrink-0 opacity-90">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-          </nav>
-
-          {/* Custom Lists */}
-          <div className="mt-5">
-            <div className="mb-1.5 flex items-center justify-between px-2.5">
-              <span
-                className="text-[0.6875rem] font-semibold tracking-wider uppercase"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                清单
-              </span>
-              <button
-                type="button"
-                aria-label="新建清单"
-                onClick={() => setAddingList((prev) => !prev)}
-                className="dida-transition flex h-5 w-5 items-center justify-center rounded-md"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <Plus size={13} />
-              </button>
-            </div>
-
-            {addingList && (
-              <form
-                onSubmit={(e) => void handleCreateList(e, isMobile)}
-                className="mb-1.5 px-1"
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newListName}
-                  onChange={(e) => setNewListName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      setAddingList(false);
-                      setNewListName("");
-                    }
-                  }}
-                  placeholder="输入清单名称..."
-                  className="control-surface w-full px-2.5 py-1.5 text-xs"
-                />
-                {listError && (
-                  <p className="mt-1 px-1 text-[0.6875rem] text-rose-500">{listError}</p>
-                )}
-              </form>
+              />
             )}
-
-            <div className="space-y-0.5">
-              {lists.map((list) => {
-                const targetView: ActiveView = { key: "list", listId: list.id };
-                const active = isSameView(activeView, targetView);
-                return (
-                  <button
-                    key={list.id}
-                    type="button"
-                    onClick={() => handleSelectView(targetView, isMobile)}
-                    className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
-                    style={{
-                      borderRadius: "var(--radius-control)",
-                      color: active ? "var(--accent)" : "var(--text-primary)",
-                    }}
-                  >
-                    {active && renderActivePill(pillLayoutId)}
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: list.color ?? "var(--accent)" }}
-                    />
-                    <span className="truncate">{list.name}</span>
-                  </button>
-                );
-              })}
-              {lists.length === 0 && !addingList && (
-                <p
-                  className="px-2.5 py-1 text-xs opacity-65"
-                  style={{ color: "var(--text-tertiary)" }}
-                >
-                  暂无自定义清单
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Tags Filter Section */}
-          <div data-testid={isMobile ? "mobile-sidebar-tags-section" : "sidebar-tags-section"} className="mt-5">
-            <button
-              type="button"
-              aria-expanded={tagsExpanded}
-              onClick={() => setTagsExpanded((prev) => !prev)}
-              className="dida-transition mb-1 flex w-full items-center justify-between px-2.5 py-1 text-left hover:opacity-90"
-            >
-              <span
-                className="flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-wider uppercase"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                <Tag size={11} />
-                标签
-              </span>
-              <span className="flex items-center gap-1">
-                {!tagsExpanded && tags.length > 0 && (
-                  <span
-                    className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none"
-                    style={{
-                      backgroundColor: "var(--bg-hover)",
-                      color: "var(--text-tertiary)",
-                    }}
-                  >
-                    {tags.length}
-                  </span>
-                )}
-                <motion.span
-                  animate={{ rotate: tagsExpanded ? 0 : -90 }}
-                  transition={SPRING_SNAPPY}
-                  className="inline-flex opacity-65"
-                  style={{ color: "var(--text-tertiary)" }}
-                >
-                  <ChevronDown size={12} />
-                </motion.span>
-              </span>
-            </button>
-
-            <SmoothCollapse open={tagsExpanded}>
-              <div className="space-y-0.5">
-                {tags.map((tagItem) => {
-                  const targetView: ActiveView = { key: "tag", tag: tagItem.name };
-                  const active = isSameView(activeView, targetView);
-                  return (
-                    <button
-                      key={tagItem.name}
-                      type="button"
-                      onClick={() => handleSelectView(targetView, isMobile)}
-                      className="dida-transition relative z-0 flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
-                      style={{
-                        borderRadius: "var(--radius-control)",
-                        color: active ? "var(--accent)" : "var(--text-primary)",
-                      }}
-                    >
-                      {active && renderActivePill(pillLayoutId)}
-                      <span className="flex min-w-0 items-center gap-2">
-                        {tagItem.color && (
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: tagItem.color }}
-                          />
-                        )}
-                        <span className="truncate">#{tagItem.name}</span>
-                      </span>
-                      <span
-                        className="shrink-0 rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums"
-                        style={{
-                          backgroundColor: active ? "var(--bg-elevated)" : "var(--bg-hover)",
-                          color: active ? "var(--accent)" : "var(--text-tertiary)",
-                        }}
-                      >
-                        {tagItem.task_count}
-                      </span>
-                    </button>
-                  );
-                })}
-                {tags.length === 0 && (
-                  <p
-                    className="px-2.5 py-1 text-xs opacity-65"
-                    style={{ color: "var(--text-tertiary)" }}
-                  >
-                    暂无标签
-                  </p>
-                )}
-              </div>
-            </SmoothCollapse>
-          </div>
-
-          {/* Completed / Trash */}
-          <div
-            className="mt-5 space-y-0.5 pt-3"
-            style={{ borderTop: "1px solid var(--border-subtle)" }}
-          >
-            {utilityItems.map((item) => {
-              const active = isSameView(activeView, item.view);
-              return (
-                <button
-                  key={item.view.key}
-                  type="button"
-                  onClick={() => handleSelectView(item.view, isMobile)}
-                  className="dida-transition relative z-0 flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[0.8125rem] hover:bg-black/5 dark:hover:bg-white/5"
-                  style={{
-                    borderRadius: "var(--radius-control)",
-                    color: active ? "var(--accent)" : "var(--text-secondary)",
-                  }}
-                >
-                  {active && renderActivePill(pillLayoutId)}
-                  <span className="shrink-0 opacity-85">{item.icon}</span>
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Footer triggers */}
-        <div
-          className="flex items-center justify-between gap-1.5 px-2.5 py-2.5"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (isMobile) onCloseMobileDrawer?.();
-              setUndoDrawerOpen(true);
-            }}
-            className="dida-transition flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium"
-            style={{
-              borderRadius: "var(--radius-control)",
-              color: "var(--text-secondary)",
-              backgroundColor: "var(--bg-hover)",
-            }}
-          >
-            <History size={14} />
-            <span>撤销历史</span>
-            {pendingUndoCount > 0 && (
-              <span
-                className="rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none text-white"
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                {pendingUndoCount}
-              </span>
-            )}
+            <span className="shrink-0 opacity-90">{item.icon}</span>
+            {!compact && <span className="truncate">{item.label}</span>}
           </button>
-          <button
-            type="button"
-            aria-label="外观设置"
-            title="设置中心"
-            onClick={() => handleOpenSettings(isMobile)}
-            className="dida-transition flex h-8 w-8 items-center justify-center"
-            style={{
-              borderRadius: "var(--radius-control)",
-              color: "var(--text-secondary)",
-              backgroundColor: "var(--bg-hover)",
-            }}
-          >
-            <SlidersHorizontal size={14} />
-          </button>
-        </div>
-      </>
-    );
+        );
+      });
   }
 
   return (
     <>
-      <aside
-        data-testid="app-sidebar"
-        className="glass-surface relative z-10 hidden h-full w-60 shrink-0 flex-col border-y-0 border-l-0 select-none md:flex"
+      {/* Desktop / Tablet Sidebar (Expanded | Collapsed | Floating Capsule) */}
+      <div
+        className={`relative z-20 hidden h-full shrink-0 select-none md:flex ${
+          isCapsule ? "items-center py-3 pl-3 pr-1" : ""
+        }`}
       >
-        {/* Frameless window drag bar & controls (desktop only) */}
-        <div
-          data-tauri-drag-region={androidMode ? undefined : true}
-          className="flex h-11 shrink-0 items-center justify-between px-3.5"
+        <motion.aside
+          layout
+          transition={SPRING_LIQUID}
+          data-testid="app-sidebar"
+          data-sidebar-mode={sidebarMode}
+          className={`flex flex-col ${
+            isCapsule
+              ? "sidebar-capsule-dock h-full max-h-[620px] w-[58px] items-center py-3"
+              : isCompact
+                ? "glass-surface h-full w-[62px] border-y-0 border-l-0 py-2"
+                : "glass-surface h-full w-[204px] border-y-0 border-l-0"
+          }`}
         >
+          {/* Header: Logo + Collapse/Capsule controls */}
           <div
             data-tauri-drag-region={androidMode ? undefined : true}
-            className="flex items-center gap-2"
+            className={`flex shrink-0 items-center ${
+              isCompact
+                ? "flex-col gap-2 px-1 pb-2 pt-1"
+                : "h-11 justify-between px-3"
+            }`}
           >
-            <span
-              className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+            <div
+              data-tauri-drag-region={androidMode ? undefined : true}
+              className="flex items-center gap-2"
             >
-              D
-            </span>
-            <span
-              className="text-sm font-semibold tracking-tight"
-              style={{ color: "var(--text-primary)" }}
-            >
-              DidaLike
-            </span>
+              <span
+                className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-xs font-bold text-white shadow-sm"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                D
+              </span>
+              {!isCompact && (
+                <span
+                  className="text-sm font-semibold tracking-tight"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  DidaLike
+                </span>
+              )}
+            </div>
+
+            {!isCompact && (
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  aria-label="切换胶囊侧边栏"
+                  title="切换为悬浮胶囊侧边栏"
+                  onClick={toggleCapsule}
+                  className="dida-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <Pill size={13} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="收缩侧边栏"
+                  title="收缩侧边栏"
+                  onClick={cycleCollapse}
+                  className="dida-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <PanelLeftClose size={14} />
+                </button>
+              </div>
+            )}
           </div>
 
-          {!androidMode && (
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                aria-label="最小化窗口"
-                onClick={() => void windowControls.minimize()}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <Minus size={12} />
-              </button>
-              <button
-                type="button"
-                aria-label="最大化或还原窗口"
-                onClick={() => void windowControls.toggleMaximize()}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <Square size={10} />
-              </button>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                onClick={() => void windowControls.close()}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-rose-500/15 hover:text-rose-500"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-        </div>
+          {/* Primary & Utility Navigation */}
+          <div
+            className={`custom-scrollbar flex flex-1 flex-col overflow-y-auto ${
+              isCompact ? "items-center gap-1.5 px-1.5 py-2" : "px-2.5 pb-3 pt-1"
+            }`}
+          >
+            <nav
+              aria-label="主导航"
+              className={isCompact ? "flex flex-col items-center gap-1.5" : "space-y-1"}
+            >
+              {renderNavItems(
+                primaryItems,
+                "sidebar-active-pill",
+                isCompact,
+                isCapsule,
+                false,
+              )}
+            </nav>
 
-        {renderSidebarBody(false)}
-      </aside>
+            <div
+              className={
+                isCompact
+                  ? "mt-3 flex flex-col items-center gap-1.5 pt-3"
+                  : "mt-4 space-y-1 pt-3"
+              }
+              style={{
+                borderTop: "1px solid var(--border-subtle)",
+                width: isCompact ? "32px" : undefined,
+              }}
+            >
+              {renderNavItems(
+                utilityItems,
+                "sidebar-active-pill",
+                isCompact,
+                isCapsule,
+                false,
+              )}
+            </div>
+          </div>
+
+          {/* Footer triggers + compact mode toggles */}
+          <div
+            className={`flex shrink-0 ${
+              isCompact
+                ? "flex-col items-center gap-1.5 px-1 pt-2"
+                : "items-center justify-between gap-1.5 px-2.5 py-2.5"
+            }`}
+            style={{
+              borderTop: isCapsule ? "none" : "1px solid var(--border-subtle)",
+            }}
+          >
+            {isCompact && (
+              <>
+                <button
+                  type="button"
+                  aria-label={NEXT_MODE_LABEL[sidebarMode]}
+                  title={isCapsule ? "展开侧边栏" : "展开侧边栏"}
+                  onClick={() => setMode("expanded")}
+                  className={`dida-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
+                    isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
+                  }`}
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <PanelLeftOpen size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={isCapsule ? "切换为收缩栏" : "切换胶囊侧边栏"}
+                  title={isCapsule ? "切换为贴边收缩栏" : "切换为悬浮胶囊"}
+                  onClick={() => setMode(isCapsule ? "collapsed" : "capsule")}
+                  className={`dida-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
+                    isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
+                  }`}
+                  style={{
+                    color: isCapsule ? "var(--accent)" : "var(--text-secondary)",
+                    backgroundColor: isCapsule ? "var(--accent-soft)" : undefined,
+                  }}
+                >
+                  <Pill size={13} />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              aria-label="撤销历史"
+              title="撤销历史"
+              onClick={() => setUndoDrawerOpen(true)}
+              className={`dida-transition cloudy-press relative flex items-center justify-center gap-1.5 text-xs font-medium ${
+                isCompact
+                  ? isCapsule
+                    ? "h-9 w-9 rounded-full"
+                    : "h-8 w-8 rounded-lg"
+                  : "flex-1 px-2 py-1.5"
+              }`}
+              style={{
+                borderRadius: isCompact ? undefined : "var(--radius-control)",
+                color: "var(--text-secondary)",
+                backgroundColor: "var(--bg-hover)",
+              }}
+            >
+              <History size={14} />
+              {!isCompact && <span>撤销历史</span>}
+              {pendingUndoCount > 0 && (
+                <span
+                  className={`${
+                    isCompact ? "absolute -right-0.5 -top-0.5" : ""
+                  } rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none text-white`}
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {pendingUndoCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              aria-label="外观设置"
+              title="设置中心"
+              onClick={() => handleOpenSettings(false)}
+              className={`dida-transition cloudy-press-icon flex items-center justify-center ${
+                isCompact
+                  ? isCapsule
+                    ? "h-9 w-9 rounded-full"
+                    : "h-8 w-8 rounded-lg"
+                  : "h-8 w-8"
+              }`}
+              style={{
+                borderRadius: isCompact ? undefined : "var(--radius-control)",
+                color: "var(--text-secondary)",
+                backgroundColor: "var(--bg-hover)",
+              }}
+            >
+              <SlidersHorizontal size={14} />
+            </button>
+          </div>
+        </motion.aside>
+      </div>
 
       {/* HyperOS 4 mobile slide-over liquid-glass navigation drawer */}
       <AnimatePresence>
@@ -629,7 +456,7 @@ export function Sidebar({
               animate={{ x: 0 }}
               exit={{ x: "-100%" }}
               transition={SPRING_SNAPPY}
-              className="glass-drawer relative z-10 flex h-full w-72 max-w-[82vw] flex-col border-y-0 border-l-0 select-none"
+              className="glass-drawer relative z-10 flex h-full w-64 max-w-[80vw] flex-col border-y-0 border-l-0 select-none"
             >
               <div
                 className="flex h-12 shrink-0 items-center justify-between px-3.5"
@@ -659,11 +486,109 @@ export function Sidebar({
                   <X size={15} />
                 </button>
               </div>
-              {renderSidebarBody(true)}
+              <div className="custom-scrollbar flex-1 overflow-y-auto px-2.5 py-3">
+                <nav aria-label="移动端导航" className="space-y-1">
+                  {renderNavItems(
+                    primaryItems,
+                    "mobile-sidebar-active-pill",
+                    false,
+                    false,
+                    true,
+                  )}
+                </nav>
+                <div
+                  className="mt-4 space-y-1 pt-3"
+                  style={{ borderTop: "1px solid var(--border-subtle)" }}
+                >
+                  {renderNavItems(
+                    utilityItems,
+                    "mobile-sidebar-active-pill",
+                    false,
+                    false,
+                    true,
+                  )}
+                </div>
+              </div>
+              <div
+                className="flex items-center justify-between gap-1.5 px-2.5 py-2.5"
+                style={{ borderTop: "1px solid var(--border-subtle)" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCloseMobileDrawer?.();
+                    setUndoDrawerOpen(true);
+                  }}
+                  className="dida-transition flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium"
+                  style={{
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text-secondary)",
+                    backgroundColor: "var(--bg-hover)",
+                  }}
+                >
+                  <History size={14} />
+                  <span>撤销历史</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="外观设置"
+                  onClick={() => handleOpenSettings(true)}
+                  className="dida-transition flex h-8 w-8 items-center justify-center"
+                  style={{
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text-secondary)",
+                    backgroundColor: "var(--bg-hover)",
+                  }}
+                >
+                  <SlidersHorizontal size={14} />
+                </button>
+              </div>
             </motion.aside>
           </div>
         )}
       </AnimatePresence>
     </>
+  );
+}
+
+/** Frameless desktop top-right drag strip & window controls (hidden on Android). */
+export function DesktopWindowTitleBar() {
+  if (isAndroidNative()) return null;
+  return (
+    <div
+      data-tauri-drag-region
+      data-testid="desktop-window-bar"
+      className="hidden h-9 shrink-0 items-center justify-end px-2.5 select-none md:flex"
+    >
+      <div className="liquid-pill flex items-center gap-0.5 px-1.5 py-0.5">
+        <button
+          type="button"
+          aria-label="最小化窗口"
+          onClick={() => void windowControls.minimize()}
+          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <Minus size={11} />
+        </button>
+        <button
+          type="button"
+          aria-label="最大化或还原窗口"
+          onClick={() => void windowControls.toggleMaximize()}
+          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <Square size={9} />
+        </button>
+        <button
+          type="button"
+          aria-label="关闭窗口"
+          onClick={() => void windowControls.close()}
+          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-rose-500/15 hover:text-rose-500"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <X size={11} />
+        </button>
+      </div>
+    </div>
   );
 }

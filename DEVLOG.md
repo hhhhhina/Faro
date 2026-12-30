@@ -85,12 +85,37 @@
 
 ---
 
-## 当前版本验证快照（`main` @ `1239ac9`）
+## 2026-12-30｜实机首测反馈打磨：修复死锁、重构真玻璃与流光、三态胶囊侧边栏与极致低占用
 
-- **前端**：`tsc --noEmit` 0 错误；Vitest **72 / 72** 通过（7 个测试套件）；`vite build` 通过。
-- **Rust**：`cargo test --workspace --offline` **154 / 154** 通过；`dida-app --features custom-protocol` **30 / 30** 通过。
-- **Windows 发行版**：`dida-app.exe`（**8.54 MB**）+ `dida.exe`（**5.05 MB**）隔离环境实机 E2E（IPC 建联、添加任务、同步状态、列表回环）通过。
-- **Android 发行版**：`app-universal-release.apk`（**12.03 MB**）通过 `apksigner verify --verbose`（v2 签名）、单 `lib/arm64-v8a/libdida_app_lib.so` 校验、`llvm-nm -D` **16 / 16** JNI 符号导出校验，以及 `aapt2` Manifest 组件完整性校验。
+首版发布后结合 Windows 真机体验集中收集到 6 项核心痛点，逐一完成根因排查与重构落地：
+
+1. **彻底修复番茄悬浮胶囊死机 & 设置页卡在「读取状态中…」**
+   - **根因**：Windows Tauri v2 + WebView2 下，同步 `#[tauri::command] fn` 在主 STA 线程执行；若在其中调用 `WebviewWindowBuilder::build()`（以及托盘回调、全局快捷键、提醒分发里的 `run_on_main_thread`），会与 `CreateCoreWebView2Controller` 产生同步死锁，拖垮整个 UI 和设置状态拉取。
+   - **方案**：将所有窗口命令（`widget_toggle`、`widget_list_state`、`widget_set_locked`、`quick_capture_toggle`、`reminder_test`、`reminder_start_focus`、`window_apply_backdrop`）统一改为 `pub async fn`，并将托盘/快捷键/提醒弹窗窗口创建全部移入 `tauri::async_runtime::spawn`；同时为 `SettingsDesktopTab` 加上 `Promise.allSettled` + 4 秒超时兜底，彻底杜绝无限卡读状态。
+2. **紧凑化主工作台：清单、标签与习惯全面融入任务页**
+   - 在任务页顶部引入紧凑分类条（`task-classification-bar`），直接支持自定义清单彩色胶囊筛选、自由行内新建/配色/删除清单、行内快添选择清单、自动提取 `#标签` 筛选，以及每行任务直接显示所属清单标识。
+   - 新建独立组件 `HabitPanel`（「每日习惯」），在任务页右侧独立成栏（窄屏下折叠在下方独立卡片），与普通任务严格分栏不混排，支持打卡、连击统计与行内新建/归档。
+3. **三态可折叠/悬浮胶囊侧边栏**
+   - 在 `LocalAppearanceConfig` 新增设备本地字段 `sidebar_mode`（`expanded` 展开 / `collapsed` 图标收缩 / `capsule` 悬浮胶囊 Dock，绝不写入 `sync_ops`），支持在侧边栏和设置面板一键切换。
+4. **移除「精选预设」，重做真毛玻璃 / 液态玻璃与 Cloudy 动态氛围**
+   - 删去冗余的预设模板栏；主窗口正式接入 Windows 原生 Mica / Acrylic 透明材质（`desktop_win::apply_window_backdrop`），胶囊悬浮窗去掉矩形原生阴影框恢复纯胶囊圆角。
+   - 拉开**液态玻璃**（高饱和光学折射、双高光内沿、棱镜斜向光泽、`liquid-lens-pill` 滑块、按压回弹与明暗切换圆形 View Transition）与**柔和毛玻璃**（低饱和哑光雾面、零反光）的视觉差异；重做三光团动态「丝绸流光 / 柔和微光 / 极简纯色」氛围层，并升级外观设置实时预览卡片。
+5. **实机内存剖析与极致后台静默优化**
+   - **后台提醒调度**：将 `ReminderWorker` 从 250ms 轮询重构为 `Condvar::wait_timeout` 事件驱动休眠（空闲最长睡 60 秒，任务/同步变更瞬间唤醒，到点精准唤醒弹提醒）。
+   - **关闭主窗口即彻底释放 WebView2**：点击主窗口 `×` 直接销毁主窗口（而非隐藏），同时调用 Win32 `SetProcessWorkingSetSize` 裁剪工作集。
+   - **前端 GPU 显存治理**：实机采样定位到三光团叠加 `filter: blur(52–60px)` 与空壁纸层常驻模糊导致 WebView2 `gpu-process` 额外占用 ~233 MB 离屏提交，改为零离屏模糊的平滑径向渐变 + 壁纸/遮罩按需挂载后，`gpu-process` 私有提交直降 **38%**（`606.5 MB → 373.7 MB`）。
+
+---
+
+## 当前版本验证快照（2026-12-30）
+
+- **前端**：`tsc --noEmit` 0 错误；Vitest **73 / 73** 通过（7 个测试套件）；`vite build` 通过。
+- **Rust**：`cargo test --workspace --offline` **155 / 155** 通过；`dida-app --features custom-protocol` **31 / 31** 通过（共 **259 项自动化检查全绿**）。
+- **Windows 发行版实机采样**：
+  - 体积：`dida-app.exe`（**8.60 MB**）、`dida.exe`（**5.05 MB**）。
+  - 前台打开态：Rust 宿主 Private **14.3 MB**（WS **43.8 MB**）；WebView2 GPU 私有提交从 `606.5 MB` 降至 **373.7 MB**；CLI IPC 读写回环全通过。
+  - 关闭主窗口进托盘（静默提醒态）：WebView2 **6 → 0 个进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / WorkingSet **3.4–6.3 MB**，3 秒累计 CPU 仅 **15–31 ms**，IPC 与提醒调度全在线。
+- **Android 发行版**：`app-universal-release.apk`（**12.07 MB**）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 校验。
 
 ---
 

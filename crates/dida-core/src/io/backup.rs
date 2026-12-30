@@ -1869,6 +1869,7 @@ mod tests {
             background_dim_opacity: 0.3,
             window_opacity: 0.85,
             widget_styles: src_widgets,
+            ..LocalAppearanceConfig::default()
         };
         ThemeRepo::save_local_appearance(&src, &src_local).unwrap();
 
@@ -1886,6 +1887,7 @@ mod tests {
             background_dim_opacity: 0.2,
             window_opacity: 0.95,
             widget_styles: BTreeMap::new(),
+            sidebar_mode: crate::theme::SidebarMode::Capsule,
         };
         ThemeRepo::save_local_appearance(&dst, &dst_local).unwrap();
         let stale = TaskRepo::create(&dst, CreateTaskInput::title("Stale Task")).unwrap();

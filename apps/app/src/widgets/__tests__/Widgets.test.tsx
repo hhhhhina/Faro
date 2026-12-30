@@ -491,7 +491,9 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       expect(screen.queryByText("强提醒")).toBeNull();
       expect(screen.queryByText("二次提醒 · 已自动升级强提醒")).toBeNull();
       expect(screen.getByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeTruthy();
-      expect(oscStarts.length).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(oscStarts.length).toBeGreaterThan(0);
+      });
       expect(setIntervalSpy).not.toHaveBeenCalledWith(expect.any(Function), 3500);
       softView.unmount();
 

@@ -1,5 +1,6 @@
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(not(desktop))]
 use std::sync::Arc;
 #[cfg(desktop)]
 use std::thread::{self, JoinHandle};
@@ -26,11 +27,25 @@ use crate::commands::AppState;
 use crate::{desktop_win, tray, windows};
 
 #[cfg(desktop)]
-const POLL_INTERVAL_SECS: u64 = 15;
+const IDLE_WAKE_MAX_MS: i64 = 60_000;
 #[cfg(desktop)]
-const SLEEP_SLICE: Duration = Duration::from_millis(250);
+const MIN_WAKE_MS: i64 = 500;
+#[cfg(desktop)]
+const UPCOMING_SCAN_MS: i64 = 5 * 60 * 1000;
 #[cfg(desktop)]
 const LOOKBACK_MS: i64 = 5 * 60 * 1000;
+
+/// Computes how long the background reminder worker should sleep on its `Condvar`:
+/// wakes immediately when a reminder is due within `IDLE_WAKE_MAX_MS`, otherwise
+/// sleeps silently up to 60s (woken early by `ReminderWorkerNotifier::notify()`).
+pub fn compute_next_sleep_ms(next_fire_at_ms: Option<i64>, now_ms: i64) -> u64 {
+    const MIN_MS: i64 = 500;
+    const MAX_MS: i64 = 60_000;
+    match next_fire_at_ms {
+        Some(fire_ms) => fire_ms.saturating_sub(now_ms).clamp(MIN_MS, MAX_MS) as u64,
+        None => MAX_MS as u64,
+    }
+}
 
 pub fn should_spawn_background_daemons_from_val(val: Option<&str>) -> bool {
     val != Some("1")
@@ -143,23 +158,57 @@ pub fn prune_ongoing_for_task(
 }
 
 #[cfg(desktop)]
+#[derive(Clone)]
+pub struct ReminderWorkerNotifier {
+    signal: Arc<(Mutex<(bool, u64)>, Condvar)>,
+}
+
+#[cfg(desktop)]
+impl ReminderWorkerNotifier {
+    pub fn notify(&self) {
+        let (lock, cvar) = &*self.signal;
+        if let Ok(mut guard) = lock.lock() {
+            guard.1 = guard.1.wrapping_add(1);
+            cvar.notify_all();
+        }
+    }
+}
+
+pub fn notify_worker(app: &AppHandle) {
+    #[cfg(desktop)]
+    if let Some(notifier) = app.try_state::<ReminderWorkerNotifier>() {
+        notifier.notify();
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
+#[cfg(desktop)]
 pub struct ReminderWorker {
-    stop: Arc<AtomicBool>,
+    signal: Arc<(Mutex<(bool, u64)>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
 #[cfg(desktop)]
 impl ReminderWorker {
     pub fn start(app: AppHandle, db: Arc<DidaDb>, cal: Arc<HolidayCalendar>) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_worker = Arc::clone(&stop);
+        let signal = Arc::new((Mutex::new((false, 0u64)), Condvar::new()));
+        let worker_signal = Arc::clone(&signal);
 
         let handle = thread::Builder::new()
             .name("dida-reminder-ticker".into())
             .spawn(move || {
-                let ticks_per_poll = (POLL_INTERVAL_SECS * 1000) / SLEEP_SLICE.as_millis() as u64;
+                let (lock, cvar) = &*worker_signal;
 
-                while !stop_worker.load(Ordering::Acquire) {
+                loop {
+                    let seen_gen = {
+                        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.0 {
+                            return;
+                        }
+                        guard.1
+                    };
+
                     let now_ms = Utc::now().timestamp_millis();
                     let tz = resolve_default_tz();
                     match ReminderScheduler::poll_due(&db, &cal, now_ms, LOOKBACK_MS, &tz) {
@@ -186,21 +235,47 @@ impl ReminderWorker {
                         }
                     }
 
-                    for _ in 0..ticks_per_poll {
-                        if stop_worker.load(Ordering::Acquire) {
-                            return;
-                        }
-                        thread::sleep(SLEEP_SLICE);
+                    let after_ms = Utc::now().timestamp_millis();
+                    let next_fire = ReminderScheduler::list_upcoming(
+                        &db,
+                        &cal,
+                        after_ms,
+                        UPCOMING_SCAN_MS,
+                        &tz,
+                    )
+                    .ok()
+                    .and_then(|items| items.into_iter().map(|item| item.fire_at_ms).min());
+
+                    let sleep_ms = compute_next_sleep_ms(next_fire, after_ms)
+                        .clamp(MIN_WAKE_MS as u64, IDLE_WAKE_MAX_MS as u64);
+
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.0 {
+                        return;
                     }
+                    if guard.1 != seen_gen {
+                        continue;
+                    }
+                    let _ = cvar.wait_timeout(guard, Duration::from_millis(sleep_ms));
                 }
             })
             .ok();
 
-        Self { stop, handle }
+        Self { signal, handle }
+    }
+
+    pub fn notifier(&self) -> ReminderWorkerNotifier {
+        ReminderWorkerNotifier {
+            signal: Arc::clone(&self.signal),
+        }
     }
 
     pub fn shutdown(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.signal;
+        if let Ok(mut guard) = lock.lock() {
+            guard.0 = true;
+            cvar.notify_all();
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -262,13 +337,13 @@ fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     let app_for_ui = app.clone();
     let db_for_ui = Arc::clone(db);
     let due_for_ui = due.clone();
-    if let Err(err) = app.run_on_main_thread(move || {
+    // On Windows WebView2, building a new WebviewWindow MUST run off the main UI thread
+    // to prevent CreateCoreWebView2Controller STA deadlocks.
+    tauri::async_runtime::spawn(async move {
         if let Err(open_err) = windows::open_reminder_alert(&app_for_ui, &db_for_ui, &due_for_ui) {
             eprintln!("[dida-app] warning: failed to open reminder alert window: {open_err}");
         }
-    }) {
-        eprintln!("[dida-app] warning: failed to dispatch reminder alert to main thread: {err}");
-    }
+    });
 }
 
 #[cfg(desktop)]
@@ -348,6 +423,16 @@ pub fn trigger_test_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compute_next_sleep_ms_sleeps_60s_when_idle_and_snaps_to_upcoming_fire() {
+        let now = 1_700_000_000_000;
+        assert_eq!(compute_next_sleep_ms(None, now), 60_000);
+        assert_eq!(compute_next_sleep_ms(Some(now + 120_000), now), 60_000);
+        assert_eq!(compute_next_sleep_ms(Some(now + 12_345), now), 12_345);
+        assert_eq!(compute_next_sleep_ms(Some(now + 100), now), 500);
+        assert_eq!(compute_next_sleep_ms(Some(now - 5_000), now), 500);
+    }
 
     #[test]
     fn background_daemons_disabled_only_when_env_is_one() {

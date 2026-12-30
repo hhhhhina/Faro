@@ -360,12 +360,15 @@ export interface WidgetStyle {
   locked: boolean;
 }
 
+export type SidebarMode = "expanded" | "collapsed" | "capsule";
+
 export interface LocalAppearanceConfig {
   background_image_path: string | null;
   background_blur_px: number;
   background_dim_opacity: number;
   window_opacity: number;
   widget_styles: Record<string, WidgetStyle>;
+  sidebar_mode?: SidebarMode;
 }
 
 export interface QuickCaptureDraft {
@@ -941,6 +944,9 @@ export const api = {
     height: number,
   ): Promise<void> =>
     invoke<void>("widget_save_geometry", { kind, x, y, width, height }),
+
+  windowApplyBackdrop: (isDark: boolean, glassStyle: GlassStyle): Promise<void> =>
+    invoke<void>("window_apply_backdrop", { isDark, glassStyle }),
 
   autostartGet: (): Promise<boolean> => invoke<boolean>("autostart_get"),
   autostartSet: (enabled: boolean): Promise<boolean> =>

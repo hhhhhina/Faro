@@ -249,8 +249,9 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
-    // Default tab remains 外观
-    expect(screen.getByText("精选预设")).toBeTruthy();
+    // Default tab remains 外观 (without 精选预设)
+    expect(screen.getByText("明暗模式")).toBeTruthy();
+    expect(screen.queryByText("精选预设")).toBeNull();
 
     // Switch to 同步 tab
     fireEvent.click(screen.getByRole("tab", { name: "同步" }));

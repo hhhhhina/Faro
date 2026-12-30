@@ -94,10 +94,11 @@ export const DEFAULT_THEME_CONFIG: ThemeConfig = {
 
 export const DEFAULT_LOCAL_APPEARANCE: LocalAppearanceConfig = {
   background_image_path: null,
-  background_blur_px: 12,
-  background_dim_opacity: 0.15,
-  window_opacity: 0.92,
+  background_blur_px: 16,
+  background_dim_opacity: 0,
+  window_opacity: 0.78,
   widget_styles: {},
+  sidebar_mode: "expanded",
 };
 
 const RADIUS_TOKENS: Record<CornerRadius, { card: string; control: string }> = {
@@ -110,20 +111,78 @@ const DENSITY_TOKENS: Record<
   Density,
   { gap: string; pad: string; rowPy: string }
 > = {
-  compact: { gap: "8px", pad: "14px", rowPy: "7px" },
-  comfortable: { gap: "12px", pad: "20px", rowPy: "10px" },
+  compact: { gap: "6px", pad: "12px", rowPy: "6px" },
+  comfortable: { gap: "8px", pad: "16px", rowPy: "9px" },
 };
 
-function hexToRgbTuple(hex: string): string {
+function hexToRgb(hex: string): [number, number, number] {
   const cleaned = hex.trim().replace(/^#/, "");
   if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) {
-    return "59, 130, 246";
+    return [59, 130, 246];
   }
-  const r = parseInt(cleaned.slice(0, 2), 16);
-  const g = parseInt(cleaned.slice(2, 4), 16);
-  const b = parseInt(cleaned.slice(4, 6), 16);
+  return [
+    parseInt(cleaned.slice(0, 2), 16),
+    parseInt(cleaned.slice(2, 4), 16),
+    parseInt(cleaned.slice(4, 6), 16),
+  ];
+}
+
+function hexToRgbTuple(hex: string): string {
+  const [r, g, b] = hexToRgb(hex);
   return `${r}, ${g}, ${b}`;
 }
+
+function shiftRgbHue(rgb: [number, number, number], deg: number): string {
+  const r = rgb[0] / 255;
+  const g = rgb[1] / 255;
+  const b = rgb[2] / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r:
+        h = (g - b) / d + (g < b ? 6 : 0);
+        break;
+      case g:
+        h = (b - r) / d + 2;
+        break;
+      default:
+        h = (r - g) / d + 4;
+        break;
+    }
+    h *= 60;
+  }
+  const nextH = ((h + deg) % 360 + 360) % 360;
+  const nextS = Math.min(0.92, Math.max(0.62, s));
+  const nextL = Math.min(0.64, Math.max(0.46, l));
+  const c = (1 - Math.abs(2 * nextL - 1)) * nextS;
+  const x = c * (1 - Math.abs(((nextH / 60) % 2) - 1));
+  const m = nextL - c / 2;
+  let rr = 0;
+  let gg = 0;
+  let bb = 0;
+  if (nextH < 60) {
+    rr = c; gg = x; bb = 0;
+  } else if (nextH < 120) {
+    rr = x; gg = c; bb = 0;
+  } else if (nextH < 180) {
+    rr = 0; gg = c; bb = x;
+  } else if (nextH < 240) {
+    rr = 0; gg = x; bb = c;
+  } else if (nextH < 300) {
+    rr = x; gg = 0; bb = c;
+  } else {
+    rr = c; gg = 0; bb = x;
+  }
+  return `${Math.round((rr + m) * 255)}, ${Math.round((gg + m) * 255)}, ${Math.round((bb + m) * 255)}`;
+}
+
+let lastNativeBackdropKey: string | null = null;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -194,9 +253,14 @@ export function applyCssTokensToRoot(
   const windowOpacity = clamp(localAppearance.window_opacity, 0, 1);
   const blurPx = clamp(localAppearance.background_blur_px, 0, 100);
   const dimOpacity = clamp(localAppearance.background_dim_opacity, 0, 1);
-  const accentRgb = hexToRgbTuple(theme.accent_color);
+  const accentRgbArr = hexToRgb(theme.accent_color);
+  const accentRgb = `${accentRgbArr[0]}, ${accentRgbArr[1]}, ${accentRgbArr[2]}`;
+  const secondaryRgb = shiftRgbHue(accentRgbArr, 42);
+  const tertiaryRgb = shiftRgbHue(accentRgbArr, -48);
+  const hasWallpaper = Boolean(localAppearance.background_image_path?.trim());
 
   const glassStyle = theme.glass_style === "frosted" ? "frosted" : "liquid";
+  const isLiquid = glassStyle === "liquid";
   const ambientMode =
     theme.ambient_mode === "glow" || theme.ambient_mode === "minimal"
       ? theme.ambient_mode
@@ -210,42 +274,70 @@ export function applyCssTokensToRoot(
   root.setAttribute("data-glass-style", glassStyle);
   root.setAttribute("data-ambient-mode", ambientMode);
 
+  const surfaceBaseHex = isDark ? "#0b0f17" : "#f6f8fb";
+  const effectiveSurfaceOpacity = isLiquid
+    ? Math.max(0.24, windowOpacity * 0.72)
+    : Math.max(0.48, windowOpacity * 0.92);
+
   root.style.setProperty(
     "--bg-surface",
-    surfaceWithOpacity(palettePreset.surface_bg, Math.max(0.35, windowOpacity)),
+    surfaceWithOpacity(surfaceBaseHex, effectiveSurfaceOpacity),
   );
-  root.style.setProperty("--bg-surface-solid", palettePreset.surface_bg);
-  root.style.setProperty("--bg-glass", palettePreset.card_bg);
+  root.style.setProperty("--bg-surface-solid", surfaceBaseHex);
+  root.style.setProperty(
+    "--bg-glass",
+    isLiquid
+      ? isDark
+        ? "rgba(22, 30, 48, 0.36)"
+        : "rgba(255, 255, 255, 0.42)"
+      : isDark
+        ? "rgba(22, 27, 38, 0.76)"
+        : "rgba(248, 250, 253, 0.76)",
+  );
   root.style.setProperty(
     "--bg-glass-strong",
-    isDark ? "rgba(18, 24, 36, 0.90)" : "rgba(255, 255, 255, 0.90)",
+    isLiquid
+      ? isDark
+        ? "rgba(18, 25, 42, 0.62)"
+        : "rgba(255, 255, 255, 0.66)"
+      : isDark
+        ? "rgba(20, 25, 36, 0.88)"
+        : "rgba(248, 250, 253, 0.88)",
   );
   root.style.setProperty(
     "--bg-elevated",
-    isDark ? "rgba(30, 38, 54, 0.88)" : "rgba(255, 255, 255, 0.94)",
+    isLiquid
+      ? isDark
+        ? "rgba(28, 37, 58, 0.74)"
+        : "rgba(255, 255, 255, 0.78)"
+      : isDark
+        ? "rgba(30, 36, 48, 0.92)"
+        : "rgba(255, 255, 255, 0.94)",
   );
   root.style.setProperty(
     "--bg-hover",
-    isDark ? "rgba(248, 250, 252, 0.06)" : "rgba(15, 23, 42, 0.045)",
+    isDark ? "rgba(248, 250, 252, 0.08)" : "rgba(15, 23, 42, 0.055)",
   );
   root.style.setProperty(
     "--border-subtle",
-    isDark ? "rgba(248, 250, 252, 0.09)" : "rgba(15, 23, 42, 0.08)",
+    isDark ? "rgba(248, 250, 252, 0.11)" : "rgba(15, 23, 42, 0.09)",
   );
   root.style.setProperty(
     "--border-strong",
-    isDark ? "rgba(248, 250, 252, 0.16)" : "rgba(15, 23, 42, 0.14)",
+    isDark ? "rgba(248, 250, 252, 0.2)" : "rgba(15, 23, 42, 0.16)",
   );
-  root.style.setProperty("--text-primary", palettePreset.text_primary);
-  root.style.setProperty("--text-secondary", palettePreset.text_secondary);
+  root.style.setProperty("--text-primary", isDark ? "#f8fafc" : "#0f172a");
+  root.style.setProperty("--text-secondary", isDark ? "#cbd5e1" : "#475569");
+  root.style.setProperty("--text-tertiary", isDark ? "#94a3b8" : "#64748b");
   root.style.setProperty(
-    "--text-tertiary",
-    isDark ? "#64748b" : palettePreset.text_secondary,
+    "--blur-radius",
+    `${Math.max(14, Math.round(blurPx * 0.9 + (isLiquid ? 12 : 18)))}px`,
   );
-  root.style.setProperty("--blur-radius", `${Math.max(12, Math.round(blurPx * 0.8 + 10))}px`);
   root.style.setProperty("--accent", theme.accent_color);
   root.style.setProperty("--accent-rgb", accentRgb);
-  root.style.setProperty("--accent-soft", `rgba(${accentRgb}, 0.14)`);
+  root.style.setProperty("--accent-soft", `rgba(${accentRgb}, 0.16)`);
+  root.style.setProperty("--ambient-secondary-rgb", secondaryRgb);
+  root.style.setProperty("--ambient-tertiary-rgb", tertiaryRgb);
   root.style.setProperty("--radius-card", radius.card);
   root.style.setProperty("--radius-control", radius.control);
   root.style.setProperty("--density-gap", density.gap);
@@ -258,7 +350,15 @@ export function applyCssTokensToRoot(
     resolveWallpaperCssValue(localAppearance.background_image_path),
   );
   root.style.setProperty("--bg-blur-px", `${blurPx}px`);
-  root.style.setProperty("--bg-dim-opacity", String(dimOpacity));
+  root.style.setProperty("--bg-dim-opacity", hasWallpaper ? String(dimOpacity) : "0");
+
+  if (hasTauriRuntime()) {
+    const backdropKey = `${isDark ? "dark" : "light"}:${glassStyle}`;
+    if (backdropKey !== lastNativeBackdropKey) {
+      lastNativeBackdropKey = backdropKey;
+      void api.windowApplyBackdrop(isDark, glassStyle).catch(() => {});
+    }
+  }
 }
 
 export interface ThemeUpdateOptions {

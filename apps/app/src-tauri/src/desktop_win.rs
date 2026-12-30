@@ -32,6 +32,50 @@ pub fn apply_soft_vibrancy(window: &WebviewWindow) {
     }
 }
 
+/// Applies native OS glass vibrancy on the main desktop window.
+/// On Windows 11 uses DWM Mica (zero drag/resize lag, real desktop wallpaper translucency);
+/// falls back gracefully to Acrylic on Windows 10.
+pub fn apply_window_backdrop(window: &WebviewWindow, is_dark: bool, glass_style: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window_vibrancy::clear_acrylic(window);
+        let _ = window_vibrancy::clear_mica(window);
+        let applied_mica = window_vibrancy::apply_mica(window, Some(is_dark)).is_ok();
+        if !applied_mica {
+            let tint = match (is_dark, glass_style) {
+                (true, "liquid") => Some((14, 18, 30, 125)),
+                (true, _) => Some((18, 22, 32, 175)),
+                (false, "liquid") => Some((244, 248, 255, 115)),
+                (false, _) => Some((246, 248, 252, 170)),
+            };
+            let _ = window_vibrancy::apply_acrylic(window, tint);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, is_dark, glass_style);
+    }
+}
+
+/// Releases unused physical memory pages back to Windows when the main UI window closes to tray.
+pub fn trim_working_set() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn SetProcessWorkingSetSize(
+                h_process: *mut core::ffi::c_void,
+                dw_minimum_working_set_size: usize,
+                dw_maximum_working_set_size: usize,
+            ) -> i32;
+        }
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+}
+
 /// Validates that the autostart registry entry is a non-empty string value (`REG_SZ` or
 /// `REG_EXPAND_SZ`). A UTF-16 null-terminated empty string has byte length 2.
 pub fn is_autostart_registry_value_valid(value_type: u32, data_len: u32) -> bool {

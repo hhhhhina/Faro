@@ -122,35 +122,49 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
                 ..
             } = event
             {
-                let _ = windows::ensure_main_window(tray.app_handle());
+                let app_handle = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = windows::ensure_main_window(&app_handle);
+                });
             }
         })
         .on_menu_event(move |app_handle, event| {
             let id = event.id().as_ref();
             if let Some(kind) = widget_kind_from_menu_id(id) {
-                let res = windows::open_or_toggle_widget(app_handle, &db, kind, None);
-                if let Err(ref err) = res {
-                    eprintln!("[dida-app] warning: failed to toggle widget '{kind}': {err}");
-                }
-                let fallback = windows::is_widget_open(app_handle, kind);
-                let checked = resolve_check_state_after_toggle(
-                    res.as_ref().map(|info| info.open).map_err(String::as_str),
-                    fallback,
-                );
-                sync_widget_check(app_handle, kind, checked);
+                let app_clone = app_handle.clone();
+                let db_clone = Arc::clone(&db);
+                tauri::async_runtime::spawn(async move {
+                    let res = windows::open_or_toggle_widget(&app_clone, &db_clone, kind, None);
+                    if let Err(ref err) = res {
+                        eprintln!("[dida-app] warning: failed to toggle widget '{kind}': {err}");
+                    }
+                    let fallback = windows::is_widget_open(&app_clone, kind);
+                    let checked = resolve_check_state_after_toggle(
+                        res.as_ref().map(|info| info.open).map_err(String::as_str),
+                        fallback,
+                    );
+                    sync_widget_check(&app_clone, kind, checked);
+                });
                 return;
             }
 
             match id {
                 "open-main" => {
-                    if let Err(err) = windows::ensure_main_window(app_handle) {
-                        eprintln!("[dida-app] warning: failed to open main window: {err}");
-                    }
+                    let app_clone = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = windows::ensure_main_window(&app_clone) {
+                            eprintln!("[dida-app] warning: failed to open main window: {err}");
+                        }
+                    });
                 }
                 "quick-capture" => {
-                    if let Err(err) = windows::toggle_quick_capture(app_handle, &db) {
-                        eprintln!("[dida-app] warning: failed to toggle quick capture: {err}");
-                    }
+                    let app_clone = app_handle.clone();
+                    let db_clone = Arc::clone(&db);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = windows::toggle_quick_capture(&app_clone, &db_clone) {
+                            eprintln!("[dida-app] warning: failed to toggle quick capture: {err}");
+                        }
+                    });
                 }
                 "autostart" => {
                     let current = desktop_win::autostart_is_enabled().unwrap_or(false);

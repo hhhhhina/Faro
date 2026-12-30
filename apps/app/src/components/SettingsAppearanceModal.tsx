@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type MouseEvent } from "react";
 import { motion } from "motion/react";
 import {
   BellRing,
@@ -9,6 +9,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  PanelLeft,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -22,11 +23,13 @@ import type {
   CornerRadius,
   Density,
   GlassStyle,
+  SidebarMode,
   VisibleModules,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
-import { SPRING_SNAPPY } from "./MotionPrimitives";
+import { AmbientBackdrop } from "./AmbientBackdrop";
+import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
 import { SettingsBackupTab } from "./SettingsBackupTab";
 import { SettingsDesktopTab } from "./SettingsDesktopTab";
 import { SettingsSyncTab } from "./SettingsSyncTab";
@@ -86,6 +89,12 @@ const AMBIENT_MODE_OPTIONS: Array<{ value: AmbientMode; label: string }> = [
   { value: "minimal", label: "极简纯色" },
 ];
 
+const SIDEBAR_MODE_OPTIONS: Array<{ value: SidebarMode; label: string }> = [
+  { value: "expanded", label: "展开" },
+  { value: "collapsed", label: "收缩" },
+  { value: "capsule", label: "胶囊悬浮" },
+];
+
 const MODULE_TOGGLES: Array<{
   key: keyof VisibleModules;
   label: string;
@@ -123,10 +132,8 @@ export function SettingsAppearanceModal({
 
   const theme = useThemeStore((s) => s.theme);
   const localAppearance = useThemeStore((s) => s.localAppearance);
-  const presets = useThemeStore((s) => s.presets);
   const themeError = useThemeStore((s) => s.error);
   const clearThemeError = useThemeStore((s) => s.clearError);
-  const applyPreset = useThemeStore((s) => s.applyPreset);
   const updateTheme = useThemeStore((s) => s.updateTheme);
   const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
   const flushPendingSaves = useThemeStore((s) => s.flushPendingSaves);
@@ -180,6 +187,50 @@ export function SettingsAppearanceModal({
     void updateLocalAppearance({
       background_image_path: trimmed.length > 0 ? trimmed : null,
     }).catch(() => {});
+  }
+
+  function handleColorModeSelect(nextMode: ColorMode, event: MouseEvent<HTMLButtonElement>) {
+    const apply = () => {
+      void updateTheme({ color_mode: nextMode }).catch(() => {});
+    };
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (
+      typeof window !== "undefined" &&
+      typeof doc.startViewTransition === "function" &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const endRadius = Math.hypot(
+        Math.max(cx, window.innerWidth - cx),
+        Math.max(cy, window.innerHeight - cy),
+      );
+      try {
+        const vt = doc.startViewTransition(apply);
+        void vt.ready.then(() => {
+          document.documentElement.animate(
+            {
+              clipPath: [
+                `circle(0px at ${cx}px ${cy}px)`,
+                `circle(${endRadius}px at ${cx}px ${cy}px)`,
+              ],
+            },
+            {
+              duration: 440,
+              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              pseudoElement: "::view-transition-new(root)",
+            },
+          );
+        });
+        return;
+      } catch {
+        // Fall through to direct theme switch if View Transition is unavailable.
+      }
+    }
+    apply();
   }
 
   async function handleToggleModule(
@@ -378,89 +429,49 @@ export function SettingsAppearanceModal({
             </div>
           )}
 
-          {/* Live mini preview */}
+          {/* Live Cloudy optical material & ambient preview */}
           <section
             aria-label="实时外观预览"
             className="relative overflow-hidden border p-4"
             style={{
               borderRadius: "var(--radius-card)",
-              borderColor: "var(--border-subtle)",
+              borderColor: "var(--glass-border-rim)",
               backgroundColor: "var(--bg-surface-solid)",
             }}
           >
-            <div className="glass-card flex items-center justify-between gap-3 p-3.5">
+            <AmbientBackdrop mode={theme.ambient_mode ?? "silk"} />
+            <div className="glass-card relative z-10 flex items-center justify-between gap-3 p-3.5">
               <div>
                 <p
                   className="text-sm font-semibold"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  DidaLike · 实时预览
+                  {(theme.glass_style ?? "liquid") === "liquid"
+                    ? "液态玻璃 · 光学折射"
+                    : "柔和毛玻璃 · 哑光雾面"}
                 </p>
                 <p
                   className="mt-0.5 text-xs"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  圆角 {theme.corner_radius} · 密度 {theme.density} · 缩放{" "}
-                  {Math.round(theme.font_scale * 100)}%
+                  氛围：
+                  {(theme.ambient_mode ?? "silk") === "silk"
+                    ? "丝绸流光"
+                    : theme.ambient_mode === "glow"
+                      ? "柔和微光"
+                      : "极简纯色"}{" "}
+                  · 模糊 {localAppearance.background_blur_px}px · 不透明度{" "}
+                  {Math.round(localAppearance.window_opacity * 100)}%
                 </p>
               </div>
               <span
-                className="px-3 py-1.5 text-xs font-medium text-white"
+                className="liquid-pill px-3 py-1.5 text-xs font-semibold"
                 style={{
-                  borderRadius: "var(--radius-control)",
-                  backgroundColor: "var(--accent)",
+                  color: "var(--accent)",
                 }}
               >
-                强调色示例
+                强调色光泽
               </span>
-            </div>
-          </section>
-
-          {/* 5 curated presets */}
-          <section className="space-y-2.5">
-            <h3
-              className="flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              <Palette size={14} style={{ color: "var(--accent)" }} />
-              精选预设
-            </h3>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-              {presets.map((preset) => {
-                const active = theme.preset_id === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => void applyPreset(preset.id).catch(() => {})}
-                    className="dida-transition flex flex-col items-start gap-2 border p-2.5 text-left"
-                    style={{
-                      borderRadius: "var(--radius-control)",
-                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                      backgroundColor: preset.surface_bg,
-                      boxShadow: active ? "0 0 0 2px var(--accent-soft)" : "none",
-                    }}
-                  >
-                    <div className="flex w-full items-center justify-between">
-                      <span
-                        className="h-3.5 w-3.5 rounded-full"
-                        style={{ backgroundColor: preset.accent_color }}
-                      />
-                      <span
-                        className="h-2.5 w-8 rounded-full"
-                        style={{ backgroundColor: preset.text_secondary, opacity: 0.45 }}
-                      />
-                    </div>
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: preset.text_primary }}
-                    >
-                      {preset.name}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
           </section>
 
@@ -473,7 +484,13 @@ export function SettingsAppearanceModal({
               >
                 明暗模式
               </span>
-              <div className="flex gap-1.5">
+              <div
+                className="flex gap-1 rounded-full p-1"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
                 {COLOR_MODES.map((m) => {
                   const Icon = m.icon;
                   const active = theme.color_mode === m.value;
@@ -482,17 +499,20 @@ export function SettingsAppearanceModal({
                       key={m.value}
                       type="button"
                       aria-pressed={active}
-                      onClick={() =>
-                        void updateTheme({ color_mode: m.value }).catch(() => {})
-                      }
-                      className="dida-transition flex flex-1 items-center justify-center gap-1 border py-1.5 text-xs font-medium"
+                      onClick={(e) => handleColorModeSelect(m.value, e)}
+                      className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full py-1.5 text-xs font-medium"
                       style={{
-                        borderRadius: "var(--radius-control)",
-                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
                         color: active ? "var(--accent)" : "var(--text-secondary)",
                       }}
                     >
+                      {active && (
+                        <motion.span
+                          layoutId="appearance-color-mode-lens"
+                          transition={SPRING_LIQUID}
+                          aria-hidden="true"
+                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                        />
+                      )}
                       <Icon size={12} />
                       {m.label}
                     </button>
@@ -519,7 +539,7 @@ export function SettingsAppearanceModal({
                       onClick={() =>
                         void updateTheme({ accent_color: swatch }).catch(() => {})
                       }
-                      className="h-6 w-6 rounded-full"
+                      className="cloudy-press-icon h-6 w-6 rounded-full transition-transform"
                       style={{
                         backgroundColor: swatch,
                         outline: active ? "2px solid var(--text-primary)" : "none",
@@ -541,7 +561,7 @@ export function SettingsAppearanceModal({
             </div>
           </section>
 
-          {/* Cloudy glass material & ambient silk backdrop */}
+          {/* Cloudy glass material, dynamic ambient & sidebar layout mode */}
           <section
             className="space-y-3 pt-4"
             style={{ borderTop: "1px solid var(--border-subtle)" }}
@@ -551,7 +571,7 @@ export function SettingsAppearanceModal({
               style={{ color: "var(--text-primary)" }}
             >
               <Sparkles size={14} style={{ color: "var(--accent)" }} />
-              材质与氛围
+              材质、氛围与侧边栏形态
             </h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
@@ -561,7 +581,13 @@ export function SettingsAppearanceModal({
                 >
                   玻璃材质
                 </span>
-                <div className="flex gap-1.5">
+                <div
+                  className="flex gap-1 rounded-full p-1"
+                  style={{
+                    backgroundColor: "var(--bg-hover)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
                   {GLASS_STYLE_OPTIONS.map((opt) => {
                     const current = theme.glass_style ?? "liquid";
                     const active = current === opt.value;
@@ -573,16 +599,19 @@ export function SettingsAppearanceModal({
                         onClick={() =>
                           void updateTheme({ glass_style: opt.value }).catch(() => {})
                         }
-                        className="dida-transition flex-1 border py-1.5 text-xs font-medium"
+                        className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
                         style={{
-                          borderRadius: "var(--radius-control)",
-                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                          backgroundColor: active
-                            ? "var(--accent-soft)"
-                            : "var(--bg-elevated)",
                           color: active ? "var(--accent)" : "var(--text-secondary)",
                         }}
                       >
+                        {active && (
+                          <motion.span
+                            layoutId="appearance-glass-style-lens"
+                            transition={SPRING_LIQUID}
+                            aria-hidden="true"
+                            className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                          />
+                        )}
                         {opt.label}
                       </button>
                     );
@@ -597,7 +626,13 @@ export function SettingsAppearanceModal({
                 >
                   氛围背景
                 </span>
-                <div className="flex gap-1.5">
+                <div
+                  className="flex gap-1 rounded-full p-1"
+                  style={{
+                    backgroundColor: "var(--bg-hover)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
                   {AMBIENT_MODE_OPTIONS.map((opt) => {
                     const current = theme.ambient_mode ?? "silk";
                     const active = current === opt.value;
@@ -609,21 +644,70 @@ export function SettingsAppearanceModal({
                         onClick={() =>
                           void updateTheme({ ambient_mode: opt.value }).catch(() => {})
                         }
-                        className="dida-transition flex-1 border py-1.5 text-xs font-medium"
+                        className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
                         style={{
-                          borderRadius: "var(--radius-control)",
-                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                          backgroundColor: active
-                            ? "var(--accent-soft)"
-                            : "var(--bg-elevated)",
                           color: active ? "var(--accent)" : "var(--text-secondary)",
                         }}
                       >
+                        {active && (
+                          <motion.span
+                            layoutId="appearance-ambient-mode-lens"
+                            transition={SPRING_LIQUID}
+                            aria-hidden="true"
+                            className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                          />
+                        )}
                         {opt.label}
                       </button>
                     );
                   })}
                 </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <span
+                className="flex items-center gap-1.5 text-[0.6875rem] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <PanelLeft size={12} style={{ color: "var(--accent)" }} />
+                侧边栏形态（仅本机生效）
+              </span>
+              <div
+                className="flex max-w-sm gap-1 rounded-full p-1"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                {SIDEBAR_MODE_OPTIONS.map((opt) => {
+                  const current = localAppearance.sidebar_mode ?? "expanded";
+                  const active = current === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        void updateLocalAppearance({ sidebar_mode: opt.value }).catch(() => {})
+                      }
+                      className="dida-transition cloudy-press relative z-0 flex-1 rounded-full py-1.5 text-xs font-medium"
+                      style={{
+                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="appearance-sidebar-mode-lens"
+                          transition={SPRING_LIQUID}
+                          aria-hidden="true"
+                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                        />
+                      )}
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>

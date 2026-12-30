@@ -142,6 +142,7 @@ pub fn run() {
             let on_remote_applied = Arc::new(move || {
                 let _ = app_handle_for_sync.emit("dida://data-changed", ());
                 let _ = app_handle_for_sync.emit("dida://widget-style-changed", ());
+                reminders::notify_worker(&app_handle_for_sync);
             });
             let sync_service = Arc::new(SyncService::start(
                 Arc::clone(&db),
@@ -158,6 +159,7 @@ pub fn run() {
                     let _ = app_handle.emit("dida://data-changed", ());
                     let _ = app_handle.emit("dida://widget-style-changed", ());
                     sync_for_ipc.sync_revocations_and_notify();
+                    reminders::notify_worker(&app_handle);
                 });
 
                 IpcServer::start(
@@ -190,6 +192,10 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
+                if let Some(main_win) = app.get_webview_window(windows::MAIN_WINDOW_LABEL) {
+                    windows::apply_main_backdrop_from_db(&main_win, &db);
+                }
+
                 if let Err(err) = tray::setup_tray(app.handle(), Arc::clone(&db)) {
                     eprintln!("[dida-app] warning: failed to initialize system tray: {err}");
                 }
@@ -203,8 +209,12 @@ pub fn run() {
                         app.global_shortcut()
                             .on_shortcut(shortcut, move |_app, _sc, event| {
                                 if event.state() == ShortcutState::Pressed {
-                                    let _ =
-                                        windows::toggle_quick_capture(&app_for_hotkey, &db_for_hotkey);
+                                    let app_clone = app_for_hotkey.clone();
+                                    let db_clone = Arc::clone(&db_for_hotkey);
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ =
+                                            windows::toggle_quick_capture(&app_clone, &db_clone);
+                                    });
                                 }
                             })
                     {
@@ -212,11 +222,13 @@ pub fn run() {
                             "[dida-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}"
                         );
                     }
-                    Some(ReminderWorker::start(
+                    let started = ReminderWorker::start(
                         app.handle().clone(),
                         Arc::clone(&db),
                         Arc::clone(&cal),
-                    ))
+                    );
+                    app.manage(started.notifier());
+                    Some(started)
                 } else {
                     None
                 };
@@ -272,6 +284,7 @@ pub fn run() {
             commands::widget_set_locked,
             commands::widget_save_geometry,
             commands::quick_capture_toggle,
+            commands::window_apply_backdrop,
             commands::autostart_get,
             commands::autostart_set,
             commands::reminder_snooze,
@@ -304,10 +317,21 @@ pub fn run() {
 
     app.run(|app_handle, event| match event {
         #[cfg(desktop)]
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } => {
+            if label == windows::MAIN_WINDOW_LABEL {
+                desktop_win::trim_working_set();
+            }
+        }
+        #[cfg(desktop)]
         tauri::RunEvent::ExitRequested { api, .. } => {
             if let Some(lifecycle) = app_handle.try_state::<TrayLifecycle>() {
                 if lifecycle.should_prevent_exit() {
                     api.prevent_exit();
+                    desktop_win::trim_working_set();
                 }
             }
         }

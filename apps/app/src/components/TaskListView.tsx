@@ -5,17 +5,25 @@ import {
   Calendar,
   ChevronDown,
   ChevronRight,
+  FolderKanban,
   Plus,
   Repeat,
   RotateCcw,
+  Tag as TagIcon,
   Trash2,
   X,
 } from "lucide-react";
-import type { Priority, Task } from "../lib/api";
+import type { List, Priority, Task } from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
-import { AnimatedCheckbox, SPRING_SNAPPY, SmoothCollapse } from "./MotionPrimitives";
+import {
+  AnimatedCheckbox,
+  SPRING_LIQUID,
+  SPRING_SNAPPY,
+  SmoothCollapse,
+} from "./MotionPrimitives";
 import { DeskCalendarCard } from "./DeskCalendarCard";
+import { HabitPanel } from "./HabitPanel";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
 import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
 
@@ -25,12 +33,22 @@ interface TaskTreeNode {
 }
 
 const SCOPE_TABS: ReadonlyArray<{
-  key: "inbox" | "today" | "next7";
+  key: "today" | "inbox" | "next7";
   label: string;
 }> = [
-  { key: "inbox", label: "收集箱" },
   { key: "today", label: "今天" },
+  { key: "inbox", label: "收集箱" },
   { key: "next7", label: "最近7天" },
+];
+
+const LIST_COLORS = [
+  "#3b82f6",
+  "#6366f1",
+  "#0ea5e9",
+  "#10b981",
+  "#f59e0b",
+  "#ec4899",
+  "#8b5cf6",
 ];
 
 function buildTaskTree(tasks: Task[]): TaskTreeNode[] {
@@ -101,16 +119,41 @@ function countSubtasks(node: TaskTreeNode): { done: number; total: number } {
   return { done, total };
 }
 
+/** Extracts inline `#tag` tokens from a quick-add title (if any) without stripping pure hashtags. */
+function extractInlineTags(raw: string): { cleanTitle: string; tags: string[] } {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const cleaned = raw
+    .replace(/(?:^|\s)#([^\s#]{1,24})/g, (match, tagName: string) => {
+      const normalized = tagName.trim();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        tags.push(normalized);
+      }
+      return match.startsWith(" ") ? " " : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    cleanTitle: cleaned || raw.trim(),
+    tags: cleaned ? tags : [],
+  };
+}
+
 export function TaskListView() {
   const activeView = useAppStore((s) => s.activeView);
   const tasks = useAppStore((s) => s.tasks);
   const lists = useAppStore((s) => s.lists);
+  const tags = useAppStore((s) => s.tags);
   const todayDate = useAppStore((s) => s.todayDate);
   const todayCompletedCount = useAppStore((s) => s.todayCompletedCount);
+  const dataVersion = useAppStore((s) => s.dataVersion);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const loading = useAppStore((s) => s.loading);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const selectTask = useAppStore((s) => s.selectTask);
+  const createList = useAppStore((s) => s.createList);
+  const deleteList = useAppStore((s) => s.deleteList);
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const completeTask = useAppStore((s) => s.completeTask);
@@ -120,6 +163,11 @@ export function TaskListView() {
 
   const [quickTitle, setQuickTitle] = useState("");
   const [quickPriority, setQuickPriority] = useState<Priority>("none");
+  const [quickListId, setQuickListId] = useState<string>("");
+  const [addingList, setAddingList] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [newListColor, setNewListColor] = useState(LIST_COLORS[0]);
+  const [listError, setListError] = useState<string | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [activeSubtaskParentId, setActiveSubtaskParentId] = useState<string | null>(null);
   const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState("");
@@ -131,11 +179,17 @@ export function TaskListView() {
   const isTrash = activeView.key === "trash";
   const isCompleted = activeView.key === "completed";
   const isTagView = activeView.key === "tag";
-  const isScopeView =
-    activeView.key === "inbox" ||
-    activeView.key === "today" ||
-    activeView.key === "next7";
+  const isListView = activeView.key === "list";
   const canQuickAdd = !isTrash && !isCompleted;
+  const showHabitColumn = visibleModules.habits && !isTrash && !isCompleted;
+
+  const listById = useMemo(() => {
+    const map = new Map<string, List>();
+    for (const item of lists) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [lists]);
 
   const visibleScopeTabs = useMemo(
     () =>
@@ -161,13 +215,13 @@ export function TaskListView() {
       case "trash":
         return { title: "回收站", subtitle: "可一键恢复误删的任务" };
       case "tag":
-        return { title: `#${activeView.tag}`, subtitle: "标签筛选" };
+        return { title: `#${activeView.tag}`, subtitle: "按标签分类筛选" };
       case "list": {
         const list = lists.find((item) => item.id === activeView.listId);
-        return { title: list?.name ?? "清单", subtitle: "自定义清单任务" };
+        return { title: list?.name ?? "清单", subtitle: "按自定义清单分类筛选" };
       }
       default:
-        return { title: "任务", subtitle: "" };
+        return { title: "今天", subtitle: todayDate };
     }
   }, [activeView, lists, todayDate]);
 
@@ -191,17 +245,44 @@ export function TaskListView() {
     setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
+  async function handleCreateList(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newListName.trim();
+    if (!trimmed) return;
+    setListError(null);
+    try {
+      const created = await createList(trimmed, newListColor);
+      setNewListName("");
+      setAddingList(false);
+      await setActiveView({ key: "list", listId: created.id });
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleQuickAdd(e: FormEvent) {
     e.preventDefault();
-    const trimmed = quickTitle.trim();
-    if (!trimmed) return;
+    const raw = quickTitle.trim();
+    if (!raw) return;
     setSubmitError(null);
+    const { cleanTitle, tags: inlineTags } = extractInlineTags(raw);
+    const mergedTags = Array.from(
+      new Set([
+        ...(activeView.key === "tag" ? [activeView.tag] : []),
+        ...inlineTags,
+      ]),
+    );
+    const resolvedListId =
+      activeView.key === "list"
+        ? activeView.listId
+        : quickListId.trim() || null;
+
     try {
       await createTask({
-        title: trimmed,
+        title: cleanTitle,
         priority: quickPriority,
-        list_id: activeView.key === "list" ? activeView.listId : null,
-        tags: activeView.key === "tag" ? [activeView.tag] : undefined,
+        list_id: resolvedListId,
+        tags: mergedTags.length > 0 ? mergedTags : undefined,
         start_date:
           activeView.key === "today" || activeView.key === "next7"
             ? todayDate
@@ -259,6 +340,7 @@ export function TaskListView() {
       dueAnchor !== null &&
       dueAnchor < todayDate;
     const subtaskStats = hasChildren ? countSubtasks(node) : null;
+    const taskList = task.list_id ? listById.get(task.list_id) ?? null : null;
     const parsedRecurrence = task.recurrence_rule_json
       ? parseRecurrenceRule(task.recurrence_rule_json)
       : null;
@@ -283,7 +365,7 @@ export function TaskListView() {
           data-testid={`task-row-${task.id}`}
           className="dida-transition liquid-glass group relative flex items-start gap-2.5 px-3 focus-within:z-30"
           style={{
-            marginLeft: `${Math.min(depth, 6) * 24}px`,
+            marginLeft: `${Math.min(depth, 6) * 22}px`,
             paddingTop: "var(--density-row-py)",
             paddingBottom: "var(--density-row-py)",
             borderRadius: "var(--radius-card)",
@@ -343,21 +425,42 @@ export function TaskListView() {
               </button>
             </div>
 
-            {(dueBadge ||
+            {(taskList ||
+              dueBadge ||
               task.recurrence_rule_json ||
               task.reminders.length > 0 ||
               subtaskStats ||
               task.tags.length > 0) && (
               <div
-                className="mt-1.5 flex flex-wrap items-center gap-2 text-[0.6875rem]"
+                className="mt-1 flex flex-wrap items-center gap-1.5 text-[0.6875rem]"
                 style={{ color: "var(--text-secondary)" }}
               >
+                {taskList && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void setActiveView({ key: "list", listId: taskList.id });
+                    }}
+                    className="dida-transition inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium hover:brightness-95"
+                    style={{
+                      backgroundColor: "var(--bg-hover)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: taskList.color ?? "var(--accent)" }}
+                    />
+                    {taskList.name}
+                  </button>
+                )}
                 {dueBadge && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5"
                     style={{
                       backgroundColor: isOverdue
-                        ? "rgba(239, 68, 68, 0.12)"
+                        ? "rgba(239, 68, 68, 0.14)"
                         : "var(--bg-hover)",
                       color: isOverdue ? "#ef4444" : "var(--text-secondary)",
                     }}
@@ -400,7 +503,7 @@ export function TaskListView() {
                       e.stopPropagation();
                       void setActiveView({ key: "tag", tag });
                     }}
-                    className="dida-transition rounded-md px-1.5 py-0.5 hover:brightness-95"
+                    className="dida-transition rounded-full px-1.5 py-0.5 hover:brightness-95"
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       color: "var(--accent)",
@@ -413,7 +516,7 @@ export function TaskListView() {
             )}
           </div>
 
-          {/* Row actions: inline subtask + priority switcher + delete/restore */}
+          {/* Row actions */}
           <div className="flex shrink-0 items-center gap-1">
             {!isTrash && (
               <button
@@ -485,7 +588,7 @@ export function TaskListView() {
           <form
             onSubmit={(e) => void handleInlineSubtaskSubmit(e, task)}
             className="mt-1 flex flex-col gap-1"
-            style={{ marginLeft: `${Math.min(depth + 1, 6) * 24}px` }}
+            style={{ marginLeft: `${Math.min(depth + 1, 6) * 22}px` }}
           >
             <div
               className="flex items-center gap-2 px-3 py-1.5"
@@ -552,194 +655,403 @@ export function TaskListView() {
   return (
     <section
       data-testid="task-list-view"
-      className="flex h-full min-w-0 flex-1 flex-col"
+      className="flex h-full min-w-0 flex-1 flex-col gap-3 overflow-hidden lg:flex-row"
       style={{ padding: "var(--density-pad)" }}
     >
-      {/* Header */}
-      <header className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <h1
-              className="text-2xl font-semibold tracking-tight"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {viewHeader.title}
-            </h1>
-            {viewHeader.subtitle && (
-              <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-                {viewHeader.subtitle}
-              </p>
-            )}
-          </div>
-
-          {isScopeView && (
-            <div
-              role="tablist"
-              aria-label="任务范围切换"
-              className="inline-flex items-center gap-0.5 p-1"
-              style={{
-                borderRadius: "var(--radius-pill)",
-                backgroundColor: "var(--bg-glass)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {visibleScopeTabs.map((tab) => {
-                const active = activeView.key === tab.key;
-                const target: ActiveView = { key: tab.key };
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => void setActiveView(target)}
-                    className="dida-transition relative z-0 rounded-full px-3 py-1 text-xs font-medium"
-                    style={{
-                      color: active ? "var(--accent)" : "var(--text-secondary)",
-                    }}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="task-scope-pill"
-                        transition={SPRING_SNAPPY}
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 -z-10 rounded-full"
-                        style={{
-                          backgroundColor: "var(--accent-soft)",
-                          boxShadow: "inset 0 0 0 1px var(--border-subtle)",
-                        }}
-                      />
-                    )}
-                    {tab.label}
-                  </button>
-                );
-              })}
+      {/* Left / Main Task Workspace */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Compact Header + Scope Switcher */}
+        <header className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <h1
+                className="text-xl font-bold tracking-tight"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {viewHeader.title}
+              </h1>
+              {viewHeader.subtitle && (
+                <p className="text-[0.6875rem]" style={{ color: "var(--text-secondary)" }}>
+                  {viewHeader.subtitle}
+                </p>
+              )}
             </div>
-          )}
 
-          {isTagView && (
-            <button
-              type="button"
-              onClick={() => void setActiveView({ key: "today" })}
-              className="dida-transition inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
-              style={{
-                backgroundColor: "var(--bg-glass)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <X size={12} />
-              清除筛选
-            </button>
-          )}
-        </div>
-        <span
-          className="rounded-full px-2.5 py-1 text-xs font-medium"
-          style={{
-            backgroundColor: "var(--bg-glass)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-secondary)",
-          }}
-        >
-          {tasks.length} 项
-        </span>
-      </header>
-
-      {/* Cloudy desk calendar card docked cleanly on Today view */}
-      {activeView.key === "today" && (
-        <DeskCalendarCard
-          todayDate={todayDate}
-          completedCount={completedTodayCount}
-          totalCount={totalTodayCount}
-          onOpenCalendar={
-            visibleModules.calendar
-              ? (dateStr) =>
-                  void setActiveView({ key: "calendar", initialDate: dateStr })
-              : undefined
-          }
-        />
-      )}
-
-      {/* Quick add bar */}
-      {canQuickAdd && (
-        <form onSubmit={(e) => void handleQuickAdd(e)} className="relative z-20 mb-4">
-          <div
-            className="glass-card liquid-glass relative flex items-center gap-2 px-3 py-2"
-            style={{ borderRadius: "var(--radius-card)" }}
-          >
-            <Plus size={16} style={{ color: "var(--text-tertiary)" }} />
-            {activeView.key === "tag" && (
-              <span
-                className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium"
+            {!isTrash && !isCompleted && (
+              <div
+                role="tablist"
+                aria-label="任务范围切换"
+                className="inline-flex items-center gap-0.5 rounded-full p-1"
                 style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)",
+                  backgroundColor: "var(--bg-hover)",
+                  border: "1px solid var(--border-subtle)",
                 }}
               >
-                #{activeView.tag}
-              </span>
+                {visibleScopeTabs.map((tab) => {
+                  const active = activeView.key === tab.key;
+                  const target: ActiveView = { key: tab.key };
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => void setActiveView(target)}
+                      className="dida-transition cloudy-press relative z-0 rounded-full px-3 py-1 text-xs font-medium"
+                      style={{
+                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="task-scope-pill"
+                          transition={SPRING_LIQUID}
+                          aria-hidden="true"
+                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                        />
+                      )}
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-            <input
-              data-testid="quick-add-input"
-              type="text"
-              value={quickTitle}
-              onChange={(e) => setQuickTitle(e.target.value)}
-              placeholder={`添加任务到「${viewHeader.title}」，按 Enter 保存...`}
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-              style={{ color: "var(--text-primary)" }}
-            />
-            <PriorityPicker
-              value={quickPriority}
-              onChange={setQuickPriority}
-              triggerLabel={`新建任务优先级：${PRIORITY_LABEL[quickPriority]}`}
-            />
-            <button
-              type="submit"
-              disabled={!quickTitle.trim()}
-              className="dida-transition rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              添加
-            </button>
-          </div>
-          {submitError && (
-            <p className="mt-1.5 px-1 text-xs text-rose-500">{submitError}</p>
-          )}
-        </form>
-      )}
 
-      {/* Task tree */}
-      <div className="custom-scrollbar flex-1 overflow-y-auto pr-1">
-        {loading && tasks.length === 0 ? (
-          <div
-            className="flex h-40 items-center justify-center text-sm"
-            style={{ color: "var(--text-tertiary)" }}
-          >
-            正在加载...
-          </div>
-        ) : tree.length === 0 ? (
-          <div className="glass-card flex h-48 flex-col items-center justify-center gap-2 text-center">
-            <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
-              {isTrash
-                ? "回收站是空的"
-                : isCompleted
-                  ? "还没有已完成的任务"
-                  : "这里暂时没有待办任务"}
-            </p>
-            {canQuickAdd && (
-              <p className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-                在上方输入框快速创建一条吧
-              </p>
+            {(isTagView || isListView) && (
+              <button
+                type="button"
+                onClick={() => void setActiveView({ key: "today" })}
+                className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-glass)",
+                  border: "1px solid var(--glass-border-rim)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <X size={12} />
+                清除筛选
+              </button>
             )}
           </div>
-        ) : (
-          <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
-            <AnimatePresence mode="popLayout" initial={false}>
-              {tree.map((node) => renderNode(node, 0))}
+
+          <span
+            className="liquid-glass rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {tasks.length} 项
+          </span>
+        </header>
+
+        {/* Inline Custom Lists & Tags Classification Ribbon (directly in Task Page!) */}
+        {!isTrash && !isCompleted && (
+          <div
+            data-testid="task-classification-bar"
+            className="glass-surface mb-3 space-y-2 rounded-2xl px-3 py-2"
+          >
+            {/* Custom Lists strip */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                <FolderKanban size={12} />
+                清单
+              </span>
+              {lists.map((list) => {
+                const active =
+                  activeView.key === "list" && activeView.listId === list.id;
+                return (
+                  <div
+                    key={list.id}
+                    className="group/chip inline-flex items-center rounded-full"
+                    style={{
+                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-hover)",
+                      border: active
+                        ? "1px solid var(--accent)"
+                        : "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void setActiveView(
+                          active ? { key: "today" } : { key: "list", listId: list.id },
+                        )
+                      }
+                      className="dida-transition inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium"
+                      style={{
+                        color: active ? "var(--accent)" : "var(--text-primary)",
+                      }}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: list.color ?? "var(--accent)" }}
+                      />
+                      <span>{list.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除清单 ${list.name}`}
+                      title={`删除清单 ${list.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteList(list.id).catch(() => {});
+                      }}
+                      className="mr-1 hidden h-4 w-4 items-center justify-center rounded-full hover:bg-rose-500/15 hover:text-rose-500 group-hover/chip:inline-flex"
+                      style={{ color: "var(--text-tertiary)" }}
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                aria-label="新建清单"
+                onClick={() => setAddingList((prev) => !prev)}
+                className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                style={{
+                  borderColor: addingList ? "var(--accent)" : "var(--border-strong)",
+                  color: addingList ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                <Plus size={12} />
+                <span>新建清单</span>
+              </button>
+            </div>
+
+            {/* Freeform inline list creator */}
+            <AnimatePresence initial={false}>
+              {addingList && (
+                <motion.form
+                  key="inline-list-form"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={SPRING_SNAPPY}
+                  onSubmit={(e) => void handleCreateList(e)}
+                  className="overflow-hidden"
+                >
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={newListName}
+                      onChange={(e) => setNewListName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          setAddingList(false);
+                          setNewListName("");
+                        }
+                      }}
+                      placeholder="输入清单名称，按回车创建..."
+                      className="control-surface min-w-[160px] flex-1 px-2.5 py-1 text-xs"
+                    />
+                    <div className="flex items-center gap-1">
+                      {LIST_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          aria-label={`清单颜色 ${c}`}
+                          onClick={() => setNewListColor(c)}
+                          className="h-4 w-4 rounded-full"
+                          style={{
+                            backgroundColor: c,
+                            outline:
+                              newListColor === c ? "2px solid var(--text-primary)" : "none",
+                            outlineOffset: "1px",
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={!newListName.trim()}
+                      className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      创建
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="取消新建清单"
+                      onClick={() => {
+                        setAddingList(false);
+                        setNewListName("");
+                      }}
+                      className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                      style={{ color: "var(--text-tertiary)" }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  {listError && (
+                    <p className="mt-1 text-[0.6875rem] text-rose-500">{listError}</p>
+                  )}
+                </motion.form>
+              )}
             </AnimatePresence>
+
+            {/* Tags classification strip */}
+            <div
+              className="flex flex-wrap items-center gap-1.5 pt-1"
+              style={{ borderTop: "1px solid var(--border-subtle)" }}
+            >
+              <span
+                className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                <TagIcon size={11} />
+                标签
+              </span>
+              {tags.length > 0 ? (
+                tags.map((tagItem) => {
+                  const active =
+                    activeView.key === "tag" && activeView.tag === tagItem.name;
+                  return (
+                    <button
+                      key={tagItem.name}
+                      type="button"
+                      onClick={() =>
+                        void setActiveView(
+                          active ? { key: "today" } : { key: "tag", tag: tagItem.name },
+                        )
+                      }
+                      className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                      style={{
+                        backgroundColor: active ? "var(--accent)" : "var(--accent-soft)",
+                        color: active ? "#ffffff" : "var(--accent)",
+                      }}
+                    >
+                      <span>#{tagItem.name}</span>
+                      <span className="opacity-75 tabular-nums">{tagItem.task_count}</span>
+                    </button>
+                  );
+                })
+              ) : (
+                <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+                  添加任务时输入 #标签 即可自动归类
+                </span>
+              )}
+            </div>
           </div>
         )}
+
+        {/* Cloudy desk calendar card on Today view */}
+        {activeView.key === "today" && (
+          <DeskCalendarCard
+            todayDate={todayDate}
+            completedCount={completedTodayCount}
+            totalCount={totalTodayCount}
+            onOpenCalendar={
+              visibleModules.calendar
+                ? (dateStr) =>
+                    void setActiveView({ key: "calendar", initialDate: dateStr })
+                : undefined
+            }
+          />
+        )}
+
+        {/* Quick add bar (with free list picker & inline #tag support) */}
+        {canQuickAdd && (
+          <form onSubmit={(e) => void handleQuickAdd(e)} className="relative z-20 mb-3">
+            <div
+              className="glass-card liquid-glass relative flex flex-wrap items-center gap-2 px-3 py-2"
+              style={{ borderRadius: "var(--radius-card)" }}
+            >
+              <Plus size={16} style={{ color: "var(--text-tertiary)" }} />
+              {activeView.key === "tag" && (
+                <span
+                  className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  #{activeView.tag}
+                </span>
+              )}
+              <input
+                data-testid="quick-add-input"
+                type="text"
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                placeholder={`添加任务到「${viewHeader.title}」，支持 #标签，按 Enter 保存...`}
+                className="min-w-[140px] flex-1 bg-transparent text-sm outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              {activeView.key !== "list" && lists.length > 0 && (
+                <select
+                  aria-label="选择任务所属清单"
+                  value={quickListId}
+                  onChange={(e) => setQuickListId(e.target.value)}
+                  className="control-surface max-w-[116px] truncate px-2 py-1 text-xs"
+                >
+                  <option value="">无清单</option>
+                  {lists.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <PriorityPicker
+                value={quickPriority}
+                onChange={setQuickPriority}
+                triggerLabel={`新建任务优先级：${PRIORITY_LABEL[quickPriority]}`}
+              />
+              <button
+                type="submit"
+                disabled={!quickTitle.trim()}
+                className="dida-transition cloudy-press rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                添加
+              </button>
+            </div>
+            {submitError && (
+              <p className="mt-1 px-1 text-xs text-rose-500">{submitError}</p>
+            )}
+          </form>
+        )}
+
+        {/* Task tree */}
+        <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto pr-0.5">
+          {loading && tasks.length === 0 ? (
+            <div
+              className="flex h-36 items-center justify-center text-sm"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              正在加载...
+            </div>
+          ) : tree.length === 0 ? (
+            <div className="glass-card flex h-40 flex-col items-center justify-center gap-1.5 text-center">
+              <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
+                {isTrash
+                  ? "回收站是空的"
+                  : isCompleted
+                    ? "还没有已完成的任务"
+                    : "这里暂时没有待办任务"}
+              </p>
+              {canQuickAdd && (
+                <p className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+                  在上方输入框快速创建一条（输入 #标签 自动分类）
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+              <AnimatePresence mode="popLayout" initial={false}>
+                {tree.map((node) => renderNode(node, 0))}
+              </AnimatePresence>
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Right Dedicated Habits Column (Merged into Task Page, strictly separate from task rows!) */}
+      {showHabitColumn && <HabitPanel refreshSignal={dataVersion} />}
     </section>
   );
 }

@@ -144,30 +144,52 @@ export function SettingsDesktopTab() {
       };
     }
 
-    void Promise.all([
+    let timedOut = false;
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        timedOut = true;
+        setLoading(false);
+      }
+    }, 4000);
+
+    void Promise.allSettled([
       api.widgetListState(),
       api.autostartGet(),
       api.deviceReminderPolicyGet(),
     ])
-      .then(([widgets, autostart, loadedPolicy]) => {
+      .then(([widgetsRes, autostartRes, policyRes]) => {
         if (cancelled) return;
-        const nextMap: Record<string, WidgetRuntimeInfo> = {};
-        for (const info of widgets) {
-          nextMap[info.kind] = info;
+        const errors: string[] = [];
+        if (widgetsRes.status === "fulfilled") {
+          const nextMap: Record<string, WidgetRuntimeInfo> = {};
+          for (const info of widgetsRes.value) {
+            nextMap[info.kind] = info;
+          }
+          setWidgetMap(nextMap);
+        } else {
+          errors.push(errorMessage(widgetsRes.reason));
         }
-        setWidgetMap(nextMap);
-        setAutostartEnabled(Boolean(autostart));
-        setPolicy(loadedPolicy);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(errorMessage(err));
+        if (autostartRes.status === "fulfilled") {
+          setAutostartEnabled(Boolean(autostartRes.value));
+        } else {
+          errors.push(errorMessage(autostartRes.reason));
+        }
+        if (policyRes.status === "fulfilled") {
+          setPolicy(policyRes.value);
+        } else {
+          errors.push(errorMessage(policyRes.reason));
+        }
+        if (errors.length > 0) {
+          setError(errors[0]);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        window.clearTimeout(safetyTimer);
+        if (!cancelled && !timedOut) setLoading(false);
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(safetyTimer);
     };
   }, [androidMode]);
 

@@ -647,6 +647,7 @@ fn emit_data_changed(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.sync_service.notify_local_change();
     }
+    reminders::notify_worker(app);
 }
 
 fn clear_active_alert_if_match(state: &AppState, fire_key: &str) {
@@ -773,7 +774,7 @@ pub fn import_ics(
 }
 
 #[tauri::command]
-pub fn widget_list_state(
+pub async fn widget_list_state(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<WidgetRuntimeInfo>, String> {
@@ -781,7 +782,7 @@ pub fn widget_list_state(
 }
 
 #[tauri::command]
-pub fn widget_toggle(
+pub async fn widget_toggle(
     app: AppHandle,
     state: State<'_, AppState>,
     kind: String,
@@ -791,7 +792,7 @@ pub fn widget_toggle(
 }
 
 #[tauri::command]
-pub fn widget_set_locked(
+pub async fn widget_set_locked(
     app: AppHandle,
     state: State<'_, AppState>,
     kind: String,
@@ -814,8 +815,25 @@ pub fn widget_save_geometry(
 }
 
 #[tauri::command]
-pub fn quick_capture_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn quick_capture_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     windows::toggle_quick_capture(&app, &state.db)
+}
+
+#[tauri::command]
+pub async fn window_apply_backdrop(
+    app: AppHandle,
+    is_dark: bool,
+    glass_style: String,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(win) = app.get_webview_window(windows::MAIN_WINDOW_LABEL) {
+            desktop_win::apply_window_backdrop(&win, is_dark, &glass_style);
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, is_dark, glass_style);
+    Ok(())
 }
 
 #[tauri::command]
@@ -874,6 +892,7 @@ pub fn reminder_snooze(
     }
     clear_active_alert_if_match(&state, &fire_key);
     reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
+    reminders::notify_worker(&app);
     Ok(())
 }
 
@@ -893,11 +912,12 @@ pub fn reminder_dismiss(
     }
     clear_active_alert_if_match(&state, &fire_key);
     reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
+    reminders::notify_worker(&app);
     Ok(())
 }
 
 #[tauri::command]
-pub fn reminder_test(
+pub async fn reminder_test(
     app: AppHandle,
     state: State<'_, AppState>,
     mode: ReminderMode,
@@ -1027,7 +1047,7 @@ pub fn start_focus_for_reminder_in_db(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn reminder_start_focus(
+pub async fn reminder_start_focus(
     app: AppHandle,
     state: State<'_, AppState>,
     fire_key: String,
@@ -1067,10 +1087,13 @@ pub fn device_reminder_policy_get(
 
 #[tauri::command]
 pub fn device_reminder_policy_set(
+    app: AppHandle,
     state: State<'_, AppState>,
     policy: DeviceReminderPolicy,
 ) -> Result<DeviceReminderPolicy, String> {
-    DeviceReminderPolicyRepo::save(&state.db, policy).map_err(err_to_string)
+    let saved = DeviceReminderPolicyRepo::save(&state.db, policy).map_err(err_to_string)?;
+    reminders::notify_worker(&app);
+    Ok(saved)
 }
 
 pub fn hydrate_focus_runtime_from_db(

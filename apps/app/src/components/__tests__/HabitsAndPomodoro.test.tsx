@@ -552,12 +552,13 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     render(<SettingsAppearanceModal />);
 
-    // Switch preset -> obsidian-dark
-    fireEvent.click(screen.getByRole("button", { name: /黑曜玻璃/ }));
+    // Switch color mode -> dark (no presets bar anymore)
+    expect(screen.queryByText("精选预设")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "深色" }));
     await waitFor(() => {
-      expect(document.documentElement.getAttribute("data-theme")).toBe("obsidian-dark");
+      expect(document.documentElement.getAttribute("data-color-mode")).toBe("dark");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
-        expect.objectContaining({ preset_id: "obsidian-dark" }),
+        expect.objectContaining({ color_mode: "dark" }),
       );
     });
 
@@ -621,18 +622,17 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       expect(dataChangedListeners.length).toBeGreaterThanOrEqual(1);
     });
 
-    // Navigate to Habits
+    // Habits column renders inside the unified Task page without mixing into task rows
     const sidebar = within(screen.getByTestId("app-sidebar"));
-    fireEvent.click(sidebar.getByRole("button", { name: "习惯" }));
     await waitFor(() => {
-      expect(screen.getByTestId("habits-view")).toBeTruthy();
-      expect(screen.getByText("晨跑")).toBeTruthy();
+      const habitPanel = screen.getByTestId("task-habit-panel");
+      expect(within(habitPanel).getByText("晨跑")).toBeTruthy();
     });
 
     const beforeCalls = mockApi.habitsStatus.mock.calls.length;
     const beforeTasksCalls = mockApi.tasksList.mock.calls.length;
 
-    // Emit dida://data-changed -> refreshes both appStore and mounted HabitsView
+    // Emit dida://data-changed -> refreshes both appStore and mounted HabitPanel
     act(() => {
       for (const cb of dataChangedListeners) cb();
     });
@@ -700,7 +700,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
     expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("00:30");
 
-    fireEvent.click(screen.getByRole("button", { name: "今天" }));
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "任务" }));
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -756,7 +756,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     render(<SettingsAppearanceModal />);
 
-    fireEvent.click(screen.getByRole("button", { name: /暖纸护眼/ }));
+    fireEvent.click(screen.getByRole("button", { name: "深色" }));
     await waitFor(() => {
       const alert = screen.getByTestId("appearance-error-banner");
       expect(alert.getAttribute("role")).toBe("alert");
@@ -1034,8 +1034,9 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
-    // Default tab remains 外观
-    expect(screen.getByText("精选预设")).toBeTruthy();
+    // Default tab remains 外观 (without 精选预设)
+    expect(screen.getByText("明暗模式")).toBeTruthy();
+    expect(screen.queryByText("精选预设")).toBeNull();
 
     // Switch to 桌面与提醒 tab
     fireEvent.click(screen.getByRole("tab", { name: "桌面与提醒" }));

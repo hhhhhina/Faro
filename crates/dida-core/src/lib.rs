@@ -63,7 +63,7 @@ pub use sync::{
     WEBDAV_INGESTED_CHUNKS_META_KEY, WS_AAD,
 };
 pub use theme::{
-    AmbientMode, ColorMode, CornerRadius, Density, GlassStyle, LocalAppearanceConfig, ThemeConfig,
-    ThemePreset, ThemeRepo, VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY, MAX_FONT_SCALE,
-    MIN_FONT_SCALE, THEME_CONFIG_META_KEY,
+    AmbientMode, ColorMode, CornerRadius, Density, GlassStyle, LocalAppearanceConfig, SidebarMode,
+    ThemeConfig, ThemePreset, ThemeRepo, VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY,
+    MAX_FONT_SCALE, MIN_FONT_SCALE, THEME_CONFIG_META_KEY,
 };

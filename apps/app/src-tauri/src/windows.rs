@@ -151,6 +151,17 @@ fn info_from_style(desc: WidgetDescriptor, style: &WidgetStyle, open: bool) -> W
 }
 
 #[cfg(desktop)]
+pub fn apply_main_backdrop_from_db(win: &WebviewWindow, db: &DidaDb) {
+    let theme = ThemeRepo::load_theme(db).unwrap_or_default();
+    let is_dark = matches!(theme.color_mode, dida_core::ColorMode::Dark);
+    let glass_style = match theme.glass_style {
+        dida_core::GlassStyle::Liquid => "liquid",
+        dida_core::GlassStyle::Frosted => "frosted",
+    };
+    desktop_win::apply_window_backdrop(win, is_dark, glass_style);
+}
+
+#[cfg(desktop)]
 pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.show();
@@ -174,6 +185,12 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .shadow(true)
     .build()
     .map_err(|err| format!("failed to create main window: {err}"))?;
+
+    if let Some(state) = app.try_state::<crate::commands::AppState>() {
+        apply_main_backdrop_from_db(&win, &state.db);
+    } else {
+        desktop_win::apply_window_backdrop(&win, false, "liquid");
+    }
 
     let _ = win.set_focus();
     Ok(win)
@@ -278,7 +295,7 @@ pub fn open_or_toggle_widget(
                 .decorations(false)
                 .transparent(true)
                 .resizable(desc.resizable)
-                .shadow(true)
+                .shadow(desc.layer != WidgetLayer::AlwaysOnTop)
                 .skip_taskbar(true)
                 .always_on_top(true);
 
@@ -297,7 +314,10 @@ pub fn open_or_toggle_widget(
             .build()
             .map_err(|err| format!("failed to open widget window '{}': {err}", desc.label))?;
 
-        desktop_win::apply_soft_vibrancy(&win);
+        // Pill capsule uses pure transparent CSS liquid-pill (avoid rectangular Win32 acrylic square halo).
+        if desc.layer != WidgetLayer::AlwaysOnTop {
+            desktop_win::apply_soft_vibrancy(&win);
+        }
 
         match desc.layer {
             WidgetLayer::Spotlight => {

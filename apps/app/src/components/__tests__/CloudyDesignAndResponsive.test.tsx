@@ -276,11 +276,12 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     });
   });
 
-  it("SettingsAppearanceModal toggles Cloudy glass_style (液态玻璃/柔和毛玻璃) and ambient_mode (丝绸流光/柔和微光/极简纯色) and updates document attributes", async () => {
+  it("SettingsAppearanceModal toggles Cloudy glass_style (液态玻璃/柔和毛玻璃), ambient_mode (丝绸流光/柔和微光/极简纯色), sidebar_mode, and omits 精选预设", async () => {
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
-    expect(screen.getByText("材质与氛围")).toBeTruthy();
+    expect(screen.queryByText("精选预设")).toBeNull();
+    expect(screen.getByText("材质、氛围与侧边栏形态")).toBeTruthy();
     expect(screen.getByText(/液态玻璃外观、番茄悬浮胶囊/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "柔和毛玻璃" }));
@@ -304,6 +305,13 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("minimal");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
         expect.objectContaining({ ambient_mode: "minimal" }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "胶囊悬浮" }));
+    await waitFor(() => {
+      expect(mockApi.localAppearanceSave).toHaveBeenCalledWith(
+        expect.objectContaining({ sidebar_mode: "capsule" }),
       );
     });
 
@@ -424,5 +432,106 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     expect(detailDrawer.className).toContain("z-40");
     expect(detailDrawer.className).toContain("glass-drawer");
     expect(detailDrawer.className).not.toContain("liquid-glass");
+  });
+
+  it("TaskListView integrates inline list creation, #tag extraction, and dedicated HabitPanel column separately from tasks", async () => {
+    const newList = {
+      id: "list-study",
+      folder_id: null,
+      name: "学习计划",
+      color: "#3b82f6",
+      icon: null,
+      sort_order: 0,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+    };
+    const habitItem = {
+      habit: {
+        id: "h-read",
+        name: "阅读 20 分钟",
+        section: "evening" as const,
+        frequency: "daily" as const,
+        target_count: 1,
+        color: "#10b981",
+        icon: null,
+        reminder_time: null,
+        archived: false,
+        sort_order: 0,
+        created_at: 1735000000000,
+        updated_at: 1735000000000,
+        deleted_at: null,
+      },
+      today_count: 0,
+      completed: false,
+      current_streak: 3,
+      longest_streak: 5,
+    };
+    mockApi.listCreate.mockResolvedValue(newList);
+    mockApi.listsAll.mockResolvedValue({ folders: [], lists: [newList] });
+    mockApi.habitsStatus.mockResolvedValue([habitItem]);
+    mockApi.habitCheckin.mockResolvedValue({ ...habitItem, today_count: 1, completed: true });
+    mockApi.taskCreate.mockResolvedValue({
+      id: "t-inline-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: null,
+      title: "整理设计笔记",
+      notes_md: "",
+      priority: "none",
+      status: "todo",
+      quadrant_override: null,
+      is_all_day: true,
+      start_date: "2026-12-29",
+      end_date: "2026-12-29",
+      start_at: null,
+      end_at: null,
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: 1735000000000,
+      updated_at: 1735000000000,
+      deleted_at: null,
+      tags: ["设计"],
+      reminders: [],
+    });
+
+    useAppStore.setState({ activeView: { key: "today" }, lists: [], tasks: [] });
+    render(<TaskListView />);
+
+    // Dedicated HabitPanel renders separately and checks in habit without mixing into tasks
+    const habitPanel = await screen.findByTestId("task-habit-panel");
+    expect(within(habitPanel).getByText("阅读 20 分钟")).toBeTruthy();
+    fireEvent.click(within(habitPanel).getByRole("button", { name: "打卡 阅读 20 分钟" }));
+    await waitFor(() => {
+      expect(mockApi.habitCheckin).toHaveBeenCalledWith("h-read", "2026-12-29", 1);
+    });
+
+    // Inline #tag extraction in quick-add bar
+    const quickInput = screen.getByTestId("quick-add-input");
+    fireEvent.change(quickInput, { target: { value: "整理设计笔记 #设计" } });
+    fireEvent.submit(quickInput.closest("form")!);
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "整理设计笔记",
+          tags: ["设计"],
+        }),
+      );
+    });
+
+    // Freeform inline custom list creation directly inside TaskListView classification bar
+    const bar = screen.getByTestId("task-classification-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "新建清单" }));
+    const listInput = within(bar).getByPlaceholderText(/输入清单名称/);
+    fireEvent.change(listInput, { target: { value: "学习计划" } });
+    fireEvent.submit(listInput.closest("form")!);
+    await waitFor(() => {
+      expect(mockApi.listCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "学习计划" }),
+      );
+    });
   });
 });
