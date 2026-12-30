@@ -521,10 +521,15 @@ describe("CalendarView", () => {
       );
     });
 
-    // Drag-to-create on empty slot: 16:00 -> 17:00
+    // Drag-to-create on empty slot: 16:00 -> 17:00 opens creation popover
     dispatchPointer(dayCol, "pointerdown", { button: 0, clientX: 100, clientY: 16 * 48 });
     dispatchPointer(window, "pointermove", { clientX: 100, clientY: 17 * 48 });
     dispatchPointer(window, "pointerup", { clientX: 100, clientY: 17 * 48 });
+
+    const createPopover = await screen.findByTestId("timeblock-create-popover");
+    const titleInput = within(createPopover).getByPlaceholderText(/输入时间块标题/);
+    fireEvent.change(titleInput, { target: { value: "新时间块" } });
+    fireEvent.submit(titleInput.closest("form")!);
 
     await waitFor(() => {
       expect(mockApi.taskCreate).toHaveBeenCalledWith(
@@ -669,6 +674,11 @@ describe("CalendarView", () => {
         new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 17 * 48 }),
       );
     });
+
+    const createPopover = await screen.findByTestId("timeblock-create-popover");
+    const titleInput = within(createPopover).getByPlaceholderText(/输入时间块标题/);
+    fireEvent.change(titleInput, { target: { value: "新时间块" } });
+    fireEvent.submit(titleInput.closest("form")!);
 
     await waitFor(() => {
       expect(useAppStore.getState().selectedTaskId).toBe("task-drag-created");

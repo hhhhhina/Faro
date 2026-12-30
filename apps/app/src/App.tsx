@@ -238,6 +238,7 @@ export function App() {
           <CalendarView
             refreshSignal={dataVersion}
             initialDate={activeView.initialDate}
+            initialMode={activeView.initialMode}
           />
         );
       case "eisenhower":

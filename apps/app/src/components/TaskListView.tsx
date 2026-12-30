@@ -1212,8 +1212,12 @@ export function TaskListView() {
             totalCount={totalTodayCount}
             onOpenCalendar={
               visibleModules.calendar
-                ? (dateStr) =>
-                    void setActiveView({ key: "calendar", initialDate: dateStr })
+                ? (dateStr, mode) =>
+                    void setActiveView({
+                      key: "calendar",
+                      initialDate: dateStr,
+                      initialMode: mode,
+                    })
                 : undefined
             }
           />

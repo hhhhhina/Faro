@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mockApi = vi.hoisted(() => ({
   listsAll: vi.fn(),
   tagsList: vi.fn(),
   tasksList: vi.fn(),
   taskGet: vi.fn(),
+  taskCreate: vi.fn(),
+  taskUpdate: vi.fn(),
+  taskComplete: vi.fn(),
+  occurrenceOverride: vi.fn(),
+  occurrenceComplete: vi.fn(),
+  habitCheckin: vi.fn(),
   eisenhowerList: vi.fn(),
   calendarRange: vi.fn(),
   habitsStatus: vi.fn(),
@@ -70,6 +76,8 @@ vi.mock("../../lib/api", async () => {
 });
 
 import { App } from "../../App";
+import { CalendarView } from "../calendar/CalendarView";
+import { DeskCalendarCard } from "../DeskCalendarCard";
 import {
   createDayFlipVariants,
   createDayFoldShadowVariants,
@@ -795,5 +803,364 @@ describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion"
     } finally {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     }
+  });
+});
+
+function localMs(dateStr: string, hour: number, minute: number): number {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
+}
+
+describe("M7 Task 7: Home dual-mode DeskCalendarCard, direct day-view jump & timeblock popover", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
+    mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
+    mockApi.taskCreate.mockResolvedValue({
+      id: "task-tb-1",
+      parent_task_id: null,
+      root_task_id: null,
+      depth: 0,
+      list_id: null,
+      title: "方案评审",
+      notes_md: "",
+      priority: "high",
+      status: "todo",
+      quadrant_override: null,
+      is_all_day: false,
+      start_date: "2026-12-25",
+      end_date: "2026-12-25",
+      start_at: localMs("2026-12-25", 16, 0),
+      end_at: localMs("2026-12-25", 17, 0),
+      timezone: "Asia/Shanghai",
+      recurrence_rule_json: null,
+      sort_order: 0,
+      completed_at: null,
+      created_at: localMs("2026-12-25", 8, 0),
+      updated_at: localMs("2026-12-25", 8, 0),
+      deleted_at: null,
+      tags: [],
+      reminders: [],
+    });
+    mockApi.calendarRange.mockResolvedValue({
+      scheduled_items: [],
+      all_day_items: [],
+      focus_sessions: [],
+      habit_strips: {},
+    });
+    mockApi.undoHistory.mockResolvedValue([]);
+    mockApi.appPreferencesSave.mockImplementation(async (prefs: AppPreferences) => ({
+      ...prefs,
+      reminder_snooze_presets: [...prefs.reminder_snooze_presets],
+    }));
+
+    usePreferencesStore.setState({
+      preferences: {
+        ...DEFAULT_APP_PREFERENCES,
+        reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      },
+      reminderSettings: { ...DEFAULT_DEVICE_REMINDER_SETTINGS },
+      loaded: true,
+      saving: false,
+      error: null,
+    });
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [],
+      folders: [],
+      lists: [],
+      tags: [],
+      eisenhowerItems: [],
+      undoHistory: [],
+      selectedTaskId: null,
+      selectedTaskFallback: null,
+      selectedTaskSubtasks: [],
+      undoDrawerOpen: false,
+      settingsDrawerOpen: false,
+      dataVersion: 0,
+      todayCompletedCount: 0,
+      todayDate: "2026-12-25",
+      timezone: "Asia/Shanghai",
+      loading: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("DeskCalendarCard toggles between large-number day mode and small-number month mode and persists preference", async () => {
+    const onOpenCalendar = vi.fn();
+    render(
+      <DeskCalendarCard
+        todayDate="2026-12-25"
+        completedCount={2}
+        totalCount={4}
+        onOpenCalendar={onOpenCalendar}
+      />,
+    );
+
+    const card = screen.getByTestId("desk-calendar-card");
+    expect(card.getAttribute("data-calendar-mode")).toBe("day");
+
+    const dayTab = screen.getByTestId("desk-calendar-mode-day");
+    const monthTab = screen.getByTestId("desk-calendar-mode-month");
+    expect(dayTab.getAttribute("aria-selected")).toBe("true");
+    expect(monthTab.getAttribute("aria-selected")).toBe("false");
+
+    // Flip to small-number month mode
+    fireEvent.click(monthTab);
+    await waitFor(() => {
+      expect(screen.getByTestId("desk-calendar-card").getAttribute("data-calendar-mode")).toBe(
+        "month",
+      );
+      expect(screen.getByTestId("desk-calendar-mode-month").getAttribute("aria-selected")).toBe(
+        "true",
+      );
+      expect(screen.getByTestId("desk-month-cell-2026-12-25")).toBeTruthy();
+    });
+    expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+      expect.objectContaining({ desk_calendar_mode: "month" }),
+    );
+    expect(usePreferencesStore.getState().preferences.desk_calendar_mode).toBe("month");
+
+    // Switch back to large-number day mode
+    fireEvent.click(screen.getByTestId("desk-calendar-mode-day"));
+    await waitFor(() => {
+      expect(screen.getByTestId("desk-calendar-card").getAttribute("data-calendar-mode")).toBe(
+        "day",
+      );
+      expect(screen.getByRole("button", { name: "查看日程" })).toBeTruthy();
+    });
+    expect(mockApi.appPreferencesSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ desk_calendar_mode: "day" }),
+    );
+
+    // Day-mode 查看日程 jumps directly to Calendar day view
+    fireEvent.click(screen.getByRole("button", { name: "查看日程" }));
+    expect(onOpenCalendar).toHaveBeenCalledWith("2026-12-25", "day");
+  });
+
+  it("DeskCalendarCard in small-number month mode renders full month grid with task dots and clicking a day jumps to Calendar day view for that exact date", async () => {
+    usePreferencesStore.setState((s) => ({
+      preferences: { ...s.preferences, desk_calendar_mode: "month" },
+    }));
+    mockApi.calendarRange.mockResolvedValue({
+      scheduled_items: [
+        {
+          task_id: "t1",
+          occurrence_key: "2026-12-18",
+          start_date: "2026-12-18",
+          start_at: localMs("2026-12-18", 9, 0),
+          end_at: localMs("2026-12-18", 10, 0),
+          status: "todo",
+          is_virtual: true,
+        },
+        {
+          task_id: "t2",
+          occurrence_key: "2026-12-18",
+          start_date: "2026-12-18",
+          start_at: localMs("2026-12-18", 14, 0),
+          end_at: localMs("2026-12-18", 15, 0),
+          status: "done",
+          is_virtual: true,
+        },
+      ],
+      all_day_items: [
+        // Duplicate task_id::occurrence_key must be deduplicated cleanly
+        {
+          task_id: "t1",
+          occurrence_key: "2026-12-18",
+          start_date: "2026-12-18",
+          start_at: null,
+          end_at: null,
+          status: "todo",
+          is_virtual: true,
+        },
+        {
+          task_id: "t3",
+          occurrence_key: "2026-12-25",
+          start_date: "2026-12-25",
+          start_at: null,
+          end_at: null,
+          status: "todo",
+          is_virtual: true,
+        },
+      ],
+      focus_sessions: [],
+      habit_strips: {},
+    });
+
+    const onOpenCalendar = vi.fn();
+    render(
+      <DeskCalendarCard
+        todayDate="2026-12-25"
+        completedCount={1}
+        totalCount={3}
+        onOpenCalendar={onOpenCalendar}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockApi.calendarRange).toHaveBeenCalled();
+      expect(screen.getAllByTestId(/^desk-month-cell-/).length).toBeGreaterThanOrEqual(28);
+    });
+
+    const cell18 = screen.getByTestId("desk-month-cell-2026-12-18");
+    await waitFor(() => {
+      const dots18 = cell18.querySelector("[data-task-count]");
+      expect(dots18?.getAttribute("data-task-count")).toBe("2");
+    });
+
+    const cell25 = screen.getByTestId("desk-month-cell-2026-12-25");
+    expect(cell25.querySelector("[data-task-count]")?.getAttribute("data-task-count")).toBe("1");
+
+    // Clicking any date jumps straight to Calendar Day view for that exact date
+    fireEvent.click(cell18);
+    expect(onOpenCalendar).toHaveBeenCalledWith("2026-12-18", "day");
+
+    // Navigate to next month and verify header updates & reset button works
+    fireEvent.click(screen.getByRole("button", { name: "下个月" }));
+    await waitFor(() => {
+      expect(screen.getByText("2027年1月")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "回今天" })).toBeTruthy();
+    });
+  });
+
+  it('CalendarView switches immediately to day mode and target date when initialMode="day" and initialDate are supplied', async () => {
+    const { rerender } = render(
+      <CalendarView initialMode="week" initialDate="2026-12-25" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^day-column-/)).toHaveLength(7);
+    });
+
+    rerender(<CalendarView initialMode="day" initialDate="2026-12-18" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^day-column-/)).toHaveLength(1);
+      expect(screen.getByTestId("day-column-2026-12-18")).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "日" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByText("2026年12月18日")).toBeTruthy();
+    });
+  });
+
+  it("CalendarView timeblock drag opens anchored creation popover instead of silently saving 新时间块", async () => {
+    render(<CalendarView initialMode="day" initialDate="2026-12-25" />);
+
+    const dayCol = await screen.findByTestId("day-column-2026-12-25");
+    vi.spyOn(dayCol, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 1152,
+      width: 400,
+      height: 1152,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    // Drag 16:00 -> 17:00
+    act(() => {
+      dayCol.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 100,
+          clientY: 16 * 48,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 17 * 48,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 17 * 48,
+        }),
+      );
+    });
+
+    // Must NOT silently call taskCreate with "新时间块"
+    expect(mockApi.taskCreate).not.toHaveBeenCalled();
+
+    const popover = await screen.findByTestId("timeblock-create-popover");
+    expect(popover.textContent).toContain("16:00");
+    expect(popover.textContent).toContain("17:00");
+
+    // Esc dismisses cleanly without creating anything
+    const titleInput = within(popover).getByPlaceholderText(/输入时间块标题/);
+    expect(document.activeElement).toBe(titleInput);
+    fireEvent.keyDown(titleInput, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("timeblock-create-popover")).toBeNull();
+    });
+    expect(mockApi.taskCreate).not.toHaveBeenCalled();
+
+    // Drag again, choose title + priority + strong reminder, and submit
+    act(() => {
+      dayCol.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 100,
+          clientY: 16 * 48,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 17 * 48,
+        }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 17 * 48,
+        }),
+      );
+    });
+
+    const popover2 = await screen.findByTestId("timeblock-create-popover");
+    const input2 = within(popover2).getByPlaceholderText(/输入时间块标题/);
+    fireEvent.change(input2, { target: { value: "方案评审" } });
+    fireEvent.click(within(popover2).getByRole("button", { name: /优先级/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "高" }));
+    fireEvent.click(within(popover2).getByRole("button", { name: "准时强提醒" }));
+    fireEvent.submit(input2.closest("form")!);
+
+    await waitFor(() => {
+      expect(mockApi.taskCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "方案评审",
+          is_all_day: false,
+          start_date: "2026-12-25",
+          start_at: localMs("2026-12-25", 16, 0),
+          end_at: localMs("2026-12-25", 17, 0),
+          priority: "high",
+          reminders: [{ offset_minutes: 0, mode: "strong" }],
+        }),
+      );
+      expect(screen.queryByTestId("timeblock-create-popover")).toBeNull();
+      expect(useAppStore.getState().selectedTaskId).toBe("task-tb-1");
+    });
   });
 });
