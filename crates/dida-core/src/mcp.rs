@@ -1273,13 +1273,7 @@ fn handle_update_settings(
         before_rem = Some(current);
     }
 
-    // Apply OS-level autostart before SQLite writes so a host failure produces zero DB mutation.
-    let mut autostart_result: Option<bool> = None;
-    if let Some(enabled) = autostart_req {
-        autostart_result = Some(host.set_autostart(enabled)?);
-    }
-
-    // Import custom sound path (if requested) and validate returned filename before DB mutation.
+    // Import custom sound path (if requested) and validate returned filename before DB or OS mutation.
     if let Some(ref src_path) = import_sound_path {
         let (file_name, display_name) = host.import_custom_sound_from_path(src_path)?;
         let validated_file = SettingsRepo::validate_custom_sound_filename(&file_name)?;
@@ -1313,7 +1307,7 @@ fn handle_update_settings(
     if next_rem.is_some() {
         updated_sections.push("reminder_settings");
     }
-    if autostart_result.is_some() {
+    if autostart_req.is_some() {
         updated_sections.push("autostart");
     }
 
@@ -1340,24 +1334,45 @@ fn handle_update_settings(
     let appearance_changed = next_theme.is_some() || next_local.is_some();
     let reminders_changed = next_prefs.is_some() || next_rem.is_some();
 
-    if let Some(theme) = next_theme {
-        let saved = ThemeRepo::save_theme(db, &theme)?;
-        out.insert("theme".into(), to_val(saved)?);
+    let save_res: Result<()> = (|| {
+        if let Some(theme) = next_theme {
+            let saved = ThemeRepo::save_theme(db, &theme)?;
+            out.insert("theme".into(), to_val(saved)?);
+        }
+        if let Some(local) = next_local {
+            let saved = ThemeRepo::save_local_appearance(db, &local)?;
+            out.insert("local_appearance".into(), to_val(saved)?);
+        }
+        if let Some(prefs) = next_prefs {
+            let saved = SettingsRepo::save_preferences(db, &prefs)?;
+            out.insert("preferences".into(), to_val(saved)?);
+        }
+        if let Some(rem) = next_rem {
+            let saved = SettingsRepo::save_device_reminder_settings(db, &rem)?;
+            out.insert("reminder_settings".into(), to_val(saved)?);
+        }
+        Ok(())
+    })();
+    if let Err(err) = save_res {
+        if let Some(ref bid) = batch_id {
+            let _ = PlanningEngine::undo_batch(db, Some(bid));
+        }
+        return Err(err);
     }
-    if let Some(local) = next_local {
-        let saved = ThemeRepo::save_local_appearance(db, &local)?;
-        out.insert("local_appearance".into(), to_val(saved)?);
-    }
-    if let Some(prefs) = next_prefs {
-        let saved = SettingsRepo::save_preferences(db, &prefs)?;
-        out.insert("preferences".into(), to_val(saved)?);
-    }
-    if let Some(rem) = next_rem {
-        let saved = SettingsRepo::save_device_reminder_settings(db, &rem)?;
-        out.insert("reminder_settings".into(), to_val(saved)?);
-    }
-    if let Some(enabled) = autostart_result {
-        out.insert("autostart".into(), json!(enabled));
+
+    // Apply OS-level autostart ONLY after all JSON validations, sound import, and SQLite writes succeed.
+    if let Some(enabled) = autostart_req {
+        match host.set_autostart(enabled) {
+            Ok(actual) => {
+                out.insert("autostart".into(), json!(actual));
+            }
+            Err(err) => {
+                if let Some(ref bid) = batch_id {
+                    let _ = PlanningEngine::undo_batch(db, Some(bid));
+                }
+                return Err(err);
+            }
+        }
     }
 
     Ok(ToolOutcome::with_flags(
@@ -2943,6 +2958,7 @@ mod tests {
     struct MockMcpHostOps {
         autostart: std::cell::Cell<bool>,
         last_imported_path: std::cell::RefCell<Option<String>>,
+        set_autostart_calls: std::cell::Cell<usize>,
         fail_autostart: bool,
     }
 
@@ -2951,6 +2967,7 @@ mod tests {
             Self {
                 autostart: std::cell::Cell::new(initial),
                 last_imported_path: std::cell::RefCell::new(None),
+                set_autostart_calls: std::cell::Cell::new(0),
                 fail_autostart: false,
             }
         }
@@ -2962,6 +2979,8 @@ mod tests {
         }
 
         fn set_autostart(&self, enabled: bool) -> Result<bool> {
+            self.set_autostart_calls
+                .set(self.set_autostart_calls.get() + 1);
             if self.fail_autostart {
                 return Err(DidaError::Validation("mock autostart denied".into()));
             }
@@ -3310,10 +3329,39 @@ mod tests {
         assert!(reset_all.reminders_changed);
         assert_eq!(SettingsRepo::load_preferences(&db).unwrap().default_break_minutes, 5);
 
-        // Failed autostart leaves SQLite untouched and mutated == false
+        // Failing import_custom_sound_path must NOT invoke set_autostart or touch SQLite
+        let no_call_host = MockMcpHostOps::new(false);
+        let import_fail_out = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_settings",
+                    "arguments": {
+                        "theme": { "accent_color": "#000000" },
+                        "reminder_settings": { "import_custom_sound_path": "../../evil.wav" },
+                        "autostart": true
+                    }
+                }
+            }),
+            &no_call_host,
+        );
+        assert!(!import_fail_out.mutated);
+        assert!(!import_fail_out.appearance_changed);
+        assert!(!import_fail_out.reminders_changed);
+        assert_eq!(import_fail_out.response.unwrap()["result"]["isError"], true);
+        assert_eq!(no_call_host.set_autostart_calls.get(), 0);
+        assert!(!no_call_host.autostart.get());
+        assert_eq!(ThemeRepo::load_theme(&db).unwrap().accent_color, "#3b82f6");
+
+        // Failed autostart rolls back SQLite settings cleanly and keeps mutated == false
         let failing_host = MockMcpHostOps {
             autostart: std::cell::Cell::new(false),
             last_imported_path: std::cell::RefCell::new(None),
+            set_autostart_calls: std::cell::Cell::new(0),
             fail_autostart: true,
         };
         let fail_out = handle_mcp_request_with_meta(
@@ -3321,7 +3369,7 @@ mod tests {
             McpScope::ReadWrite,
             json!({
                 "jsonrpc": "2.0",
-                "id": 8,
+                "id": 9,
                 "method": "tools/call",
                 "params": {
                     "name": "update_settings",
@@ -3337,6 +3385,7 @@ mod tests {
         assert!(!fail_out.appearance_changed);
         assert!(!fail_out.reminders_changed);
         assert_eq!(fail_out.response.unwrap()["result"]["isError"], true);
+        assert_eq!(failing_host.set_autostart_calls.get(), 1);
         assert_eq!(ThemeRepo::load_theme(&db).unwrap().accent_color, "#3b82f6");
     }
 
