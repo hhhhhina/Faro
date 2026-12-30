@@ -5,6 +5,17 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 export type Priority = "none" | "low" | "medium" | "high";
 export type TaskStatus = "todo" | "done" | "deleted";
 export type ReminderMode = "soft" | "strong" | "ongoing";
+export type DeskCalendarMode = "day" | "month";
+export type AnimationLevel = "smooth" | "vivid" | "minimal";
+export type CalendarDefaultMode = "day" | "week" | "month";
+export type ReminderSoundPreset =
+  | "chime_soft"
+  | "bell_crisp"
+  | "marimba"
+  | "zen_bowl"
+  | "alarm_pulse"
+  | "custom"
+  | "silent";
 export type Quadrant =
   | "q1_important_urgent"
   | "q2_important_not_urgent"
@@ -130,6 +141,7 @@ export interface Task {
   micro_step_0?: string | null;
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
+  reminder_message?: string | null;
   tags: string[];
   reminders: TaskReminder[];
 }
@@ -153,6 +165,7 @@ export interface CreateTaskInput {
   micro_step_0?: string | null;
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
+  reminder_message?: string | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
@@ -184,6 +197,7 @@ export interface UpdateTaskInput {
   micro_step_0?: string | null;
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
+  reminder_message?: string | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
@@ -475,7 +489,100 @@ export interface DueReminder {
   is_all_day: boolean;
   snooze_count: number;
   escalated_strong: boolean;
+  reminder_message?: string | null;
+  list_name?: string | null;
+  priority?: Priority;
+  resistance_level?: ResistanceLevel;
+  micro_step_0?: string | null;
+  rendered_title?: string;
+  rendered_body?: string;
 }
+
+export interface AppPreferences {
+  desk_calendar_mode: DeskCalendarMode;
+  animation_level: AnimationLevel;
+  reminder_title_template: string;
+  reminder_body_template: string;
+  reminder_snooze_presets: number[];
+  reminder_auto_escalate_on_snooze: boolean;
+  default_focus_minutes: number;
+  default_break_minutes: number;
+  default_icebreaker_minutes: number;
+  default_task_priority: Priority;
+  default_task_resistance: ResistanceLevel;
+  default_task_reminder_mode: ReminderMode;
+  default_all_day_reminder_time: string;
+  default_task_list_id: string | null;
+  sound_effects_enabled: boolean;
+  calendar_default_mode: CalendarDefaultMode;
+  calendar_show_lunar: boolean;
+}
+
+export interface DeviceReminderSettings {
+  policy: DeviceReminderPolicy;
+  windows_popup_enabled: boolean;
+  windows_popup_for_soft: boolean;
+  windows_popup_for_strong: boolean;
+  windows_system_toast_enabled: boolean;
+  windows_system_toast_for_soft: boolean;
+  windows_system_toast_for_strong: boolean;
+  windows_popup_steal_focus: boolean;
+  windows_soft_popup_auto_close_sec: number | null;
+  sound_preset: ReminderSoundPreset;
+  strong_sound_preset: ReminderSoundPreset;
+  sound_volume: number;
+  custom_sound_file: string | null;
+  custom_sound_name: string | null;
+  android_local_alarm_enabled: boolean;
+  android_calendar_sync_enabled: boolean;
+  android_calendar_id: number | null;
+  android_calendar_reminder_minutes: number;
+  android_calendar_sync_all_day: boolean;
+  android_calendar_sync_horizon_days: number;
+}
+
+export const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  desk_calendar_mode: "day",
+  animation_level: "smooth",
+  reminder_title_template: "Faro 提醒 · {{任务名}}",
+  reminder_body_template: "{{自定义语}}",
+  reminder_snooze_presets: [10, 20, 30, 60],
+  reminder_auto_escalate_on_snooze: true,
+  default_focus_minutes: 25,
+  default_break_minutes: 5,
+  default_icebreaker_minutes: 5,
+  default_task_priority: "none",
+  default_task_resistance: "l1",
+  default_task_reminder_mode: "soft",
+  default_all_day_reminder_time: "09:00",
+  default_task_list_id: null,
+  sound_effects_enabled: true,
+  calendar_default_mode: "week",
+  calendar_show_lunar: true,
+};
+
+export const DEFAULT_DEVICE_REMINDER_SETTINGS: DeviceReminderSettings = {
+  policy: "all",
+  windows_popup_enabled: true,
+  windows_popup_for_soft: true,
+  windows_popup_for_strong: true,
+  windows_system_toast_enabled: true,
+  windows_system_toast_for_soft: true,
+  windows_system_toast_for_strong: false,
+  windows_popup_steal_focus: false,
+  windows_soft_popup_auto_close_sec: null,
+  sound_preset: "chime_soft",
+  strong_sound_preset: "alarm_pulse",
+  sound_volume: 0.8,
+  custom_sound_file: null,
+  custom_sound_name: null,
+  android_local_alarm_enabled: true,
+  android_calendar_sync_enabled: false,
+  android_calendar_id: null,
+  android_calendar_reminder_minutes: 10,
+  android_calendar_sync_all_day: true,
+  android_calendar_sync_horizon_days: 30,
+};
 
 export interface FocusRuntimeSnapshot {
   active_session_id: string | null;
@@ -953,6 +1060,106 @@ export const windowControls = {
   },
 };
 
+const PREFS_STORAGE_KEY = "faro:app-preferences";
+const REMINDER_SETTINGS_STORAGE_KEY = "faro:device-reminder-settings";
+const CUSTOM_SOUND_STORAGE_KEY = "faro:custom-reminder-sound";
+const fallbackMemoryStore = new Map<string, string>();
+
+const SOUND_MIME_BY_EXT: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
+  flac: "audio/flac",
+};
+
+function readFallbackStorage(key: string): string | null {
+  if (typeof window !== "undefined") {
+    try {
+      const storage = window.localStorage;
+      if (storage && typeof storage.getItem === "function") {
+        return storage.getItem(key);
+      }
+    } catch {
+      // Fall through to in-memory store.
+    }
+  }
+  return fallbackMemoryStore.get(key) ?? null;
+}
+
+function writeFallbackStorage(key: string, value: string | null): void {
+  if (typeof window !== "undefined") {
+    try {
+      const storage = window.localStorage;
+      if (
+        storage &&
+        typeof storage.setItem === "function" &&
+        typeof storage.removeItem === "function"
+      ) {
+        if (value === null) {
+          storage.removeItem(key);
+        } else {
+          storage.setItem(key, value);
+        }
+        return;
+      }
+    } catch {
+      // Fall through to in-memory store.
+    }
+  }
+  if (value === null) {
+    fallbackMemoryStore.delete(key);
+  } else {
+    fallbackMemoryStore.set(key, value);
+  }
+}
+
+function readFallbackPreferences(): AppPreferences {
+  const raw = readFallbackStorage(PREFS_STORAGE_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+      return {
+        ...DEFAULT_APP_PREFERENCES,
+        ...parsed,
+        reminder_snooze_presets: Array.isArray(parsed.reminder_snooze_presets)
+          ? [...parsed.reminder_snooze_presets]
+          : [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      };
+    } catch {
+      // Ignore corrupt preview data.
+    }
+  }
+  return {
+    ...DEFAULT_APP_PREFERENCES,
+    reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+  };
+}
+
+function readFallbackReminderSettings(): DeviceReminderSettings {
+  const raw = readFallbackStorage(REMINDER_SETTINGS_STORAGE_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<DeviceReminderSettings>;
+      const vol = typeof parsed.sound_volume === "number" ? parsed.sound_volume : 0.8;
+      return {
+        ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+        ...parsed,
+        sound_volume: Number.isFinite(vol) ? Math.min(1, Math.max(0, vol)) : 0.8,
+      };
+    } catch {
+      // Ignore corrupt preview data.
+    }
+  }
+  return { ...DEFAULT_DEVICE_REMINDER_SETTINGS };
+}
+
+function soundMimeForFilename(filename: string): string {
+  const dotIdx = filename.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? filename.slice(dotIdx + 1).toLowerCase() : "";
+  return SOUND_MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
 export const api = {
   listsAll: (): Promise<ListTree> => invoke<ListTree>("lists_all"),
   listCreate: (input: CreateListInput): Promise<List> =>
@@ -1407,4 +1614,110 @@ export const api = {
     todayDate: string,
   ): Promise<AiDumpCandidate[]> =>
     invoke<AiDumpCandidate[]>("ai_organize_brain_dump", { dumpId, todayDate }),
+
+  // M7 App Preferences, Device Reminder Settings & Custom Sound Storage
+  appPreferencesGet: async (): Promise<AppPreferences> => {
+    if (!hasTauriRuntime()) return readFallbackPreferences();
+    return invoke<AppPreferences>("app_preferences_get");
+  },
+  appPreferencesSave: async (prefs: AppPreferences): Promise<AppPreferences> => {
+    if (!hasTauriRuntime()) {
+      const saved: AppPreferences = {
+        ...DEFAULT_APP_PREFERENCES,
+        ...prefs,
+        reminder_snooze_presets: [...new Set(prefs.reminder_snooze_presets)],
+      };
+      writeFallbackStorage(PREFS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<AppPreferences>("app_preferences_save", { prefs });
+  },
+  appPreferencesReset: async (): Promise<AppPreferences> => {
+    if (!hasTauriRuntime()) {
+      const saved: AppPreferences = {
+        ...DEFAULT_APP_PREFERENCES,
+        reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      };
+      writeFallbackStorage(PREFS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<AppPreferences>("app_preferences_reset");
+  },
+
+  deviceReminderSettingsGet: async (): Promise<DeviceReminderSettings> => {
+    if (!hasTauriRuntime()) return readFallbackReminderSettings();
+    return invoke<DeviceReminderSettings>("device_reminder_settings_get");
+  },
+  deviceReminderSettingsSave: async (
+    settings: DeviceReminderSettings,
+  ): Promise<DeviceReminderSettings> => {
+    if (!hasTauriRuntime()) {
+      const vol = Number.isFinite(settings.sound_volume)
+        ? Math.min(1, Math.max(0, settings.sound_volume))
+        : 0.8;
+      const saved: DeviceReminderSettings = {
+        ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+        ...settings,
+        sound_volume: vol,
+      };
+      writeFallbackStorage(REMINDER_SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<DeviceReminderSettings>("device_reminder_settings_save", {
+      settings,
+    });
+  },
+  deviceReminderSettingsReset: async (): Promise<DeviceReminderSettings> => {
+    if (!hasTauriRuntime()) {
+      const saved: DeviceReminderSettings = { ...DEFAULT_DEVICE_REMINDER_SETTINGS };
+      writeFallbackStorage(REMINDER_SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<DeviceReminderSettings>("device_reminder_settings_reset");
+  },
+
+  reminderSoundImport: async (
+    filename: string,
+    bytesBase64: string,
+  ): Promise<DeviceReminderSettings> => {
+    if (!hasTauriRuntime()) {
+      const dataUrl = `data:${soundMimeForFilename(filename)};base64,${bytesBase64}`;
+      writeFallbackStorage(CUSTOM_SOUND_STORAGE_KEY, dataUrl);
+      const saved: DeviceReminderSettings = {
+        ...readFallbackReminderSettings(),
+        sound_preset: "custom",
+        custom_sound_file: filename,
+        custom_sound_name: filename,
+      };
+      writeFallbackStorage(REMINDER_SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<DeviceReminderSettings>("reminder_sound_import", {
+      filename,
+      bytesBase64,
+    });
+  },
+  reminderSoundReadDataUrl: async (): Promise<string | null> => {
+    if (!hasTauriRuntime()) return readFallbackStorage(CUSTOM_SOUND_STORAGE_KEY);
+    return invoke<string | null>("reminder_sound_read_data_url");
+  },
+  reminderSoundClear: async (): Promise<DeviceReminderSettings> => {
+    if (!hasTauriRuntime()) {
+      writeFallbackStorage(CUSTOM_SOUND_STORAGE_KEY, null);
+      const prev = readFallbackReminderSettings();
+      const saved: DeviceReminderSettings = {
+        ...prev,
+        sound_preset: prev.sound_preset === "custom" ? "chime_soft" : prev.sound_preset,
+        strong_sound_preset:
+          prev.strong_sound_preset === "custom"
+            ? "alarm_pulse"
+            : prev.strong_sound_preset,
+        custom_sound_file: null,
+        custom_sound_name: null,
+      };
+      writeFallbackStorage(REMINDER_SETTINGS_STORAGE_KEY, JSON.stringify(saved));
+      return saved;
+    }
+    return invoke<DeviceReminderSettings>("reminder_sound_clear");
+  },
 };

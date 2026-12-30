@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { MotionConfig, motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import {
   Calendar,
   CheckSquare,
@@ -15,14 +15,20 @@ import {
   consumeAndroidPendingView,
   isAndroidNative,
   rescheduleAndroidAlarms,
+  triggerAndroidCalendarSync,
 } from "./lib/androidBridge";
 import { useAppStore } from "./stores/appStore";
 import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
+import { usePreferencesStore } from "./stores/preferencesStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
-import { SPRING_SNAPPY } from "./components/MotionPrimitives";
+import {
+  getViewOrderIndex,
+  resolveMotionProfile,
+  SPRING_SNAPPY,
+} from "./components/MotionPrimitives";
 import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
 import { TaskListView } from "./components/TaskListView";
 import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
@@ -48,10 +54,19 @@ export function App() {
   const hasDimLayer = useThemeStore(
     (s) => s.localAppearance.background_dim_opacity > 0.005,
   );
+  const animationLevel = usePreferencesStore(
+    (s) => s.preferences.animation_level,
+  );
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const motionProfile = resolveMotionProfile(
+    animationLevel,
+    prefersReducedMotion,
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
+    void usePreferencesStore.getState().loadAll();
     void useAppStore.getState().refreshAll();
     void useEconomyStore
       .getState()
@@ -71,6 +86,7 @@ export function App() {
       rescheduleTimer = window.setTimeout(() => {
         rescheduleTimer = undefined;
         rescheduleAndroidAlarms();
+        triggerAndroidCalendarSync();
       }, 250);
     };
 
@@ -124,6 +140,7 @@ export function App() {
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
+      void usePreferencesStore.getState().loadAll();
       if (
         useAppStore.getState().activeView.key === "pomodoro" &&
         hasTauriRuntime()
@@ -146,6 +163,7 @@ export function App() {
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
+      void usePreferencesStore.getState().loadAll();
       void useEconomyStore
         .getState()
         .refreshSummary(useAppStore.getState().todayDate);
@@ -163,6 +181,7 @@ export function App() {
     void onWidgetStyleChanged(() => {
       if (!active) return;
       void useThemeStore.getState().loadAppearance();
+      void usePreferencesStore.getState().loadAll();
     })
       .then((fn) => {
         if (!active) {
@@ -239,6 +258,22 @@ export function App() {
         : activeView.key === "tag"
           ? `tag:${activeView.tag}`
           : activeView.key;
+
+  const navOrderRef = useRef<{ key: string; order: number; dir: -1 | 1 }>({
+    key: viewTransitionKey,
+    order: getViewOrderIndex(viewTransitionKey),
+    dir: 1,
+  });
+  if (navOrderRef.current.key !== viewTransitionKey) {
+    const nextOrder = getViewOrderIndex(viewTransitionKey);
+    const nextDir: -1 | 1 = nextOrder >= navOrderRef.current.order ? 1 : -1;
+    navOrderRef.current = {
+      key: viewTransitionKey,
+      order: nextOrder,
+      dir: nextDir,
+    };
+  }
+  const navDirection = navOrderRef.current.dir;
 
   const isTaskActive =
     activeView.key === "inbox" ||
@@ -374,15 +409,50 @@ export function App() {
                 </button>
               </div>
             )}
-            <motion.div
-              key={viewTransitionKey}
-              initial={{ opacity: 0.92, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={SPRING_SNAPPY}
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              {renderActiveView()}
-            </motion.div>
+            <AnimatePresence mode="wait" initial={false} custom={navDirection}>
+              <motion.div
+                key={viewTransitionKey}
+                custom={navDirection}
+                data-testid="view-transition-stage"
+                data-animation-level={motionProfile.effectiveLevel}
+                data-nav-direction={navDirection}
+                initial={
+                  motionProfile.effectiveLevel === "minimal"
+                    ? { opacity: 0 }
+                    : {
+                        opacity: 0,
+                        x: navDirection * motionProfile.pageOffsetPx,
+                        scale: motionProfile.pageScale,
+                      }
+                }
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={
+                  motionProfile.effectiveLevel === "minimal"
+                    ? {
+                        opacity: 0,
+                        transition: {
+                          duration: motionProfile.exitDuration,
+                          ease: "easeOut",
+                        },
+                      }
+                    : {
+                        opacity: 0,
+                        x:
+                          -navDirection *
+                          Math.round(motionProfile.pageOffsetPx * 0.55),
+                        scale: motionProfile.pageScale,
+                        transition: {
+                          duration: motionProfile.exitDuration,
+                          ease: "easeIn",
+                        },
+                      }
+                }
+                transition={motionProfile.transition}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                {renderActiveView()}
+              </motion.div>
+            </AnimatePresence>
           </main>
 
           {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}

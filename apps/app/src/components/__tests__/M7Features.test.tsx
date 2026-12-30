@@ -1,0 +1,709 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+
+const mockApi = vi.hoisted(() => ({
+  listsAll: vi.fn(),
+  tagsList: vi.fn(),
+  tasksList: vi.fn(),
+  taskGet: vi.fn(),
+  eisenhowerList: vi.fn(),
+  calendarRange: vi.fn(),
+  habitsStatus: vi.fn(),
+  focusStats: vi.fn(),
+  focusRuntimeGet: vi.fn(),
+  undoHistory: vi.fn(),
+  themeGet: vi.fn(),
+  themeSave: vi.fn(),
+  localAppearanceGet: vi.fn(),
+  localAppearanceSave: vi.fn(),
+  economySummary: vi.fn(),
+  appPreferencesGet: vi.fn(),
+  appPreferencesSave: vi.fn(),
+  appPreferencesReset: vi.fn(),
+  deviceReminderSettingsGet: vi.fn(),
+  deviceReminderSettingsSave: vi.fn(),
+  deviceReminderSettingsReset: vi.fn(),
+  reminderSoundImport: vi.fn(),
+  reminderSoundReadDataUrl: vi.fn(),
+  reminderSoundClear: vi.fn(),
+}));
+
+const tauriInvokeMock = vi.hoisted(() => vi.fn());
+
+const eventListeners = vi.hoisted(() => ({
+  dataChanged: [] as Array<() => void>,
+  widgetStyleChanged: [] as Array<(kind: string) => void>,
+}));
+
+vi.mock("@tauri-apps/api/core", async () => {
+  const actual = await vi.importActual<typeof import("@tauri-apps/api/core")>(
+    "@tauri-apps/api/core",
+  );
+  return {
+    ...actual,
+    invoke: tauriInvokeMock,
+  };
+});
+
+vi.mock("../../lib/api", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
+  return {
+    ...actual,
+    api: mockApi,
+    hasTauriRuntime: () => false,
+    onDataChanged: vi.fn(async (cb: () => void) => {
+      eventListeners.dataChanged.push(cb);
+      return () => {
+        eventListeners.dataChanged = eventListeners.dataChanged.filter((fn) => fn !== cb);
+      };
+    }),
+    onFocusSync: vi.fn(async () => () => {}),
+    onWidgetStyleChanged: vi.fn(async (cb: (kind: string) => void) => {
+      eventListeners.widgetStyleChanged.push(cb);
+      return () => {
+        eventListeners.widgetStyleChanged = eventListeners.widgetStyleChanged.filter(
+          (fn) => fn !== cb,
+        );
+      };
+    }),
+  };
+});
+
+import { App } from "../../App";
+import {
+  DeskCalendarFlip,
+  getViewOrderIndex,
+  resolveMotionProfile,
+} from "../MotionPrimitives";
+import {
+  getHyperOsPermissionStatus,
+  listAndroidWritableCalendars,
+  requestAndroidCalendarPermissions,
+  triggerAndroidCalendarSync,
+  type DidaAndroidBridgeNative,
+} from "../../lib/androidBridge";
+import {
+  playReminderSound,
+  REMINDER_SOUND_LABELS,
+} from "../../lib/reminderSounds";
+import type {
+  AppPreferences,
+  DeviceReminderSettings,
+  ReminderSoundPreset,
+} from "../../lib/api";
+import { useAppStore } from "../../stores/appStore";
+import { useFocusStore } from "../../stores/focusStore";
+import {
+  DEFAULT_APP_PREFERENCES,
+  DEFAULT_DEVICE_REMINDER_SETTINGS,
+  usePreferencesStore,
+} from "../../stores/preferencesStore";
+import {
+  DEFAULT_LOCAL_APPEARANCE,
+  DEFAULT_THEME_CONFIG,
+  useThemeStore,
+} from "../../stores/themeStore";
+
+function createFakeAudioContext() {
+  const oscillators: Array<{
+    type: OscillatorType;
+    frequency: { setValueAtTime: ReturnType<typeof vi.fn>; exponentialRampToValueAtTime: ReturnType<typeof vi.fn> };
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+  }> = [];
+  const gains: Array<{
+    gain: {
+      value: number;
+      setValueAtTime: ReturnType<typeof vi.fn>;
+      linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+      exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+    };
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
+  const ctx = {
+    currentTime: 0,
+    state: "running" as AudioContextState,
+    destination: { kind: "destination" },
+    resume: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    createOscillator: vi.fn(() => {
+      const osc = {
+        type: "sine" as OscillatorType,
+        frequency: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      };
+      oscillators.push(osc);
+      return osc;
+    }),
+    createGain: vi.fn(() => {
+      const g = {
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(g);
+      return g;
+    }),
+  };
+  const AudioContextCtor = vi.fn(() => ctx);
+  return { AudioContextCtor, ctx, oscillators, gains };
+}
+
+function makeBridge(
+  overrides: Partial<DidaAndroidBridgeNative> = {},
+): DidaAndroidBridgeNative {
+  return {
+    getPermissionStatus: vi.fn(() =>
+      JSON.stringify({
+        platform: "android",
+        isHyperOs: true,
+        manufacturer: "Xiaomi",
+        sdkInt: 35,
+        exactAlarmGranted: true,
+        notificationsGranted: true,
+        fullScreenIntentGranted: true,
+        batteryOptimizationIgnored: true,
+        calendarGranted: true,
+      }),
+    ),
+    openHyperOsSetting: vi.fn(() => true),
+    rescheduleAlarms: vi.fn(() => true),
+    triggerTestAlarm: vi.fn(() => true),
+    consumePendingView: vi.fn(() => ""),
+    requestCalendarPermissions: vi.fn(() => true),
+    listWritableCalendars: vi.fn(() =>
+      JSON.stringify([
+        { id: 7, displayName: "小米日历", accountName: "local", isPrimary: true },
+        { id: 9, displayName: "工作日程", accountName: "work@local", isPrimary: false },
+      ]),
+    ),
+    triggerCalendarSync: vi.fn(() => true),
+    ...overrides,
+  };
+}
+
+describe("M7 Task 6: API layer, preferencesStore, reminderSounds & fluid motion", () => {
+  const originalAudioContext = globalThis.AudioContext;
+  const originalWebkitAudioContext = (globalThis as { webkitAudioContext?: unknown })
+    .webkitAudioContext;
+  const originalAudio = globalThis.Audio;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    eventListeners.dataChanged = [];
+    eventListeners.widgetStyleChanged = [];
+    delete window.DidaAndroidBridge;
+    if (window.localStorage && typeof window.localStorage.clear === "function") {
+      window.localStorage.clear();
+    }
+
+    mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
+    mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
+    mockApi.eisenhowerList.mockResolvedValue([]);
+    mockApi.calendarRange.mockResolvedValue({
+      scheduled_items: [],
+      all_day_items: [],
+      focus_sessions: [],
+      habit_strips: {},
+    });
+    mockApi.habitsStatus.mockResolvedValue([]);
+    mockApi.focusStats.mockResolvedValue({
+      session_count: 0,
+      total_duration_sec: 0,
+      countdown_duration_sec: 0,
+      countup_duration_sec: 0,
+      by_task: [],
+    });
+    mockApi.undoHistory.mockResolvedValue([]);
+    mockApi.themeGet.mockResolvedValue({ ...DEFAULT_THEME_CONFIG });
+    mockApi.themeSave.mockImplementation(async (cfg) => cfg);
+    mockApi.localAppearanceGet.mockResolvedValue({ ...DEFAULT_LOCAL_APPEARANCE });
+    mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
+    mockApi.economySummary.mockResolvedValue({
+      spend_balance: 0,
+      dream_balance: 0,
+      pending_hold_balance: 0,
+      wip_open_count: 0,
+      wip_overloaded: false,
+      today_combo_count: 0,
+      today_l1_quick_count: 0,
+      locked_t3_wish: null,
+      t3_progress_pct: 0,
+    });
+    mockApi.appPreferencesGet.mockResolvedValue({
+      ...DEFAULT_APP_PREFERENCES,
+      reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+    });
+    mockApi.appPreferencesSave.mockImplementation(async (prefs: AppPreferences) => ({
+      ...prefs,
+      reminder_snooze_presets: [...new Set(prefs.reminder_snooze_presets)],
+    }));
+    mockApi.appPreferencesReset.mockResolvedValue({
+      ...DEFAULT_APP_PREFERENCES,
+      reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+    });
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+    });
+    mockApi.deviceReminderSettingsSave.mockImplementation(
+      async (settings: DeviceReminderSettings) => ({
+        ...settings,
+        sound_volume: Math.min(1, Math.max(0, settings.sound_volume)),
+      }),
+    );
+    mockApi.deviceReminderSettingsReset.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+    });
+    mockApi.reminderSoundImport.mockImplementation(
+      async (filename: string, _bytesBase64: string) => ({
+        ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+        sound_preset: "custom",
+        custom_sound_file: filename,
+        custom_sound_name: filename,
+      }),
+    );
+    mockApi.reminderSoundClear.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      custom_sound_file: null,
+      custom_sound_name: null,
+    });
+
+    usePreferencesStore.setState({
+      preferences: {
+        ...DEFAULT_APP_PREFERENCES,
+        reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      },
+      reminderSettings: { ...DEFAULT_DEVICE_REMINDER_SETTINGS },
+      loaded: false,
+      saving: false,
+      error: null,
+    });
+    useFocusStore.getState().reset();
+    useThemeStore.setState({
+      theme: {
+        ...DEFAULT_THEME_CONFIG,
+        color_mode: "light",
+        visible_modules: { ...DEFAULT_THEME_CONFIG.visible_modules },
+      },
+      localAppearance: { ...DEFAULT_LOCAL_APPEARANCE },
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [],
+      folders: [],
+      lists: [],
+      tags: [],
+      eisenhowerItems: [],
+      undoHistory: [],
+      selectedTaskId: null,
+      selectedTaskFallback: null,
+      selectedTaskSubtasks: [],
+      undoDrawerOpen: false,
+      settingsDrawerOpen: false,
+      dataVersion: 0,
+      todayCompletedCount: 0,
+      todayDate: "2026-12-30",
+      timezone: "Asia/Shanghai",
+      loading: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.DidaAndroidBridge;
+    if (originalAudioContext === undefined) {
+      delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    } else {
+      globalThis.AudioContext = originalAudioContext;
+    }
+    if (originalWebkitAudioContext === undefined) {
+      delete (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext;
+    } else {
+      (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext =
+        originalWebkitAudioContext;
+    }
+    if (originalAudio === undefined) {
+      delete (globalThis as { Audio?: unknown }).Audio;
+    } else {
+      globalThis.Audio = originalAudio;
+    }
+    vi.useRealTimers();
+  });
+
+  it("preferencesStore loads, patches, resets, and syncs live on data-changed", async () => {
+    expect(DEFAULT_APP_PREFERENCES.reminder_title_template).toBe("Faro 提醒 · {{任务名}}");
+    expect(DEFAULT_APP_PREFERENCES.reminder_body_template).toBe("{{自定义语}}");
+    expect(DEFAULT_APP_PREFERENCES.reminder_snooze_presets).toEqual([10, 20, 30, 60]);
+    expect(DEFAULT_APP_PREFERENCES.animation_level).toBe("smooth");
+    expect(DEFAULT_APP_PREFERENCES.desk_calendar_mode).toBe("day");
+    expect(DEFAULT_DEVICE_REMINDER_SETTINGS.sound_preset).toBe("chime_soft");
+    expect(DEFAULT_DEVICE_REMINDER_SETTINGS.strong_sound_preset).toBe("alarm_pulse");
+
+    mockApi.appPreferencesGet.mockResolvedValueOnce({
+      ...DEFAULT_APP_PREFERENCES,
+      animation_level: "vivid",
+      default_focus_minutes: 45,
+    });
+    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      sound_volume: 0.65,
+      android_calendar_sync_enabled: true,
+    });
+
+    await usePreferencesStore.getState().loadAll();
+    expect(usePreferencesStore.getState().loaded).toBe(true);
+    expect(usePreferencesStore.getState().preferences.animation_level).toBe("vivid");
+    expect(usePreferencesStore.getState().preferences.default_focus_minutes).toBe(45);
+    expect(usePreferencesStore.getState().reminderSettings.sound_volume).toBe(0.65);
+
+    // Patch optimistically & commit server-normalized response
+    const saved = await usePreferencesStore.getState().updatePreferences({
+      animation_level: "minimal",
+      reminder_snooze_presets: [5, 10, 10, 25],
+    });
+    expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        animation_level: "minimal",
+        default_focus_minutes: 45,
+      }),
+    );
+    expect(saved.reminder_snooze_presets).toEqual([5, 10, 25]);
+    expect(usePreferencesStore.getState().preferences.reminder_snooze_presets).toEqual([
+      5, 10, 25,
+    ]);
+
+    // Roll back on save failure
+    mockApi.appPreferencesSave.mockRejectedValueOnce(new Error("save boom"));
+    await expect(
+      usePreferencesStore.getState().updatePreferences({ default_focus_minutes: 999 }),
+    ).rejects.toThrow("save boom");
+    expect(usePreferencesStore.getState().preferences.default_focus_minutes).toBe(45);
+    expect(usePreferencesStore.getState().error).toContain("save boom");
+    usePreferencesStore.getState().clearError();
+    expect(usePreferencesStore.getState().error).toBeNull();
+
+    // Reset preferences
+    await usePreferencesStore.getState().resetPreferences();
+    expect(mockApi.appPreferencesReset).toHaveBeenCalledTimes(1);
+    expect(usePreferencesStore.getState().preferences.animation_level).toBe("smooth");
+
+    // Reminder settings update, import, clear, reset
+    const updatedReminder = await usePreferencesStore.getState().updateReminderSettings({
+      sound_preset: "bell_crisp",
+      sound_volume: 1.5,
+    });
+    expect(updatedReminder.sound_volume).toBe(1);
+    expect(usePreferencesStore.getState().reminderSettings.sound_preset).toBe("bell_crisp");
+
+    const imported = await usePreferencesStore
+      .getState()
+      .importCustomSound("gong.mp3", "YWJj");
+    expect(mockApi.reminderSoundImport).toHaveBeenCalledWith("gong.mp3", "YWJj");
+    expect(imported.custom_sound_name).toBe("gong.mp3");
+
+    const cleared = await usePreferencesStore.getState().clearCustomSound();
+    expect(mockApi.reminderSoundClear).toHaveBeenCalledTimes(1);
+    expect(cleared.custom_sound_file).toBeNull();
+
+    await usePreferencesStore.getState().resetReminderSettings();
+    expect(mockApi.deviceReminderSettingsReset).toHaveBeenCalledTimes(1);
+    expect(usePreferencesStore.getState().reminderSettings.sound_preset).toBe("chime_soft");
+
+    // Live sync inside <App /> on data-changed + widget-style-changed + Android calendar sync
+    const bridge = makeBridge();
+    window.DidaAndroidBridge = bridge;
+    render(<App />);
+
+    await waitFor(() => {
+      expect(eventListeners.dataChanged.length).toBeGreaterThan(0);
+    });
+    mockApi.appPreferencesGet.mockClear();
+    mockApi.deviceReminderSettingsGet.mockClear();
+
+    mockApi.appPreferencesGet.mockResolvedValue({
+      ...DEFAULT_APP_PREFERENCES,
+      animation_level: "minimal",
+    });
+
+    vi.useFakeTimers();
+    act(() => {
+      eventListeners.dataChanged.forEach((cb) => cb());
+    });
+    expect(mockApi.appPreferencesGet).toHaveBeenCalledTimes(1);
+    expect(mockApi.deviceReminderSettingsGet).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+    expect(bridge.rescheduleAlarms).toHaveBeenCalledTimes(1);
+    expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(usePreferencesStore.getState().preferences.animation_level).toBe("minimal");
+    });
+
+    mockApi.appPreferencesGet.mockClear();
+    act(() => {
+      eventListeners.widgetStyleChanged.forEach((cb) => cb("capsule"));
+    });
+    expect(mockApi.appPreferencesGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("reminderSounds plays all 5 presets without throwing, respects silent, and plays custom Audio data URL with clamped volume", () => {
+    const expectedLabels: Record<ReminderSoundPreset, string> = {
+      chime_soft: "澄屿柔铃",
+      bell_crisp: "清脆风铃",
+      marimba: "木琴节拍",
+      zen_bowl: "静心颂钵",
+      alarm_pulse: "紧迫脉冲",
+      custom: "本地自定义音频",
+      silent: "静音",
+    };
+    for (const [preset, label] of Object.entries(expectedLabels)) {
+      expect(REMINDER_SOUND_LABELS[preset as ReminderSoundPreset].label).toBe(label);
+    }
+
+    const fake = createFakeAudioContext();
+    (globalThis as { AudioContext?: unknown }).AudioContext = fake.AudioContextCtor;
+
+    const presets: ReminderSoundPreset[] = [
+      "chime_soft",
+      "bell_crisp",
+      "marimba",
+      "zen_bowl",
+      "alarm_pulse",
+    ];
+    for (const preset of presets) {
+      const stop = playReminderSound(preset, 0.7);
+      expect(typeof stop).toBe("function");
+      stop();
+    }
+    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(5);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(5);
+    expect(fake.oscillators.every((osc) => osc.start.mock.calls.length === 1)).toBe(true);
+    expect(fake.oscillators.every((osc) => osc.stop.mock.calls.length >= 1)).toBe(true);
+    expect(fake.ctx.close).toHaveBeenCalledTimes(5);
+
+    // Silent & zero volume produce no AudioContext
+    fake.AudioContextCtor.mockClear();
+    const stopSilent = playReminderSound("silent", 0.9);
+    const stopZero = playReminderSound("chime_soft", 0);
+    stopSilent();
+    stopZero();
+    expect(fake.AudioContextCtor).not.toHaveBeenCalled();
+
+    // Missing AudioContext does not throw
+    delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    delete (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext;
+    expect(() => playReminderSound("chime_soft", 0.8)()).not.toThrow();
+
+    // Custom audio with clamped volume & clean teardown
+    const audioInstance = {
+      volume: 0,
+      currentTime: 3.2,
+      play: vi.fn(async () => {}),
+      pause: vi.fn(),
+    };
+    const AudioCtor = vi.fn(() => audioInstance);
+    (globalThis as { Audio?: unknown }).Audio = AudioCtor;
+
+    const stopCustom = playReminderSound(
+      "custom",
+      1.8,
+      "data:audio/mpeg;base64,SUQz",
+    );
+    expect(AudioCtor).toHaveBeenCalledWith("data:audio/mpeg;base64,SUQz");
+    expect(audioInstance.volume).toBe(1);
+    expect(audioInstance.play).toHaveBeenCalledTimes(1);
+    stopCustom();
+    expect(audioInstance.pause).toHaveBeenCalledTimes(1);
+    expect(audioInstance.currentTime).toBe(0);
+
+    // Custom without URL falls back gracefully to chime_soft
+    const fallbackFake = createFakeAudioContext();
+    (globalThis as { AudioContext?: unknown }).AudioContext = fallbackFake.AudioContextCtor;
+    AudioCtor.mockClear();
+    const stopFallback = playReminderSound("custom", 0.5, null);
+    expect(AudioCtor).not.toHaveBeenCalled();
+    expect(fallbackFake.AudioContextCtor).toHaveBeenCalledTimes(1);
+    stopFallback();
+  });
+
+  it("App view transitions compute nav direction cleanly and respect minimal animation_level", async () => {
+    expect(getViewOrderIndex("today")).toBe(0);
+    expect(getViewOrderIndex("habits")).toBe(0);
+    expect(getViewOrderIndex("calendar")).toBe(1);
+    expect(getViewOrderIndex("eisenhower")).toBe(2);
+    expect(getViewOrderIndex("pomodoro")).toBe(3);
+    expect(getViewOrderIndex("wishes")).toBe(4);
+    expect(getViewOrderIndex("completed")).toBe(5);
+    expect(getViewOrderIndex("trash")).toBe(6);
+
+    const minimal = resolveMotionProfile("minimal");
+    expect(minimal.effectiveLevel).toBe("minimal");
+    expect(minimal.pageOffsetPx).toBe(0);
+    expect(minimal.pageScale).toBe(1);
+    expect(minimal.dayFlipDeg).toBe(0);
+    expect(minimal.monthSlidePx).toBe(0);
+    expect(minimal.showFoldShadow).toBe(false);
+
+    const reduced = resolveMotionProfile("vivid", true);
+    expect(reduced.effectiveLevel).toBe("minimal");
+    expect(reduced.showFoldShadow).toBe(false);
+
+    const smooth = resolveMotionProfile("smooth");
+    expect(smooth.pageOffsetPx).toBe(18);
+    expect(smooth.dayFlipDeg).toBe(16);
+    expect(smooth.monthSlidePx).toBe(26);
+    expect(smooth.showFoldShadow).toBe(true);
+
+    const vivid = resolveMotionProfile("vivid");
+    expect(vivid.pageOffsetPx).toBe(30);
+    expect(vivid.dayFlipDeg).toBe(28);
+    expect(vivid.monthSlidePx).toBe(40);
+    expect(vivid.showFoldShadow).toBe(true);
+
+    render(<App />);
+    const stage = await screen.findByTestId("view-transition-stage");
+    expect(stage.getAttribute("data-animation-level")).toBe("smooth");
+    expect(stage.getAttribute("data-nav-direction")).toBe("1");
+    expect(stage.style.filter).toBe("");
+
+    await act(async () => {
+      await useAppStore.getState().setActiveView({ key: "calendar" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("view-transition-stage").getAttribute("data-nav-direction")).toBe(
+        "1",
+      );
+    });
+
+    await act(async () => {
+      await useAppStore.getState().setActiveView({ key: "pomodoro" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("view-transition-stage").getAttribute("data-nav-direction")).toBe(
+        "1",
+      );
+    });
+
+    await act(async () => {
+      await useAppStore.getState().setActiveView({ key: "eisenhower" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("view-transition-stage").getAttribute("data-nav-direction")).toBe(
+        "-1",
+      );
+    });
+
+    // Respect minimal animation_level dynamically
+    await act(async () => {
+      usePreferencesStore.setState((s) => ({
+        preferences: { ...s.preferences, animation_level: "minimal" },
+      }));
+    });
+    await waitFor(() => {
+      const updated = screen.getByTestId("view-transition-stage");
+      expect(updated.getAttribute("data-animation-level")).toBe("minimal");
+      expect(updated.style.filter).toBe("");
+    });
+  });
+
+  it("androidBridge exposes calendar permission & sync helpers and DeskCalendarFlip supports day/month variants", () => {
+    const bridge = makeBridge();
+    window.DidaAndroidBridge = bridge;
+
+    const status = getHyperOsPermissionStatus();
+    expect(status?.calendarGranted).toBe(true);
+    expect(requestAndroidCalendarPermissions()).toBe(true);
+    expect(listAndroidWritableCalendars()).toEqual([
+      { id: 7, displayName: "小米日历", accountName: "local", isPrimary: true },
+      { id: 9, displayName: "工作日程", accountName: "work@local", isPrimary: false },
+    ]);
+    expect(triggerAndroidCalendarSync()).toBe(true);
+
+    const { rerender, container } = render(
+      <DeskCalendarFlip flipKey="2026-12-30" direction={1} variant="day" animationLevel="vivid">
+        <div>Day Sheet</div>
+      </DeskCalendarFlip>,
+    );
+    expect((container.firstElementChild as HTMLElement).style.perspective).toBe("1400px");
+
+    rerender(
+      <DeskCalendarFlip
+        flipKey="2026-12"
+        direction={-1}
+        variant="month"
+        animationLevel="smooth"
+      >
+        <div>Month Sheet</div>
+      </DeskCalendarFlip>,
+    );
+    expect(screen.getByText(/Sheet/)).toBeTruthy();
+  });
+
+  it("api browser fallback and Tauri invoke parameter casing match commands.rs", async () => {
+    const actualApiModule = await vi.importActual<typeof import("../../lib/api")>(
+      "../../lib/api",
+    );
+    const defaults = await actualApiModule.api.appPreferencesGet();
+    expect(defaults.reminder_title_template).toBe("Faro 提醒 · {{任务名}}");
+    const savedLocal = await actualApiModule.api.appPreferencesSave({
+      ...defaults,
+      default_focus_minutes: 40,
+    });
+    expect(savedLocal.default_focus_minutes).toBe(40);
+    expect((await actualApiModule.api.appPreferencesGet()).default_focus_minutes).toBe(40);
+
+    const importedLocal = await actualApiModule.api.reminderSoundImport("bell.wav", "AAAA");
+    expect(importedLocal.custom_sound_name).toBe("bell.wav");
+    expect(await actualApiModule.api.reminderSoundReadDataUrl()).toBe(
+      "data:audio/wav;base64,AAAA",
+    );
+    const clearedLocal = await actualApiModule.api.reminderSoundClear();
+    expect(clearedLocal.custom_sound_file).toBeNull();
+    expect(await actualApiModule.api.reminderSoundReadDataUrl()).toBeNull();
+
+    // Tauri runtime invoke arg casing check
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    tauriInvokeMock.mockResolvedValue(defaults);
+    try {
+      await actualApiModule.api.appPreferencesSave(defaults);
+      expect(tauriInvokeMock).toHaveBeenCalledWith("app_preferences_save", { prefs: defaults });
+
+      await actualApiModule.api.deviceReminderSettingsSave(DEFAULT_DEVICE_REMINDER_SETTINGS);
+      expect(tauriInvokeMock).toHaveBeenCalledWith("device_reminder_settings_save", {
+        settings: DEFAULT_DEVICE_REMINDER_SETTINGS,
+      });
+
+      await actualApiModule.api.reminderSoundImport("tone.mp3", "YWJj");
+      expect(tauriInvokeMock).toHaveBeenCalledWith("reminder_sound_import", {
+        filename: "tone.mp3",
+        bytesBase64: "YWJj",
+      });
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
+});
