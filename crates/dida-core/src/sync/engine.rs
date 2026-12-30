@@ -157,6 +157,13 @@ const TASK_SPEC: EntitySpec = EntitySpec {
         ColSpec { name: "created_at", kind: ColKind::Int, nullable: false, is_pk: false },
         ColSpec { name: "updated_at", kind: ColKind::Int, nullable: false, is_pk: false },
         ColSpec { name: "deleted_at", kind: ColKind::Int, nullable: true, is_pk: false },
+        ColSpec { name: "resistance_level", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "postpone_days", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "ice_broken", kind: ColKind::BoolInt, nullable: false, is_pk: false },
+        ColSpec { name: "ice_broken_at", kind: ColKind::Int, nullable: true, is_pk: false },
+        ColSpec { name: "micro_step_0", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "prep_draft_md", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "waiting_reason", kind: ColKind::Text, nullable: true, is_pk: false },
     ],
 };
 
@@ -271,6 +278,71 @@ const FOCUS_SESSION_SPEC: EntitySpec = EntitySpec {
     ],
 };
 
+const WISH_SPEC: EntitySpec = EntitySpec {
+    table: "wishes",
+    pk_cols: &["id"],
+    cols: &[
+        ColSpec { name: "id", kind: ColKind::Text, nullable: false, is_pk: true },
+        ColSpec { name: "tier", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "title", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "cost", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "status", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "action_url", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "created_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "updated_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "deleted_at", kind: ColKind::Int, nullable: true, is_pk: false },
+    ],
+};
+
+const REWARD_LEDGER_SPEC: EntitySpec = EntitySpec {
+    table: "reward_ledger",
+    pk_cols: &["id"],
+    cols: &[
+        ColSpec { name: "id", kind: ColKind::Text, nullable: false, is_pk: true },
+        ColSpec { name: "task_id", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "wish_id", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "kind", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "rarity", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "spend_delta", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "dream_delta", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "pending_hold", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "note", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "created_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "updated_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "deleted_at", kind: ColKind::Int, nullable: true, is_pk: false },
+    ],
+};
+
+const AGENT_MEMORY_SPEC: EntitySpec = EntitySpec {
+    table: "agent_memories",
+    pk_cols: &["id"],
+    cols: &[
+        ColSpec { name: "id", kind: ColKind::Text, nullable: false, is_pk: true },
+        ColSpec { name: "topic", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "summary", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "source_agent", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "muted", kind: ColKind::BoolInt, nullable: false, is_pk: false },
+        ColSpec { name: "created_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "updated_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "deleted_at", kind: ColKind::Int, nullable: true, is_pk: false },
+    ],
+};
+
+const BRAIN_DUMP_SPEC: EntitySpec = EntitySpec {
+    table: "brain_dump_queue",
+    pk_cols: &["id"],
+    cols: &[
+        ColSpec { name: "id", kind: ColKind::Text, nullable: false, is_pk: true },
+        ColSpec { name: "raw_text", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "source", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "status", kind: ColKind::Text, nullable: false, is_pk: false },
+        ColSpec { name: "result_task_ids_json", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "created_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "updated_at", kind: ColKind::Int, nullable: false, is_pk: false },
+        ColSpec { name: "deleted_at", kind: ColKind::Int, nullable: true, is_pk: false },
+    ],
+};
+
 const APP_META_SPEC: EntitySpec = EntitySpec {
     table: "app_meta",
     pk_cols: &["key"],
@@ -295,6 +367,10 @@ fn entity_spec(entity_type: &str) -> Option<&'static EntitySpec> {
         "habit" => Some(&HABIT_SPEC),
         "habit_log" => Some(&HABIT_LOG_SPEC),
         "focus_session" => Some(&FOCUS_SESSION_SPEC),
+        "wish" => Some(&WISH_SPEC),
+        "reward_ledger" => Some(&REWARD_LEDGER_SPEC),
+        "agent_memory" => Some(&AGENT_MEMORY_SPEC),
+        "brain_dump" => Some(&BRAIN_DUMP_SPEC),
         "app_meta" => Some(&APP_META_SPEC),
         _ => None,
     }
@@ -312,7 +388,11 @@ fn entity_rank(entity_type: &str) -> u8 {
         "habit" => 7,
         "habit_log" => 8,
         "focus_session" => 9,
-        "app_meta" => 10,
+        "wish" => 10,
+        "reward_ledger" => 11,
+        "agent_memory" => 12,
+        "brain_dump" => 13,
+        "app_meta" => 14,
         _ => 99,
     }
 }
@@ -592,6 +672,8 @@ fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome>
     };
 
     // Strict app_meta whitelist: only theme_config may arrive over sync.
+    // Device-local keys (local_appearance_config, sync_webdav_config, device_reminder_policy,
+    // mcp_access_config, ai_provider_config, sync_vault_key, device_id) are always rejected.
     if op.entity_type == "app_meta" {
         if op.entity_id != THEME_CONFIG_META_KEY {
             return Ok(OpOutcome::Rejected);
@@ -1249,12 +1331,20 @@ fn default_sql_value(
         (_, "created_at") => SqlValue::Integer(default_created_at),
         (_, "updated_at") => SqlValue::Integer(default_updated_at),
         ("tasks", "status") | ("task_occurrences", "status") => SqlValue::Text("todo".into()),
+        ("tasks", "resistance_level") => SqlValue::Text("l1".into()),
         ("task_reminders", "mode") => SqlValue::Text("soft".into()),
         ("habits", "section") => SqlValue::Text("anytime".into()),
         ("habits", "frequency_json") => SqlValue::Text("{}".into()),
         ("habits", "target_count") => SqlValue::Integer(1),
         ("focus_sessions", "mode") => SqlValue::Text("countdown".into()),
         ("focus_sessions", "started_at") => SqlValue::Integer(default_created_at),
+        ("wishes", "tier") => SqlValue::Text("t1".into()),
+        ("wishes", "cost") => SqlValue::Integer(1),
+        ("wishes", "status") => SqlValue::Text("active".into()),
+        ("reward_ledger", "kind") => SqlValue::Text("manual_adjust".into()),
+        ("reward_ledger", "rarity") => SqlValue::Text("common".into()),
+        ("brain_dump_queue", "source") => SqlValue::Text("quick_capture".into()),
+        ("brain_dump_queue", "status") => SqlValue::Text("pending".into()),
         _ => match col.kind {
             ColKind::Text => SqlValue::Text(String::new()),
             ColKind::Int | ColKind::BoolInt => SqlValue::Integer(0),
@@ -2543,5 +2633,169 @@ mod tests {
         compact_excluded_ranges(&mut cursor, &mut ranges, Some((11, 11)));
         assert_eq!(cursor, 14);
         assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn offline_two_device_merge_of_m5_m6_entities_and_blocks_local_ai_mcp_meta() {
+        use crate::ai_provider::AI_PROVIDER_CONFIG_META_KEY;
+        use crate::economy::{CreateWishInput, EconomyRepo, WishTier};
+        use crate::memory::{MemoryRepo, MCP_ACCESS_CONFIG_META_KEY};
+        use crate::models::ResistanceLevel;
+
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+
+        // Device A creates a Boss task with M5 fields, breaks ice, completes it, creates a T3 wish,
+        // adds an agent memory, and adds a brain dump.
+        let task_a = TaskRepo::create(
+            &db_a,
+            CreateTaskInput {
+                title: "重构核心引擎".into(),
+                resistance_level: ResistanceLevel::L3,
+                postpone_days: 2,
+                micro_step_0: Some("列出 3 个模块边界".into()),
+                prep_draft_md: Some("## 草案\n- 模块 A".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ice_a = EconomyRepo::claim_icebreaker_reward(&db_a, &task_a.id, "2026-12-30").unwrap();
+        let fin_a =
+            EconomyRepo::claim_task_completion_reward(&db_a, &task_a.id, "2026-12-30", Some(50))
+                .unwrap();
+        let wish_a = EconomyRepo::create_wish(
+            &db_a,
+            CreateWishInput {
+                tier: WishTier::T3,
+                title: "降噪耳机".into(),
+                cost: 500,
+                action_url: Some("https://example.com/headphones".into()),
+            },
+        )
+        .unwrap();
+        EconomyRepo::lock_t3_wish(&db_a, &wish_a.id).unwrap();
+        MemoryRepo::upsert_memory(&db_a, "focus_window", "上午 9-11 点最适合攻克 L3 任务", "claude")
+            .unwrap();
+        let dump_a = MemoryRepo::add_brain_dump(&db_a, "明天买咖啡豆；周五复盘", "mobile").unwrap();
+
+        // Device B concurrently works offline: creates its own task, completes it for points,
+        // creates a T1 wish, and adds its own memory + brain dump.
+        let task_b = TaskRepo::create(
+            &db_b,
+            CreateTaskInput {
+                title: "整理报销发票".into(),
+                resistance_level: ResistanceLevel::L2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let fin_b =
+            EconomyRepo::claim_task_completion_reward(&db_b, &task_b.id, "2026-12-30", Some(50))
+                .unwrap();
+        let _wish_b = EconomyRepo::create_wish(
+            &db_b,
+            CreateWishInput {
+                tier: WishTier::T1,
+                title: "手冲拿铁".into(),
+                cost: 20,
+                action_url: None,
+            },
+        )
+        .unwrap();
+        MemoryRepo::upsert_memory(&db_b, "procrastination_trigger", "长文写作容易拖延", "cursor")
+            .unwrap();
+
+        // Exchange all ops bidirectionally!
+        let (ops_a, _) = SyncEngine::list_ops_since(&db_a, 0, 500).unwrap();
+        let (ops_b, _) = SyncEngine::list_ops_since(&db_b, 0, 500).unwrap();
+        let rep_a = SyncEngine::apply_remote_ops(&db_a, &ops_b).unwrap();
+        let rep_b = SyncEngine::apply_remote_ops(&db_b, &ops_a).unwrap();
+        assert_eq!(rep_a.rejected_ops, 0);
+        assert_eq!(rep_b.rejected_ops, 0);
+
+        // Both devices converge to exact combined spend & dream balances (append-only ledger: zero lost points!)
+        let expected_spend = ice_a.spend_awarded + fin_a.spend_awarded + fin_b.spend_awarded;
+        let expected_dream = ice_a.dream_awarded + fin_a.dream_awarded + fin_b.dream_awarded;
+
+        for db in [&db_a, &db_b] {
+            let summary = EconomyRepo::get_summary(db, "2026-12-30").unwrap();
+            assert_eq!(summary.spend_balance, expected_spend);
+            assert_eq!(summary.dream_balance, expected_dream);
+            assert_eq!(
+                summary.locked_t3_wish.as_ref().map(|w| w.title.as_str()),
+                Some("降噪耳机")
+            );
+            assert_eq!(EconomyRepo::list_wishes(db, false).unwrap().len(), 2);
+            assert_eq!(MemoryRepo::list_memories(db, false).unwrap().len(), 2);
+            let dumps = MemoryRepo::list_brain_dumps(db, false).unwrap();
+            assert_eq!(dumps.len(), 1);
+            assert_eq!(dumps[0].id, dump_a.id);
+
+            let synced_task_a = TaskRepo::get(db, &task_a.id).unwrap();
+            assert_eq!(synced_task_a.resistance_level, ResistanceLevel::L3);
+            assert_eq!(synced_task_a.postpone_days, 2);
+            assert!(synced_task_a.ice_broken);
+            assert_eq!(
+                synced_task_a.micro_step_0.as_deref(),
+                Some("列出 3 个模块边界")
+            );
+            assert_eq!(
+                synced_task_a.prep_draft_md.as_deref(),
+                Some("## 草案\n- 模块 A")
+            );
+        }
+
+        // Verify older peers without new task columns sync cleanly with defaults, AND
+        // remote app_meta ops for mcp_access_config and ai_provider_config are strictly rejected!
+        let legacy_task_op = mk_op(
+            "op-legacy-peer",
+            "dev-old",
+            "task",
+            "t-from-v4-peer",
+            json!({
+                "id": "t-from-v4-peer",
+                "title": "From v4 peer",
+                "notes_md": "",
+                "priority": 0,
+                "status": "todo",
+                "is_all_day": false,
+                "depth": 0,
+                "sort_order": 0,
+                "created_at": 1000,
+                "updated_at": 1000,
+                "deleted_at": null
+            }),
+            1000,
+        );
+        let blocked_mcp = mk_op(
+            "op-evil-mcp",
+            "evil",
+            "app_meta",
+            MCP_ACCESS_CONFIG_META_KEY,
+            json!({ "key": MCP_ACCESS_CONFIG_META_KEY, "value": "{\"enabled\":true,\"read_token\":\"x\",\"read_write_token\":\"y\"}", "updated_at": 999999 }),
+            999999,
+        );
+        let blocked_ai = mk_op(
+            "op-evil-ai",
+            "evil",
+            "app_meta",
+            AI_PROVIDER_CONFIG_META_KEY,
+            json!({ "key": AI_PROVIDER_CONFIG_META_KEY, "value": "{\"enabled\":true,\"api_key\":\"sk-leak\"}", "updated_at": 999999 }),
+            999999,
+        );
+        let rep = SyncEngine::apply_remote_ops(&db_a, &[legacy_task_op, blocked_mcp, blocked_ai])
+            .unwrap();
+        assert_eq!(rep.applied, 1);
+        assert_eq!(rep.rejected_ops, 2);
+
+        let v4_task = TaskRepo::get(&db_a, "t-from-v4-peer").unwrap();
+        assert_eq!(v4_task.resistance_level, ResistanceLevel::L1);
+        assert_eq!(v4_task.postpone_days, 0);
+        assert!(!v4_task.ice_broken);
+        assert!(MemoryRepo::load_mcp_config(&db_a).unwrap().read_token.is_empty());
+        assert!(crate::ai_provider::AiProviderRepo::load(&db_a)
+            .unwrap()
+            .api_key
+            .is_empty());
     }
 }

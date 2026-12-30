@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
 use crate::io::strip_utf8_bom;
-use crate::models::{Priority, Quadrant, ReminderMode, TaskStatus};
+use crate::models::{Priority, Quadrant, ReminderMode, ResistanceLevel, TaskStatus};
 use crate::recurrence::{parse_date_strict, OccurrenceStatus, RecurrenceRule};
 use crate::repo::{FocusMode, HabitFrequency, HabitSection};
 use crate::theme::{ThemeConfig, THEME_CONFIG_META_KEY};
@@ -85,6 +85,10 @@ struct ListRow {
     deleted_at: Option<i64>,
 }
 
+fn default_backup_resistance_level() -> String {
+    "l1".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TaskRow {
     id: String,
@@ -109,6 +113,20 @@ struct TaskRow {
     created_at: i64,
     updated_at: i64,
     deleted_at: Option<i64>,
+    #[serde(default = "default_backup_resistance_level")]
+    resistance_level: String,
+    #[serde(default)]
+    postpone_days: i64,
+    #[serde(default)]
+    ice_broken: bool,
+    #[serde(default)]
+    ice_broken_at: Option<i64>,
+    #[serde(default)]
+    micro_step_0: Option<String>,
+    #[serde(default)]
+    prep_draft_md: Option<String>,
+    #[serde(default)]
+    waiting_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,7 +273,9 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
             "SELECT id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
                     priority, status, quadrant_override, is_all_day, start_date, end_date,
                     start_at, end_at, timezone, recurrence_rule_json, sort_order,
-                    completed_at, created_at, updated_at, deleted_at
+                    completed_at, created_at, updated_at, deleted_at,
+                    resistance_level, postpone_days, ice_broken, ice_broken_at,
+                    micro_step_0, prep_draft_md, waiting_reason
              FROM tasks
              ORDER BY depth ASC, sort_order ASC, created_at ASC, id ASC",
         )?;
@@ -284,6 +304,13 @@ pub fn export_full_backup_json(db: &DidaDb) -> Result<String> {
                     created_at: r.get(19)?,
                     updated_at: r.get(20)?,
                     deleted_at: r.get(21)?,
+                    resistance_level: r.get(22)?,
+                    postpone_days: r.get(23)?,
+                    ice_broken: r.get::<_, i64>(24)? != 0,
+                    ice_broken_at: r.get(25)?,
+                    micro_step_0: r.get(26)?,
+                    prep_draft_md: r.get(27)?,
+                    waiting_reason: r.get(28)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -645,6 +672,13 @@ fn validate_backup(payload: &BackupPayload) -> Result<Vec<usize>> {
         }
         Priority::from_i64(task.priority)?;
         TaskStatus::parse(&task.status)?;
+        ResistanceLevel::parse(&task.resistance_level)?;
+        if task.postpone_days < 0 {
+            return Err(DidaError::Validation(format!(
+                "backup task '{}' has negative postpone_days",
+                task.id
+            )));
+        }
         if let Some(q) = task.quadrant_override {
             Quadrant::from_i64(q)?;
         }
@@ -1193,12 +1227,16 @@ fn upsert_task(
             id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
             priority, status, quadrant_override, is_all_day, start_date, end_date,
             start_at, end_at, timezone, recurrence_rule_json, sort_order,
-            completed_at, created_at, updated_at, deleted_at
+            completed_at, created_at, updated_at, deleted_at,
+            resistance_level, postpone_days, ice_broken, ice_broken_at,
+            micro_step_0, prep_draft_md, waiting_reason
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22
+            ?19, ?20, ?21, ?22,
+            ?23, ?24, ?25, ?26,
+            ?27, ?28, ?29
         )
         ON CONFLICT(id) DO UPDATE SET
             parent_task_id = excluded.parent_task_id,
@@ -1221,7 +1259,14 @@ fn upsert_task(
             completed_at = excluded.completed_at,
             created_at = excluded.created_at,
             updated_at = excluded.updated_at,
-            deleted_at = excluded.deleted_at",
+            deleted_at = excluded.deleted_at,
+            resistance_level = excluded.resistance_level,
+            postpone_days = excluded.postpone_days,
+            ice_broken = excluded.ice_broken,
+            ice_broken_at = excluded.ice_broken_at,
+            micro_step_0 = excluded.micro_step_0,
+            prep_draft_md = excluded.prep_draft_md,
+            waiting_reason = excluded.waiting_reason",
         params![
             row.id,
             row.parent_task_id,
@@ -1244,7 +1289,14 @@ fn upsert_task(
             row.completed_at,
             row.created_at,
             row.updated_at,
-            row.deleted_at
+            row.deleted_at,
+            row.resistance_level,
+            row.postpone_days,
+            i64::from(row.ice_broken),
+            row.ice_broken_at,
+            row.micro_step_0,
+            row.prep_draft_md,
+            row.waiting_reason
         ],
     )?;
     let patch = json!({
@@ -1270,6 +1322,13 @@ fn upsert_task(
         "created_at": row.created_at,
         "updated_at": row.updated_at,
         "deleted_at": row.deleted_at,
+        "resistance_level": row.resistance_level,
+        "postpone_days": row.postpone_days,
+        "ice_broken": row.ice_broken,
+        "ice_broken_at": row.ice_broken_at,
+        "micro_step_0": row.micro_step_0,
+        "prep_draft_md": row.prep_draft_md,
+        "waiting_reason": row.waiting_reason,
     })
     .to_string();
     DidaDb::record_sync_op(tx, device_id, hlc, "task", &row.id, &patch)?;
@@ -1872,10 +1931,25 @@ mod tests {
             ..LocalAppearanceConfig::default()
         };
         ThemeRepo::save_local_appearance(&src, &src_local).unwrap();
+        crate::memory::MemoryRepo::save_mcp_config(&src, true, true, None).unwrap();
+        crate::ai_provider::AiProviderRepo::save(
+            &src,
+            &crate::ai_provider::AiProviderConfig {
+                enabled: true,
+                preset: crate::ai_provider::AiProviderPreset::Deepseek,
+                base_url: "https://api.deepseek.com/v1".into(),
+                model: "deepseek-chat".into(),
+                api_key: "sk-super-secret-backup-check".into(),
+            },
+        )
+        .unwrap();
 
         let exported = export_full_backup_json(&src).unwrap();
         assert!(!exported.contains("wallpaper.png"));
         assert!(!exported.contains("local_appearance_config"));
+        assert!(!exported.contains("mcp_access_config"));
+        assert!(!exported.contains("ai_provider_config"));
+        assert!(!exported.contains("sk-super-secret-backup-check"));
         assert!(!exported.contains("device_id"));
 
         // Restore in Replace mode into a fresh DB that has its own device_id, local appearance, and stale task.
@@ -2165,7 +2239,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_ver, "4");
+        assert_eq!(schema_ver, "6");
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
         let fire_count: i64 = db
             .conn()

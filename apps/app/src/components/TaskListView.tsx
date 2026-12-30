@@ -1,31 +1,48 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bell,
   Calendar,
   ChevronDown,
   ChevronRight,
+  Flame,
   FolderKanban,
+  Gift,
+  Inbox,
+  Package,
   Plus,
   Repeat,
   RotateCcw,
+  Shield,
+  ShieldCheck,
+  Stethoscope,
   Tag as TagIcon,
   Trash2,
   X,
 } from "lucide-react";
-import type { List, Priority, Task } from "../lib/api";
+import {
+  api,
+  type DiagnoseAction,
+  type List,
+  type Priority,
+  type Task,
+} from "../lib/api";
 import { useAppStore, type ActiveView } from "../stores/appStore";
+import { useEconomyStore } from "../stores/economyStore";
 import { useThemeStore } from "../stores/themeStore";
 import {
   AnimatedCheckbox,
   SPRING_LIQUID,
   SPRING_SNAPPY,
   SmoothCollapse,
+  SpringPopover,
 } from "./MotionPrimitives";
+import { BrainDumpModal } from "./BrainDumpModal";
 import { DeskCalendarCard } from "./DeskCalendarCard";
 import { HabitPanel } from "./HabitPanel";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
 import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
+import { SingleStepTunnelModal } from "./SingleStepTunnelModal";
 
 interface TaskTreeNode {
   task: Task;
@@ -50,6 +67,107 @@ const LIST_COLORS = [
   "#ec4899",
   "#8b5cf6",
 ];
+
+const DIAGNOSE_CHOICES: ReadonlyArray<{
+  action: DiagnoseAction;
+  label: string;
+  hint: string;
+}> = [
+  { action: "split_smaller", label: "拆成小步", hint: "切出最小第 1 步子任务" },
+  { action: "move_waiting", label: "移等待区", hint: "标记等待条件并清除延期" },
+  { action: "swap_2min", label: "换 2 分钟机械步", hint: "替换为无脑启动微动作" },
+  { action: "send_to_cold", label: "进冷宫", hint: "零扣分暂存，轻装上阵" },
+];
+
+function TaskDiagnosePill({
+  task,
+  onDiagnosed,
+}: {
+  task: Task;
+  onDiagnosed: (updated: Task) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+
+  async function handleChoose(action: DiagnoseAction) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const updated = await api.taskDiagnose(task.id, action);
+      setOpen(false);
+      onDiagnosed(updated);
+    } catch {
+      // Errors stay non-blocking on row action.
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <span className="relative inline-flex" onClick={(e) => e.stopPropagation()}>
+      <button
+        ref={anchorRef}
+        type="button"
+        aria-label={`拖延 ${task.postpone_days} 天 · 诊断 ${task.title}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+        style={{
+          backgroundColor: "rgba(245, 158, 11, 0.14)",
+          color: "#d97706",
+        }}
+      >
+        <Stethoscope size={10} />
+        拖延 {task.postpone_days} 天 · 诊断
+      </button>
+
+      <SpringPopover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={anchorRef}
+        align="start"
+        role="menu"
+        ariaLabel="零愧疚 4 选 1 诊断"
+        className="w-56 p-1.5"
+      >
+        <p
+          className="px-2 py-1 text-[10px] font-semibold"
+          style={{ color: "var(--text-tertiary)" }}
+        >
+          温和换条路走（零扣分）
+        </p>
+        <div className="space-y-0.5">
+          {DIAGNOSE_CHOICES.map((choice) => (
+            <button
+              key={choice.action}
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => void handleChoose(choice.action)}
+              className="dida-transition flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+            >
+              <span
+                className="text-xs font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {choice.label}
+              </span>
+              <span
+                className="text-[10px]"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                {choice.hint}
+              </span>
+            </button>
+          ))}
+        </div>
+      </SpringPopover>
+    </span>
+  );
+}
 
 function buildTaskTree(tasks: Task[]): TaskTreeNode[] {
   const byId = new Map<string, TaskTreeNode>();
@@ -159,7 +277,12 @@ export function TaskListView() {
   const completeTask = useAppStore((s) => s.completeTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const restoreTask = useAppStore((s) => s.restoreTask);
+  const syncTaskInStore = useAppStore((s) => s.syncTaskInStore);
+  const refreshAll = useAppStore((s) => s.refreshAll);
   const visibleModules = useThemeStore((s) => s.theme.visible_modules);
+  const economySummary = useEconomyStore((s) => s.summary);
+  const shimmerSeq = useEconomyStore((s) => s.shimmerSeq);
+  const refreshEconomySummary = useEconomyStore((s) => s.refreshSummary);
 
   const [quickTitle, setQuickTitle] = useState("");
   const [quickPriority, setQuickPriority] = useState<Priority>("none");
@@ -175,6 +298,22 @@ export function TaskListView() {
   const [inlineSubtaskSubmitting, setInlineSubtaskSubmitting] = useState(false);
   const inlineSubtaskSubmittingRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
+  const [brainDumpOpen, setBrainDumpOpen] = useState(false);
+  const [wishPillShimmering, setWishPillShimmering] = useState(false);
+
+  useEffect(() => {
+    if (economySummary === null) {
+      void refreshEconomySummary(todayDate);
+    }
+  }, [economySummary, todayDate, refreshEconomySummary]);
+
+  useEffect(() => {
+    if (shimmerSeq <= 0) return;
+    setWishPillShimmering(true);
+    const timer = window.setTimeout(() => setWishPillShimmering(false), 680);
+    return () => window.clearTimeout(timer);
+  }, [shimmerSeq]);
 
   const isTrash = activeView.key === "trash";
   const isCompleted = activeView.key === "completed";
@@ -430,11 +569,51 @@ export function TaskListView() {
               task.recurrence_rule_json ||
               task.reminders.length > 0 ||
               subtaskStats ||
-              task.tags.length > 0) && (
+              task.tags.length > 0 ||
+              task.resistance_level === "l2" ||
+              task.resistance_level === "l3" ||
+              (task.postpone_days ?? 0) >= 2 ||
+              Boolean(task.ice_broken)) && (
               <div
                 className="mt-1 flex flex-wrap items-center gap-1.5 text-[0.6875rem]"
                 style={{ color: "var(--text-secondary)" }}
               >
+                {task.resistance_level === "l2" && (
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold"
+                    style={{
+                      backgroundColor: "rgba(245, 158, 11, 0.14)",
+                      color: "#d97706",
+                    }}
+                  >
+                    <Flame size={10} />
+                    L2 精英
+                  </span>
+                )}
+                {task.resistance_level === "l3" && (
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-semibold"
+                    style={{
+                      backgroundColor: task.ice_broken
+                        ? "rgba(16, 185, 129, 0.14)"
+                        : "rgba(244, 63, 94, 0.14)",
+                      color: task.ice_broken ? "#059669" : "#e11d48",
+                    }}
+                  >
+                    {task.ice_broken ? <ShieldCheck size={10} /> : <Shield size={10} />}
+                    {task.ice_broken ? "L3 已破冰" : "L3 Boss"}
+                  </span>
+                )}
+                {(task.postpone_days ?? 0) >= 2 && task.status === "todo" && !isTrash && (
+                  <TaskDiagnosePill
+                    task={task}
+                    onDiagnosed={(updated) => {
+                      syncTaskInStore(updated);
+                      void refreshAll();
+                      void refreshEconomySummary(todayDate);
+                    }}
+                  />
+                )}
                 {taskList && (
                   <button
                     type="button"
@@ -518,6 +697,33 @@ export function TaskListView() {
 
           {/* Row actions */}
           <div className="flex shrink-0 items-center gap-1">
+            {!isTrash &&
+              task.status === "todo" &&
+              (task.resistance_level === "l2" ||
+                task.resistance_level === "l3" ||
+                Boolean(task.micro_step_0) ||
+                Boolean(task.prep_draft_md)) && (
+                <button
+                  type="button"
+                  aria-label={`破冰隧道 ${task.title}`}
+                  title="打开单步破冰隧道"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTunnelTask(task);
+                  }}
+                  className="dida-transition cloudy-press inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-semibold hover:brightness-95"
+                  style={{
+                    backgroundColor:
+                      task.resistance_level === "l3"
+                        ? "rgba(244, 63, 94, 0.14)"
+                        : "rgba(245, 158, 11, 0.14)",
+                    color: task.resistance_level === "l3" ? "#e11d48" : "#d97706",
+                  }}
+                >
+                  {task.ice_broken ? <ShieldCheck size={11} /> : <Shield size={11} />}
+                  <span>破冰隧道</span>
+                </button>
+              )}
             {!isTrash && (
               <button
                 type="button"
@@ -819,6 +1025,66 @@ export function TaskListView() {
                 <Plus size={12} />
                 <span>新建清单</span>
               </button>
+
+              {/* M5 Wish Status Pill + M6 Brain Dump Trigger */}
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="wish-status-pill"
+                  onClick={() => void setActiveView({ key: "wishes" })}
+                  className={`dida-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold hover:brightness-95 ${
+                    wishPillShimmering ? "wish-charge-shimmer" : ""
+                  }`}
+                  style={{ color: "var(--accent)" }}
+                  title="前往心愿池查看双轨进度"
+                >
+                  <Gift size={11} />
+                  <span className="tabular-nums">
+                    消费池 {economySummary?.spend_balance ?? 0} · T3{" "}
+                    {economySummary?.t3_progress_pct ?? 0}%
+                  </span>
+                  {(economySummary?.pending_hold_balance ?? 0) > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[10px]"
+                      style={{
+                        backgroundColor: "rgba(245, 158, 11, 0.18)",
+                        color: "#d97706",
+                      }}
+                    >
+                      <Package size={9} />
+                      +{economySummary?.pending_hold_balance}
+                    </span>
+                  )}
+                  {economySummary?.wip_overloaded &&
+                    (economySummary?.pending_hold_balance ?? 0) === 0 && (
+                      <span
+                        className="rounded-full px-1.5 text-[10px]"
+                        style={{
+                          backgroundColor: "rgba(245, 158, 11, 0.16)",
+                          color: "#d97706",
+                        }}
+                      >
+                        精力分散
+                      </span>
+                    )}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="open-brain-dump-btn"
+                  aria-label="打开倾倒盒"
+                  onClick={() => setBrainDumpOpen(true)}
+                  className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:brightness-95"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    backgroundColor: "var(--bg-elevated)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <Inbox size={11} style={{ color: "var(--accent)" }} />
+                  <span>倾倒盒</span>
+                </button>
+              </div>
             </div>
 
             {/* Freeform inline list creator */}
@@ -1052,6 +1318,15 @@ export function TaskListView() {
 
       {/* Right Dedicated Habits Column (Merged into Task Page, strictly separate from task rows!) */}
       {showHabitColumn && <HabitPanel refreshSignal={dataVersion} />}
+
+      <SingleStepTunnelModal
+        task={tunnelTask}
+        onClose={() => setTunnelTask(null)}
+      />
+      <BrainDumpModal
+        open={brainDumpOpen}
+        onClose={() => setBrainDumpOpen(false)}
+      />
     </section>
   );
 }

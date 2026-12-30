@@ -1,30 +1,38 @@
-# DidaLike *(暂定代号 — 正式应用名与图标即将定稿)*
+# Faro · 澄屿
 
-> **离线优先、零 VPN、零 Google 服务、极致轻量的个人任务 · 日历 · 习惯 · 番茄专注跨端套件**  
-> 支持 **Windows 桌面端**、**小米澎湃 OS 4（HyperOS 4）手机 / 平板端** 与 **AI Agent CLI**。
+> **离线优先 · 零 VPN · 零海外云 · 极致轻量的抗拖延待办 · 双轨心愿 · AI 记忆灯塔跨端套件**  
+> *Faro* 源自拉丁语「灯塔」——既是拖延迷雾里照亮第 0 步的一束光，也是给所有外部私人 Agent 锚定方向的本地离线记忆灯塔。  
+> 支持 **Windows 桌面端**、**小米澎湃 OS 4（HyperOS 4）手机 / 平板端** 与 **BYOA MCP / CLI（`faro`）**。
 
 ---
 
 ## 核心特性
 
-- **极简与轻量化优先**
-  - **Windows 端**：[dida-app.exe](apps/app/src-tauri) 发行版仅 **8.54 MB**，CLI [dida.exe](crates/dida-cli) 仅 **5.05 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`）。
-  - **澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 仅 **12.03 MB** — 严格单 `arm64-v8a` ABI、单原生库 `libdida_app_lib.so`（`10.44 MB`，将 `dida-ffi` 16 个 JNI 接口与 Tauri 合并链接，零重复 SQLite 依赖）、纯原生 `AppWidgetProvider` + `RemoteViews`（零 Compose / 零 Glance / 零 FCM / 零 Google Play Services）。
-- **Cloudy 液态玻璃质感与桌面台历动效**
-  - 借鉴 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy) 的视觉与动效语言：双高光折射液态玻璃材质（`液态玻璃 / 柔和毛玻璃` 可切）、纯 GPU CSS 丝绸流光氛围背景（`丝绸流光 / 柔和微光 / 极简纯色`，零 WebGL/Canvas）、今日台历卡片与 3D 翻页日历动效，完整支持 `prefers-reduced-motion`。
-  - 自适应 **澎湃 OS 4 手机竖屏**（底部液态玻璃导航栏 + 侧滑抽屉 + 全屏任务详情）与 **平板横屏**（分栏视图），完整适配 Android 15 Edge-to-Edge 状态栏、挖孔屏与输入法避让。
-- **提醒弹窗直连番茄专注 & 二次强提醒升级（全端统一）**
-  - 任务到时提醒弹窗支持一键 **「开始专注」**（事务级绑定任务启动计时、消除提醒，Windows 自动弹出**番茄悬浮胶囊**，Android 自动直达番茄专注页并同步活跃会话）。
-  - **「稍后提醒」**提供 `10 / 20 / 30 / 60` 分钟四档预设，由共享核心 `dida-core`（Migration `0004`）记录 `snooze_count`，**第二次提醒自动升级为强提醒**。
-  - Windows 桌面仅保留精简的**番茄悬浮胶囊**与全局快添；Android 端提供 14 天自动续期闹钟、`setAlarmClock` 锁屏强提醒覆盖层、澎湃 OS 4 防杀权限一键自检引导，以及「今日待办 / 周历日程 / 习惯打卡」3 个纯原生桌面小组件。
-  - 每台设备可独立配置「本机提醒策略」（`全部提醒 / 仅轻提醒 / 仅同步不响铃`），仅本地生效不同步。
-- **离线优先双向端到端加密同步（国内直连）**
-  - 字段级 LWW + HLC 混合逻辑时钟合并引擎，所有本地同步负载使用 `ChaCha20-Poly1305` 端到端加密，支持 `DIDA1-` 恢复码。
-  - **局域网直连同步**：mDNS 自动发现 + AEAD 加密二维码 / 6 位配对码，Windows 托管局域网同步主机，Android 仅在已配对且连入 Wi-Fi 时启动轻量前台同步服务，离开 Wi-Fi 自动停止。
-  - **坚果云兼容 WebDAV 同步**：不依赖任何海外云服务，支持增量加密分片与混合同步接力。
-- **任务 / 日历 / 习惯 / 专注 / 导入导出 / AI Agent CLI**
-  - 中文自然语言快添解析、中国农历与法定节假日/调休历（`tyme4rs`）、复杂重复规则（RRULE）、四象限、习惯打卡、番茄倒计时/正计时与 3D 圆柱统计图。
-  - 支持滴答清单 CSV、iCalendar `.ics`、全量 JSON 备份导入导出，以及面向 AI Agent 的结构化 JSON CLI（`dida`）与配套 Skill（`skills/dida-agent/`）。
+### 1. 极致轻量化 & 后台静默零负担
+- **Windows 桌面端**：[dida-app.exe](apps/app/src-tauri) 完整 M1–M6 发行版仅 **9.25 MB**，CLI [faro.exe](crates/dida-cli) / [dida.exe](crates/dida-cli) 仅 **5.32 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`）。
+- **关闭主窗口即销毁 WebView2**：点击右上角 `×` 进入托盘静默态后，浏览器子进程彻底归零（**0 个进程 / 0 MB**），仅剩单原生 Rust 宿主（实测 **Private 9.1 MB / 工作集 3.4 MB**），事件驱动 `Condvar` 休眠几乎 0 CPU，依然保持到点精准弹提醒与 **`POST /mcp` 毫秒级响应**。
+- **小米澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 仅 **12.81 MB** — 严格单 `arm64-v8a` 单 `.so` 合并链接（**20 个 JNI 接口**零重复 SQLite）、纯原生 `AppWidgetProvider` + `RemoteViews` 桌面小组件、全新 **Faro · 澄屿** 自适应图标，零 Compose / 零 Glance / 零 FCM / 零 Google Play Services。
+
+### 2. Cloudy 液态玻璃质感、4 档全区分氛围 & 轻量化游戏动效
+- Windows 原生 Mica / Acrylic 透底叠加光学折射**液态玻璃 / 柔和毛玻璃**双材质、4 档零离屏模糊纯 CSS 氛围背景（**丝绸流光 / 极光纱幕 / 静谧点阵 / 极简纯色**）、三态可折叠/悬浮胶囊侧边栏、左栏 4 项分组设置中心（固定像素控件框，拖动字号不抖动）。
+- 一次性 420–650ms 纯 SVG/CSS 成就动效（**0 常驻 GPU/Canvas**）：Boss 破盾动画、三档战利品微粒子（普通星芒 / 精良金色双环 / 史诗棱镜爆发）+ 浮动得分跳字、心愿充能流光，完整支持 `prefers-reduced-motion` 与静音开关。
+
+### 3. M5 — 抗拖延破冰引擎 & 克制刷子感（Looter-Lite）双轨心愿经济
+- **提醒弹窗三入口**：到点弹窗支持「开始专注」「**先试 5 分钟破冰**」（Windows 弹出精简番茄悬浮胶囊，Android 直达专注页）与 `10 / 20 / 30 / 60` 分钟稍后提醒（**二次自动升级强提醒**）。
+- **Cloudy 单步隧道 & 4 选 1 零愧疚诊断**：`L2 精英 / L3 Boss` 任务一键进入单步隧道（破盾第 0 步 + 预备草稿 + 5 分钟破冰）；跨日拖延 $\ge 2$ 天自动浮现 4 选 1 温和出路（拆成小步 / 移等待区 / 换 2 分钟机械步 / 进冷宫，放弃零扣分）。
+- **Append-Only 双轨心愿账本**：自由消费池（`T1 / T2` 日常小奖）与不可撤销梦想值（每次得分同步镜像 `+30%` 至锁定 `T3` 终极梦想，花小奖绝不拖慢大梦想）；离线双端并发记账绝不互相覆盖。
+- **克制软护栏（有约束但不劝退）**：WIP 开坑 $> 3$ 时起步奖半额暂存「待解锁战利品袋」（收尾任意旧坑立刻全额释放）；极短 `L1` 任务第 6 条起柔和递减至 50% 软保底（永不归零）；顺手连击光环（`+10% / +20%`）与三档稀有度掉落（普通 / 精良 +30% / 史诗 +80% + 双倍梦想镜像）。
+
+### 4. M6 — BYOA MCP 记忆灯塔 & 可选国内/本地 Ollama 单点触发
+- **纯 Rust 内置 MCP 中枢（零 Node 依赖）**：
+  - `faro mcp`（`stdio`）：本机任意外部 Agent（Antigravity / Claude / Codex / Cursor 等）秒级直连；
+  - 宿主 `POST /mcp`（Streamable HTTP）：挂载在 9.1 MB 常驻 Rust 宿主本地鉴权服务上，支持「只读 / 读写」两档本机令牌与操作留痕回滚；
+  - 暴露 12 个高语义 MCP 工具，核心 **`get_focus_brief`** 仅返回 **$\le 200$ 字记忆蒸馏摘要** + 今日卡壳清单 + 异步倾倒盒（`brain_dump_queue`），配合 **`attach_prep_draft`** 提前给 `L3 Boss` 任务写好第 0 步与前 30% 草稿。
+- **可选单点 AI（默认完全关闭，0 聊天框 bloat）**：若填写自带国内兼容 OpenAI Key（DeepSeek / 硅基流动）或本地 Ollama（`127.0.0.1:11434/v1`），可在任务卡原地「**AI 侦察破盾**」及倾倒盒「**一键整理入库**」（离线未配时亦内置启发式/中文 NLP 兜底）。
+
+### 5. 离线优先双向 E2EE 同步 & 全生态工作台
+- `ChaCha20-Poly1305` 端到端加密 + 字段级 LWW/HLC 同步引擎，覆盖任务、清单、标签、习惯、专注、心愿、账本、记忆与倾倒盒；支持 mDNS 局域网实时同步（二维码 / 6 位 AEAD 配对）与坚果云兼容 WebDAV 混合同步。
+- 中文自然语言快添、农历/法定节假日调休历（`tyme4rs`）、RRULE 自定义重复、四象限、任务页右侧独立「每日习惯」栏、番茄专注 3D 圆柱统计，以及滴答 CSV / `.ics` / 全量 JSON 备份自由迁徙。
 
 ---
 
@@ -33,17 +41,17 @@
 ```text
 .
 ├── crates/
-│   ├── dida-core/          # 共享核心：SQLite/WAL、Migration 0001–0004、日历/农历、提醒升级、E2EE 同步引擎
-│   ├── dida-ffi/           # Android 单 .so JNI 桥接层（16 个原生导出接口 + 共享 Arc<DidaDb>）
-│   └── dida-cli/           # 命令行与 AI Agent CLI（dida.exe）
+│   ├── dida-core/          # 共享核心：SQLite/WAL、Migration 0001–0006、economy、memory、mcp、ai_provider、E2EE 同步
+│   ├── dida-ffi/           # Android 单 .so JNI 桥接层（20 个原生导出接口 + 共享 Arc<DidaDb>）
+│   └── dida-cli/           # 命令行与纯 Rust MCP stdio 入口（faro.exe / dida.exe）
 ├── apps/app/
-│   ├── src/                # React 19 + TypeScript + Tailwind v4 + Motion 前端（Cloudy 液态玻璃）
-│   └── src-tauri/          # Tauri v2 壳（Windows 桌面托盘/胶囊 + Android HyperOS 4 原生 Kotlin/XML 层）
+│   ├── src/                # React 19 + TypeScript + Tailwind v4 + Motion 前端（Cloudy 液态玻璃 + M5/M6 UI）
+│   └── src-tauri/          # Tauri v2 壳（Windows 桌面托盘/胶囊/宿主 /mcp + Android HyperOS 4 原生 Kotlin/XML）
 ├── scripts/
 │   └── build-android-apk.ps1  # Windows 本地 CLI 一键构建并签名 arm64-v8a APK（无需 Android Studio）
-├── skills/dida-agent/      # AI Agent 调用指南 Skill
-├── docs/superpowers/       # 架构设计规格（specs）与各里程碑实现计划（plans）
-└── DEVLOG.md               # 完整开发日志（M1–M4 架构演进、瘦身实测与工程踩坑记录）
+├── skills/dida-agent/      # AI Agent 调用指南 Skill（faro CLI + faro mcp + /mcp）
+├── docs/superpowers/       # 架构设计规格（含 M5–M6 终版规格书）与实现计划
+└── DEVLOG.md               # 完整开发日志（M1–M6 演进、性能实测与工程踩坑复盘）
 ```
 
 ---
@@ -57,10 +65,12 @@
 cd apps/app
 npx tsc --noEmit && npx vitest run && npm run build
 
-# Rust 全工作区与内置资源包校验
+# Rust Release 模式全量测试（复用 release 缓存，避免膨胀 target/debug）
 cd ../..
-cargo test --workspace --offline
-cargo test -p dida-app --features custom-protocol --offline
+cargo test -p dida-core --release --offline
+cargo test -p dida-ffi --release --offline
+cargo test -p dida-cli --release --offline
+cargo test -p dida-app --release --features custom-protocol --offline
 ```
 
 ### 2. 构建 Windows 轻量发行版
@@ -68,24 +78,20 @@ cargo test -p dida-app --features custom-protocol --offline
 ```powershell
 cargo build --release -p dida-app --features custom-protocol --offline
 cargo build --release -p dida-cli --offline
-# 输出：target/release/dida-app.exe (~8.5 MB) 与 target/release/dida.exe (~5.1 MB)
+# 输出：target/release/dida-app.exe (~9.25 MB)、target/release/faro.exe & dida.exe (~5.32 MB)
 ```
 
 ### 3. 本地一键构建签名 Android `arm64-v8a` APK（无需 Android Studio）
 
-依赖便携 JDK 17、Android CLI SDK（API 35/36 + NDK 27）及 Rust `aarch64-linux-android` 目标。脚本会自动在仓库外 `$env:USERPROFILE\.didalike\android-local-release.jks` 初始化本地签名密钥库并执行 `apksigner verify` 校验：
-
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts/build-android-apk.ps1"
-# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~12 MB)
+# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~12.81 MB)
 ```
 
 ---
 
-## 开发日志与后续计划
+## 相关文档
 
-- 详细研发历程、技术决策与踩坑复盘请见 **[DEVLOG.md](DEVLOG.md)**。
-- 原始系统架构规格见 [docs/superpowers/specs/2026-12-25-didalike-design.md](docs/superpowers/specs/2026-12-25-didalike-design.md)。
-- **下一步（待办）**：
-  - [ ] 敲定正式 App 名称与全平台图标（Windows `.ico` + 澎湃 OS 4 自适应图标）
-  - [ ] 在真实澎湃 OS 4 手机与平板完成装机与权限/同步/小组件真机实测
+- 详细研发历程、实机性能采样与踩坑复盘见 **[DEVLOG.md](DEVLOG.md)**。
+- M1–M4 原始架构规格见 [docs/superpowers/specs/2026-12-25-didalike-design.md](docs/superpowers/specs/2026-12-25-didalike-design.md)。
+- M5–M6 终版规格书见 [docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md](docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md)。

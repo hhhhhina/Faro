@@ -1893,3 +1893,241 @@ fn cli_sync_webdav_config_and_sync_now() {
     stop.store(true, Ordering::Relaxed);
     handle.join().expect("mock webdav thread");
 }
+
+#[test]
+fn faro_mcp_stdio_roundtrip_and_m5_m6_cli_subcommands_work_end_to_end() {
+    let tmp = TempDir::new("m5-m6-mcp");
+    let db_path = tmp.path().join("dida.db");
+    let db_str = db_path.to_str().unwrap();
+
+    // 1. Test `faro mcp` stdio JSON-RPC 2.0 loop (notifications emit zero lines)
+    let faro_bin = env!("CARGO_BIN_EXE_faro");
+    let rpc_stream = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "title": "写系统重构 RFC",
+                    "resistance_level": "l3",
+                    "start_date": "2026-12-30",
+                    "source_agent": "faro-test-agent"
+                }
+            }
+        }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+
+    let mut child = Command::new(faro_bin)
+        .args(["--db", db_str, "mcp"])
+        .env_remove("DIDA_IPC_FILE")
+        .env_remove("DIDA_DB_PATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn faro mcp");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(rpc_stream.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(
+        mcp_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let stdout_text = String::from_utf8(mcp_out.stdout).unwrap();
+    let lines: Vec<&str> = stdout_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "expected exactly 3 JSON-RPC responses (notification must be silent), got: {stdout_text}"
+    );
+    let r_init: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r_init["id"], 1);
+    assert_eq!(r_init["result"]["protocolVersion"], "2024-11-05");
+
+    let r_list: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(r_list["id"], 2);
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 12);
+
+    let r_create: Value = serde_json::from_str(lines[2]).unwrap();
+    assert_eq!(r_create["id"], 3);
+    assert_eq!(r_create["result"]["isError"], false);
+    let task_id = r_create["result"]["structuredContent"]["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. task attach-prep & task diagnose (--action swap_2min alias)
+    let (prep_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "task",
+            "attach-prep",
+            &task_id,
+            "--step0",
+            "打开空白文档写 3 行目录",
+            "--draft",
+            "## 方案大纲\n1. 背景",
+            "--resistance",
+            "l3",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(prep_out.status.code(), Some(0));
+    let prep_json = parse_json(&prep_out);
+    assert_eq!(prep_json["ok"], true);
+    assert!(prep_json["batch_id"].as_str().is_some());
+    assert_eq!(
+        prep_json["data"]["micro_step_0"],
+        "打开空白文档写 3 行目录"
+    );
+
+    let (diag_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "task",
+            "diagnose",
+            &task_id,
+            "--action",
+            "swap_2min",
+            "--detail",
+            "先花2分钟列出关键疑问",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(diag_out.status.code(), Some(0));
+    let diag_json = parse_json(&diag_out);
+    assert_eq!(diag_json["ok"], true);
+    assert_eq!(diag_json["data"]["micro_step_0"], "先花2分钟列出关键疑问");
+    assert_eq!(diag_json["data"]["resistance_level"], "l2");
+
+    // 3. wish add / list / summary
+    let (wish_add_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "wish",
+            "add",
+            "冰美式一杯",
+            "--tier",
+            "t1",
+            "--cost",
+            "20",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(wish_add_out.status.code(), Some(0));
+    let wish_add_json = parse_json(&wish_add_out);
+    assert_eq!(wish_add_json["ok"], true);
+    assert_eq!(wish_add_json["data"]["title"], "冰美式一杯");
+
+    let (wish_list_out, _) = run_dida(&["--db", db_str, "--json", "wish", "list"], &[], None);
+    assert_eq!(wish_list_out.status.code(), Some(0));
+    assert_eq!(parse_json(&wish_list_out)["data"].as_array().unwrap().len(), 1);
+
+    // 4. memory add / list
+    let (mem_add_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "memory",
+            "add",
+            "--topic",
+            "peak_focus",
+            "--summary",
+            "上午十点前适合 5 分钟破冰",
+            "--source",
+            "antigravity",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(mem_add_out.status.code(), Some(0));
+    let (mem_list_out, _) = run_dida(&["--db", db_str, "--json", "memory", "list"], &[], None);
+    assert_eq!(mem_list_out.status.code(), Some(0));
+    assert_eq!(parse_json(&mem_list_out)["data"].as_array().unwrap().len(), 1);
+
+    // 5. dump add / list / resolve + agent brief
+    let (dump_add_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "dump",
+            "add",
+            "1. 核对季度报表 #财务\n2. 买燕麦奶",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(dump_add_out.status.code(), Some(0));
+    let dump_id = parse_json(&dump_add_out)["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (brief_out, _) = run_dida(
+        &[
+            "--db",
+            db_str,
+            "--json",
+            "agent",
+            "brief",
+            "--date",
+            "2026-12-30",
+        ],
+        &[],
+        None,
+    );
+    assert_eq!(brief_out.status.code(), Some(0));
+    let brief_json = parse_json(&brief_out);
+    assert_eq!(brief_json["ok"], true);
+    assert_eq!(brief_json["data"]["pending_dumps_count"], 1);
+    assert!(
+        brief_json["data"]["brief_text"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            <= 200
+    );
+
+    let (resolve_out, _) = run_dida(
+        &["--db", db_str, "--json", "dump", "resolve", &dump_id],
+        &[],
+        None,
+    );
+    assert_eq!(resolve_out.status.code(), Some(0));
+    let resolve_json = parse_json(&resolve_out);
+    assert_eq!(resolve_json["ok"], true);
+    assert_eq!(resolve_json["data"]["tasks"].as_array().unwrap().len(), 2);
+    assert!(resolve_json["batch_id"].as_str().is_some());
+
+    let (dump_list_out, _) = run_dida(&["--db", db_str, "--json", "dump", "list"], &[], None);
+    assert_eq!(dump_list_out.status.code(), Some(0));
+    assert!(parse_json(&dump_list_out)["data"].as_array().unwrap().is_empty());
+}

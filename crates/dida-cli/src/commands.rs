@@ -7,8 +7,9 @@ use clap::{ArgGroup, Parser, Subcommand};
 use serde::Deserialize;
 
 use dida_core::{
-    BackupRestoreMode, BatchOp, CreateTaskInput, IpcCommand, Priority, Quadrant, RecurrenceRule,
-    ReminderMode, TaskReminderInput, UpdateTaskInput,
+    BackupRestoreMode, BatchOp, CreateTaskInput, CreateWishInput, DiagnoseAction, IpcCommand,
+    Priority, Quadrant, RecurrenceRule, ReminderMode, ResistanceLevel, TaskReminderInput,
+    UpdateTaskInput, WishTier,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,18 @@ pub enum OutputKind {
     SyncWebDavConfig,
     SyncWebDavTest,
     SyncNow,
+    AgentBrief,
+    TaskAttachPrep,
+    TaskDiagnose,
+    EconomySummary,
+    WishList,
+    WishCreate,
+    WishRedeem,
+    MemoryList,
+    MemoryUpsert,
+    DumpAdd,
+    DumpList,
+    DumpResolve,
 }
 
 #[derive(Debug, Parser)]
@@ -249,6 +262,131 @@ pub enum Commands {
     Sync {
         #[command(subcommand)]
         command: SyncCommands,
+    },
+    /// Run pure Rust stdio JSON-RPC 2.0 MCP server for external AI agents.
+    Mcp,
+    /// Agent-centric context commands (<=200-char distilled focus brief).
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommands,
+    },
+    /// M5 task anti-procrastination helpers (attach prep draft / zero-guilt diagnose).
+    Task {
+        #[command(subcommand)]
+        command: TaskCommands,
+    },
+    /// Manage dual-track wishes (T1/T2 spend pool & T3 dream goal) and economy summary.
+    Wish {
+        #[command(subcommand)]
+        command: WishCommands,
+    },
+    /// Read or upsert transparent semantic memories for AI agents.
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommands,
+    },
+    /// Manage asynchronous brain dump queue items.
+    Dump {
+        #[command(subcommand)]
+        command: DumpCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCommands {
+    /// Emit distilled <=200-char focus brief, today's focus/stuck tasks, pending dumps, and economy status.
+    Brief {
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskCommands {
+    /// Attach micro_step_0 and/or 30% prep_draft_md to a task card (undoable).
+    AttachPrep {
+        id: String,
+        #[arg(long)]
+        step0: Option<String>,
+        #[arg(long)]
+        draft: Option<String>,
+        #[arg(long)]
+        resistance: Option<String>,
+        #[arg(long)]
+        source_agent: Option<String>,
+    },
+    /// Apply a zero-guilt overdue diagnosis action to a task.
+    Diagnose {
+        id: String,
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WishCommands {
+    /// List wishes in the reward pool.
+    List {
+        #[arg(long)]
+        include_archived: bool,
+    },
+    /// Add a new T1/T2/T3 wish.
+    Add {
+        title: String,
+        #[arg(long)]
+        tier: String,
+        #[arg(long)]
+        cost: i64,
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Redeem an active or locked T3 wish.
+    Redeem { id: String },
+    /// Show current spend balance, dream balance, loot bag, WIP status, and T3 progress.
+    Summary {
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryCommands {
+    /// List semantic agent memories.
+    List {
+        #[arg(long)]
+        include_muted: bool,
+    },
+    /// Add or update a semantic memory by topic.
+    Add {
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DumpCommands {
+    /// Append raw text to the asynchronous brain dump queue.
+    Add {
+        text: String,
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
+    /// List pending (or all) brain dump items.
+    List {
+        #[arg(long)]
+        include_resolved: bool,
+    },
+    /// Resolve a pending brain dump into structured tasks (idempotent and undoable).
+    Resolve {
+        id: String,
+        #[arg(long)]
+        source_agent: Option<String>,
     },
 }
 
@@ -553,6 +691,7 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                 sort_order: 0,
                 tags: tag.clone(),
                 reminders: parse_reminders(remind)?,
+                ..Default::default()
             };
             Ok((
                 IpcCommand::Add {
@@ -920,6 +1059,158 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
             },
             SyncCommands::Now => Ok((IpcCommand::SyncNow, OutputKind::SyncNow)),
         },
+        Commands::Mcp => Err("mcp must be executed directly".into()),
+        Commands::Agent { command } => match command {
+            AgentCommands::Brief { date } => {
+                let resolved = date
+                    .as_deref()
+                    .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
+                    .transpose()?;
+                Ok((
+                    IpcCommand::AgentBrief {
+                        date: resolved,
+                        tz: tz_str,
+                    },
+                    OutputKind::AgentBrief,
+                ))
+            }
+        },
+        Commands::Task { command } => match command {
+            TaskCommands::AttachPrep {
+                id,
+                step0,
+                draft,
+                resistance,
+                source_agent,
+            } => {
+                let parsed_res = resistance
+                    .as_deref()
+                    .map(|r| ResistanceLevel::parse(r).map_err(|e| e.to_string()))
+                    .transpose()?;
+                Ok((
+                    IpcCommand::TaskAttachPrep {
+                        id: id.clone(),
+                        micro_step_0: step0.clone(),
+                        prep_draft_md: draft.clone(),
+                        resistance_level: parsed_res,
+                        source_agent: source_agent.clone(),
+                        tz: Some(tz_str),
+                    },
+                    OutputKind::TaskAttachPrep,
+                ))
+            }
+            TaskCommands::Diagnose { id, action, detail } => {
+                let parsed_action = parse_diagnose_action(action)?;
+                Ok((
+                    IpcCommand::TaskDiagnose {
+                        id: id.clone(),
+                        action: parsed_action,
+                        detail: detail.clone(),
+                    },
+                    OutputKind::TaskDiagnose,
+                ))
+            }
+        },
+        Commands::Wish { command } => match command {
+            WishCommands::List { include_archived } => Ok((
+                IpcCommand::WishList {
+                    include_archived: *include_archived,
+                },
+                OutputKind::WishList,
+            )),
+            WishCommands::Add {
+                title,
+                tier,
+                cost,
+                url,
+            } => {
+                let parsed_tier = WishTier::parse(tier).map_err(|e| e.to_string())?;
+                Ok((
+                    IpcCommand::WishCreate {
+                        input: CreateWishInput {
+                            tier: parsed_tier,
+                            title: title.clone(),
+                            cost: *cost,
+                            action_url: url.clone(),
+                        },
+                    },
+                    OutputKind::WishCreate,
+                ))
+            }
+            WishCommands::Redeem { id } => Ok((
+                IpcCommand::WishRedeem { id: id.clone() },
+                OutputKind::WishRedeem,
+            )),
+            WishCommands::Summary { date } => {
+                let resolved = date
+                    .as_deref()
+                    .map(|raw| resolve_date(raw, zone).map(|d| d.format("%Y-%m-%d").to_string()))
+                    .transpose()?;
+                Ok((
+                    IpcCommand::EconomySummary {
+                        date: resolved,
+                        tz: tz_str,
+                    },
+                    OutputKind::EconomySummary,
+                ))
+            }
+        },
+        Commands::Memory { command } => match command {
+            MemoryCommands::List { include_muted } => Ok((
+                IpcCommand::MemoryList {
+                    include_muted: *include_muted,
+                },
+                OutputKind::MemoryList,
+            )),
+            MemoryCommands::Add {
+                topic,
+                summary,
+                source,
+            } => Ok((
+                IpcCommand::MemoryUpsert {
+                    topic: topic.clone(),
+                    summary: summary.clone(),
+                    source_agent: source.clone(),
+                },
+                OutputKind::MemoryUpsert,
+            )),
+        },
+        Commands::Dump { command } => match command {
+            DumpCommands::Add { text, source } => Ok((
+                IpcCommand::DumpAdd {
+                    raw_text: text.clone(),
+                    source: source.clone(),
+                },
+                OutputKind::DumpAdd,
+            )),
+            DumpCommands::List { include_resolved } => Ok((
+                IpcCommand::DumpList {
+                    include_resolved: *include_resolved,
+                },
+                OutputKind::DumpList,
+            )),
+            DumpCommands::Resolve { id, source_agent } => Ok((
+                IpcCommand::DumpResolve {
+                    id: id.clone(),
+                    tasks: None,
+                    tz: tz_str,
+                    source_agent: source_agent.clone(),
+                },
+                OutputKind::DumpResolve,
+            )),
+        },
+    }
+}
+
+fn parse_diagnose_action(raw: &str) -> Result<DiagnoseAction, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "split_smaller" => Ok(DiagnoseAction::SplitSmaller),
+        "move_waiting" => Ok(DiagnoseAction::MoveWaiting),
+        "swap_2min" | "swap_two_min" => Ok(DiagnoseAction::SwapTwoMin),
+        "send_to_cold" => Ok(DiagnoseAction::SendToCold),
+        _ => Err(format!(
+            "invalid diagnose --action '{raw}': expected split_smaller, move_waiting, swap_2min, or send_to_cold"
+        )),
     }
 }
 
@@ -1340,6 +1631,14 @@ struct CliUpdatePatch {
     #[serde(default)]
     sort_order: Option<i64>,
     #[serde(default)]
+    resistance_level: Option<ResistanceLevel>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    micro_step_0: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    prep_draft_md: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    waiting_reason: Option<Option<String>>,
+    #[serde(default)]
     tags: Option<Vec<String>>,
     #[serde(default)]
     reminders: Option<Vec<CliReminderInput>>,
@@ -1377,6 +1676,10 @@ impl CliUpdatePatch {
             timezone: self.timezone,
             recurrence_rule_json,
             sort_order: self.sort_order,
+            resistance_level: self.resistance_level,
+            micro_step_0: self.micro_step_0,
+            prep_draft_md: self.prep_draft_md,
+            waiting_reason: self.waiting_reason,
             tags: self.tags,
             reminders: self.reminders.map(|items| {
                 items
@@ -1388,6 +1691,7 @@ impl CliUpdatePatch {
                     })
                     .collect()
             }),
+            ..Default::default()
         })
     }
 }
@@ -1423,6 +1727,12 @@ enum CliBatchOp {
         recurrence_rule_json: Option<String>,
         #[serde(default)]
         sort_order: i64,
+        #[serde(default)]
+        resistance_level: ResistanceLevel,
+        #[serde(default)]
+        micro_step_0: Option<String>,
+        #[serde(default)]
+        prep_draft_md: Option<String>,
         #[serde(default)]
         tags: Vec<String>,
         #[serde(default)]
@@ -1479,6 +1789,9 @@ impl CliBatchOp {
                 timezone,
                 recurrence_rule_json,
                 sort_order,
+                resistance_level,
+                micro_step_0,
+                prep_draft_md,
                 tags,
                 reminders,
             } => {
@@ -1503,6 +1816,9 @@ impl CliBatchOp {
                     timezone: timezone.or_else(|| Some(tz_str.to_string())),
                     recurrence_rule_json,
                     sort_order,
+                    resistance_level,
+                    micro_step_0,
+                    prep_draft_md,
                     tags,
                     reminders: reminders
                         .into_iter()
@@ -1512,6 +1828,7 @@ impl CliBatchOp {
                             mode: r.mode,
                         })
                         .collect(),
+                    ..Default::default()
                 }))
             }
             Self::Update { id, patch } => Ok(BatchOp::Update {

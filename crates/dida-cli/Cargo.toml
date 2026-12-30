@@ -7,6 +7,10 @@ edition.workspace = true
 name = "dida"
 path = "src/main.rs"
 
+[[bin]]
+name = "faro"
+path = "src/main.rs"
+
 [dependencies]
 dida-core = { path = "../dida-core" }
 clap = { version = "4", features = ["derive"] }

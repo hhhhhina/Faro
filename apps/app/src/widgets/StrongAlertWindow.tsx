@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Bell, BellRing, Check, Clock, Play, X } from "lucide-react";
+import { Bell, BellRing, Check, Clock, Flame, Play, X } from "lucide-react";
 import { api, hasTauriRuntime, onStrongAlert, type DueReminder } from "../lib/api";
 import { detectLocalTimezone } from "../stores/appStore";
 
@@ -157,6 +157,26 @@ export function StrongAlertWindow() {
         alert.reminder_id,
         alert.title,
         DEFAULT_FOCUS_MINUTES,
+      );
+      await closeWindow();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  async function handleStartIcebreaker() {
+    if (!alert || busy) return;
+    stopChime();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.reminderStartIcebreaker(
+        alert.fire_key,
+        alert.task_id,
+        alert.occurrence_key,
+        alert.reminder_id,
+        alert.title,
       );
       await closeWindow();
     } catch (err) {
@@ -341,16 +361,32 @@ export function StrongAlertWindow() {
       </div>
 
       <div className="space-y-2.5">
-        <button
-          type="button"
-          disabled={!alert || busy}
-          onClick={() => void handleStartFocus()}
-          className="dida-transition flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-40"
-          style={{ backgroundColor: "var(--accent)" }}
-        >
-          <Play size={14} className="translate-x-[0.5px]" />
-          开始专注
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={!alert || busy}
+            onClick={() => void handleStartFocus()}
+            className="dida-transition flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-40"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            <Play size={14} className="translate-x-[0.5px]" />
+            开始专注
+          </button>
+          <button
+            type="button"
+            disabled={!alert || busy}
+            onClick={() => void handleStartIcebreaker()}
+            className="dida-transition flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold hover:brightness-95 disabled:opacity-40"
+            style={{
+              borderColor: "rgba(245, 158, 11, 0.45)",
+              backgroundColor: "rgba(245, 158, 11, 0.14)",
+              color: "#d97706",
+            }}
+          >
+            <Flame size={13} />
+            先试 5 分钟破冰
+          </button>
+        </div>
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-baseline justify-between gap-1">

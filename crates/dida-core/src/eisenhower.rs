@@ -86,6 +86,13 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
+            resistance_level: crate::models::ResistanceLevel::L1,
+            postpone_days: 0,
+            ice_broken: false,
+            ice_broken_at: None,
+            micro_step_0: None,
+            prep_draft_md: None,
+            waiting_reason: None,
             tags: Vec::new(),
             reminders: Vec::new(),
         }

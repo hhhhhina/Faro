@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">"DidaLike"</string>
-    <string name="main_activity_title">"DidaLike"</string>
+    <string name="app_name">Faro · 澄屿</string>
+    <string name="main_activity_title">Faro · 澄屿</string>
     <string name="widget_today_label">今日待办</string>
     <string name="widget_today_desc">展示逾期、今日待办与完成计数，支持一键勾选与快速添加</string>
     <string name="widget_calendar_label">周历日程</string>

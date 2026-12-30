@@ -74,6 +74,10 @@ struct BatchSnapshot {
     task_occurrences: Vec<TaskOccurrenceRowSnap>,
 }
 
+fn default_snap_resistance_level() -> String {
+    "l1".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TaskRowSnap {
     id: String,
@@ -98,6 +102,20 @@ struct TaskRowSnap {
     created_at: i64,
     updated_at: i64,
     deleted_at: Option<i64>,
+    #[serde(default = "default_snap_resistance_level")]
+    resistance_level: String,
+    #[serde(default)]
+    postpone_days: i64,
+    #[serde(default)]
+    ice_broken: i64,
+    #[serde(default)]
+    ice_broken_at: Option<i64>,
+    #[serde(default)]
+    micro_step_0: Option<String>,
+    #[serde(default)]
+    prep_draft_md: Option<String>,
+    #[serde(default)]
+    waiting_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -971,6 +989,13 @@ fn task_snap_semantically_eq(current: Option<&TaskRowSnap>, before: &TaskRowSnap
         && c.sort_order == before.sort_order
         && c.completed_at == before.completed_at
         && c.deleted_at == before.deleted_at
+        && c.resistance_level == before.resistance_level
+        && c.postpone_days == before.postpone_days
+        && c.ice_broken == before.ice_broken
+        && c.ice_broken_at == before.ice_broken_at
+        && c.micro_step_0 == before.micro_step_0
+        && c.prep_draft_md == before.prep_draft_md
+        && c.waiting_reason == before.waiting_reason
 }
 
 fn tag_snap_semantically_eq(current: Option<&TagRowSnap>, before: &TagRowSnap) -> bool {
@@ -1016,12 +1041,16 @@ fn restore_task_snap(
             id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
             priority, status, quadrant_override, is_all_day, start_date, end_date,
             start_at, end_at, timezone, recurrence_rule_json, sort_order,
-            completed_at, created_at, updated_at, deleted_at
+            completed_at, created_at, updated_at, deleted_at,
+            resistance_level, postpone_days, ice_broken, ice_broken_at,
+            micro_step_0, prep_draft_md, waiting_reason
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22
+            ?19, ?20, ?21, ?22,
+            ?23, ?24, ?25, ?26,
+            ?27, ?28, ?29
         )
         ON CONFLICT(id) DO UPDATE SET
             parent_task_id = excluded.parent_task_id,
@@ -1043,7 +1072,14 @@ fn restore_task_snap(
             sort_order = excluded.sort_order,
             completed_at = excluded.completed_at,
             updated_at = excluded.updated_at,
-            deleted_at = excluded.deleted_at",
+            deleted_at = excluded.deleted_at,
+            resistance_level = excluded.resistance_level,
+            postpone_days = excluded.postpone_days,
+            ice_broken = excluded.ice_broken,
+            ice_broken_at = excluded.ice_broken_at,
+            micro_step_0 = excluded.micro_step_0,
+            prep_draft_md = excluded.prep_draft_md,
+            waiting_reason = excluded.waiting_reason",
         params![
             snap.id,
             snap.parent_task_id,
@@ -1067,6 +1103,13 @@ fn restore_task_snap(
             snap.created_at,
             now,
             snap.deleted_at,
+            snap.resistance_level,
+            snap.postpone_days,
+            snap.ice_broken,
+            snap.ice_broken_at,
+            snap.micro_step_0,
+            snap.prep_draft_md,
+            snap.waiting_reason,
         ],
     )?;
     let patch = json!({
@@ -1091,6 +1134,13 @@ fn restore_task_snap(
         "completed_at": snap.completed_at,
         "updated_at": now,
         "deleted_at": snap.deleted_at,
+        "resistance_level": snap.resistance_level,
+        "postpone_days": snap.postpone_days,
+        "ice_broken": snap.ice_broken != 0,
+        "ice_broken_at": snap.ice_broken_at,
+        "micro_step_0": snap.micro_step_0,
+        "prep_draft_md": snap.prep_draft_md,
+        "waiting_reason": snap.waiting_reason,
     })
     .to_string();
     DidaDb::record_sync_op(tx, device_id, hlc, "task", &snap.id, &patch)?;
@@ -1283,7 +1333,9 @@ fn fetch_task_snap(tx: &Transaction<'_>, id: &str) -> Result<Option<TaskRowSnap>
         "SELECT id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
                 priority, status, quadrant_override, is_all_day, start_date, end_date,
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
-                completed_at, created_at, updated_at, deleted_at
+                completed_at, created_at, updated_at, deleted_at,
+                resistance_level, postpone_days, ice_broken, ice_broken_at,
+                micro_step_0, prep_draft_md, waiting_reason
          FROM tasks WHERE id = ?1",
         [id],
         |r| {
@@ -1310,6 +1362,13 @@ fn fetch_task_snap(tx: &Transaction<'_>, id: &str) -> Result<Option<TaskRowSnap>
                 created_at: r.get(19)?,
                 updated_at: r.get(20)?,
                 deleted_at: r.get(21)?,
+                resistance_level: r.get(22)?,
+                postpone_days: r.get(23)?,
+                ice_broken: r.get(24)?,
+                ice_broken_at: r.get(25)?,
+                micro_step_0: r.get(26)?,
+                prep_draft_md: r.get(27)?,
+                waiting_reason: r.get(28)?,
             })
         },
     )

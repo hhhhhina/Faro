@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, type Transition } from "motion/react";
+import type { LootRarity } from "../lib/api";
 
 export const SPRING_SNAPPY: Transition = {
   type: "spring",
@@ -565,5 +566,268 @@ export function SmoothCollapse({
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+const LOOT_PARTICLE_MAP: Record<
+  LootRarity,
+  ReadonlyArray<{ angle: number; dist: number; size: number; color: string; delay: number }>
+> = {
+  common: [
+    { angle: 0, dist: 24, size: 4, color: "var(--accent)", delay: 0 },
+    { angle: 45, dist: 20, size: 3.5, color: "#38bdf8", delay: 0.02 },
+    { angle: 90, dist: 24, size: 4, color: "var(--accent)", delay: 0.01 },
+    { angle: 135, dist: 19, size: 3, color: "#60a5fa", delay: 0.03 },
+    { angle: 180, dist: 24, size: 4, color: "var(--accent)", delay: 0 },
+    { angle: 225, dist: 20, size: 3.5, color: "#38bdf8", delay: 0.02 },
+    { angle: 270, dist: 24, size: 4, color: "var(--accent)", delay: 0.01 },
+    { angle: 315, dist: 19, size: 3, color: "#60a5fa", delay: 0.03 },
+  ],
+  rare: [
+    { angle: 0, dist: 34, size: 5, color: "#f59e0b", delay: 0 },
+    { angle: 30, dist: 28, size: 4, color: "#fde047", delay: 0.02 },
+    { angle: 60, dist: 35, size: 5, color: "#fbbf24", delay: 0.01 },
+    { angle: 90, dist: 30, size: 4.5, color: "#f59e0b", delay: 0.03 },
+    { angle: 120, dist: 36, size: 5, color: "#fde047", delay: 0.01 },
+    { angle: 150, dist: 28, size: 4, color: "#fb923c", delay: 0.02 },
+    { angle: 180, dist: 34, size: 5, color: "#f59e0b", delay: 0 },
+    { angle: 210, dist: 28, size: 4, color: "#fde047", delay: 0.02 },
+    { angle: 240, dist: 35, size: 5, color: "#fbbf24", delay: 0.01 },
+    { angle: 270, dist: 30, size: 4.5, color: "#f59e0b", delay: 0.03 },
+    { angle: 300, dist: 36, size: 5, color: "#fde047", delay: 0.01 },
+    { angle: 330, dist: 28, size: 4, color: "#fb923c", delay: 0.02 },
+  ],
+  epic: [
+    { angle: 0, dist: 44, size: 6, color: "#a855f7", delay: 0 },
+    { angle: 24, dist: 36, size: 4.5, color: "#ec4899", delay: 0.02 },
+    { angle: 48, dist: 46, size: 5.5, color: "#f59e0b", delay: 0.01 },
+    { angle: 72, dist: 38, size: 5, color: "#10b981", delay: 0.03 },
+    { angle: 96, dist: 44, size: 6, color: "#06b6d4", delay: 0.01 },
+    { angle: 120, dist: 36, size: 4.5, color: "#6366f1", delay: 0.02 },
+    { angle: 144, dist: 46, size: 5.5, color: "#ec4899", delay: 0 },
+    { angle: 168, dist: 38, size: 5, color: "#fde047", delay: 0.03 },
+    { angle: 192, dist: 44, size: 6, color: "#a855f7", delay: 0.01 },
+    { angle: 216, dist: 36, size: 4.5, color: "#10b981", delay: 0.02 },
+    { angle: 240, dist: 46, size: 5.5, color: "#f59e0b", delay: 0.01 },
+    { angle: 264, dist: 38, size: 5, color: "#38bdf8", delay: 0.03 },
+    { angle: 288, dist: 44, size: 6, color: "#ec4899", delay: 0 },
+    { angle: 312, dist: 36, size: 4.5, color: "#a855f7", delay: 0.02 },
+    { angle: 336, dist: 46, size: 5.5, color: "#fde047", delay: 0.01 },
+  ],
+};
+
+export interface TieredLootBurstProps {
+  /** Increment to play a one-shot 460-650ms SVG/Motion particle burst (0 idle GPU). */
+  burstKey: number;
+  rarity: LootRarity;
+}
+
+export function TieredLootBurst({ burstKey, rarity }: TieredLootBurstProps) {
+  const [activeKey, setActiveKey] = useState(0);
+  const durationMs = rarity === "epic" ? 650 : rarity === "rare" ? 560 : 460;
+
+  useEffect(() => {
+    if (burstKey <= 0) return;
+    setActiveKey(burstKey);
+    const timer = window.setTimeout(() => {
+      setActiveKey((cur) => (cur === burstKey ? 0 : cur));
+    }, durationMs);
+    return () => window.clearTimeout(timer);
+  }, [burstKey, durationMs]);
+
+  const particles = LOOT_PARTICLE_MAP[rarity];
+
+  return (
+    <AnimatePresence>
+      {activeKey > 0 && (
+        <span
+          key={activeKey}
+          aria-hidden="true"
+          data-testid="tiered-loot-burst"
+          data-rarity={rarity}
+          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-visible"
+        >
+          {/* Expanding ring(s) for Rare & Epic */}
+          {rarity !== "common" && (
+            <motion.span
+              initial={{ scale: 0.45, opacity: 0.9 }}
+              animate={{ scale: rarity === "epic" ? 2.5 : 2.05, opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: durationMs / 1000, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute h-10 w-10 rounded-full"
+              style={{
+                border:
+                  rarity === "epic"
+                    ? "2px solid #c084fc"
+                    : "2px solid #f59e0b",
+              }}
+            />
+          )}
+          {rarity === "rare" && (
+            <motion.span
+              initial={{ scale: 0.3, opacity: 0.75 }}
+              animate={{ scale: 1.65, opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{
+                duration: 0.48,
+                delay: 0.06,
+                ease: [0.16, 1, 0.3, 1],
+              }}
+              className="absolute h-9 w-9 rounded-full"
+              style={{ border: "1.5px solid #fde047" }}
+            />
+          )}
+          {rarity === "epic" && (
+            <motion.span
+              initial={{ scale: 0.3, opacity: 0.85, rotate: 0 }}
+              animate={{ scale: 2.1, opacity: 0, rotate: 90 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.62, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute h-10 w-10 rounded-lg"
+              style={{
+                border: "1.5px solid #f472b6",
+              }}
+            />
+          )}
+
+          {particles.map((p, idx) => {
+            const rad = (p.angle * Math.PI) / 180;
+            const tx = Math.cos(rad) * p.dist;
+            const ty = Math.sin(rad) * p.dist;
+            return (
+              <motion.span
+                key={`${rarity}-${idx}`}
+                initial={{ x: 0, y: 0, scale: 0.3, opacity: 1, rotate: 0 }}
+                animate={{
+                  x: tx,
+                  y: ty,
+                  scale: [0.5, 1.2, 0],
+                  opacity: [1, 0.95, 0],
+                  rotate: rarity === "epic" ? 135 : 45,
+                }}
+                exit={{ opacity: 0 }}
+                transition={{
+                  duration: (durationMs - 60) / 1000,
+                  delay: p.delay,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className="absolute"
+                style={{
+                  width: `${p.size}px`,
+                  height: `${p.size}px`,
+                  borderRadius: rarity === "epic" ? "2px" : "999px",
+                  backgroundColor: p.color,
+                }}
+              />
+            );
+          })}
+        </span>
+      )}
+    </AnimatePresence>
+  );
+}
+
+const SHIELD_SHARDS = [
+  { x: -16, y: -12, rot: -42 },
+  { x: 16, y: -10, rot: 38 },
+  { x: -12, y: 14, rot: -65 },
+  { x: 14, y: 12, rot: 54 },
+] as const;
+
+export interface ShieldCrackEffectProps {
+  cracked: boolean;
+  triggerKey: number;
+  size?: number;
+}
+
+export function ShieldCrackEffect({
+  cracked,
+  triggerKey,
+  size = 28,
+}: ShieldCrackEffectProps) {
+  const [shardKey, setShardKey] = useState(0);
+
+  useEffect(() => {
+    if (triggerKey <= 0) return;
+    setShardKey(triggerKey);
+    const timer = window.setTimeout(() => {
+      setShardKey((cur) => (cur === triggerKey ? 0 : cur));
+    }, 560);
+    return () => window.clearTimeout(timer);
+  }, [triggerKey]);
+
+  return (
+    <span
+      data-testid="boss-shield-icon"
+      data-cracked={cracked ? "true" : "false"}
+      className="relative inline-flex items-center justify-center"
+      style={{ width: `${size}px`, height: `${size}px` }}
+    >
+      <motion.svg
+        width={size}
+        height={size}
+        viewBox="0 0 28 28"
+        fill="none"
+        animate={cracked ? { scale: [1, 1.15, 1] } : { scale: 1 }}
+        transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+        aria-hidden="true"
+      >
+        <path
+          d="M14 2.5L23.5 6.2V13.4C23.5 19.1 19.4 23.6 14 25.5C8.6 23.6 4.5 19.1 4.5 13.4V6.2L14 2.5Z"
+          fill={cracked ? "rgba(16, 185, 129, 0.16)" : "rgba(244, 63, 94, 0.16)"}
+          stroke={cracked ? "#10b981" : "#f43f5e"}
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        {cracked ? (
+          <motion.path
+            d="M14 5L11.5 11.5L16.5 14L12.5 22.5"
+            stroke="#10b981"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            initial={{ pathLength: 0, opacity: 0 }}
+            animate={{ pathLength: 1, opacity: 1 }}
+            transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          />
+        ) : (
+          <path
+            d="M14 8V15M14 18.5H14.01"
+            stroke="#f43f5e"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        )}
+      </motion.svg>
+
+      <AnimatePresence>
+        {shardKey > 0 && (
+          <span
+            key={shardKey}
+            data-testid="shield-crack-shards"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-visible"
+          >
+            {SHIELD_SHARDS.map((shard, idx) => (
+              <motion.span
+                key={idx}
+                initial={{ x: 0, y: 0, opacity: 1, scale: 0.9, rotate: 0 }}
+                animate={{
+                  x: shard.x,
+                  y: shard.y,
+                  opacity: 0,
+                  scale: 0.25,
+                  rotate: shard.rot,
+                }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute h-2 w-1.5 rounded-[1px]"
+                style={{ backgroundColor: "#fb7185" }}
+              />
+            ))}
+          </span>
+        )}
+      </AnimatePresence>
+    </span>
   );
 }

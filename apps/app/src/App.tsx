@@ -3,11 +3,13 @@ import { MotionConfig, motion } from "motion/react";
 import {
   Calendar,
   CheckSquare,
+  Gift,
   Menu,
   SlidersHorizontal,
   Timer,
   X,
 } from "lucide-react";
+import faroIcon from "./assets/faro-icon.png";
 import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
 import {
   consumeAndroidPendingView,
@@ -15,9 +17,11 @@ import {
   rescheduleAndroidAlarms,
 } from "./lib/androidBridge";
 import { useAppStore } from "./stores/appStore";
+import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
+import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
 import { SPRING_SNAPPY } from "./components/MotionPrimitives";
 import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
 import { TaskListView } from "./components/TaskListView";
@@ -26,6 +30,7 @@ import { EisenhowerView } from "./components/EisenhowerView";
 import { UndoHistoryDrawer } from "./components/UndoHistoryDrawer";
 import { CalendarView } from "./components/calendar/CalendarView";
 import { PomodoroView } from "./components/PomodoroView";
+import { WishPoolView } from "./components/WishPoolView";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
 
 export function App() {
@@ -48,6 +53,9 @@ export function App() {
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
     void useAppStore.getState().refreshAll();
+    void useEconomyStore
+      .getState()
+      .refreshSummary(useAppStore.getState().todayDate);
     const unlistenFocus = initFocusSync();
 
     let active = true;
@@ -138,6 +146,9 @@ export function App() {
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
+      void useEconomyStore
+        .getState()
+        .refreshSummary(useAppStore.getState().todayDate);
       scheduleAndroidReschedule();
     })
       .then((fn) => {
@@ -211,6 +222,8 @@ export function App() {
             onSessionLogged={() => useAppStore.getState().bumpDataVersion()}
           />
         );
+      case "wishes":
+        return <WishPoolView />;
       default:
         return <TaskListView />;
     }
@@ -264,6 +277,14 @@ export function App() {
       onClick: () => void setActiveView({ key: "pomodoro" }),
     },
     {
+      id: "wishes",
+      label: "心愿",
+      icon: Gift,
+      active: activeView.key === "wishes",
+      visible: true,
+      onClick: () => void setActiveView({ key: "wishes" }),
+    },
+    {
       id: "settings",
       label: "设置",
       icon: SlidersHorizontal,
@@ -308,17 +329,17 @@ export function App() {
                 <Menu size={18} />
               </button>
               <div className="flex items-center gap-2">
-                <span
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  D
-                </span>
+                <img
+                  src={faroIcon}
+                  alt="Faro · 澄屿"
+                  draggable={false}
+                  className="h-5 w-5 shrink-0 rounded-md object-contain"
+                />
                 <span
                   className="text-sm font-semibold tracking-tight"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  DidaLike
+                  Faro · 澄屿
                 </span>
               </div>
               <button
@@ -409,6 +430,7 @@ export function App() {
 
         <UndoHistoryDrawer />
         <SettingsAppearanceModal />
+        <LootFeedbackOverlay />
       </div>
     </MotionConfig>
   );

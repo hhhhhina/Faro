@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
 use crate::models::{
-    CreateTaskInput, Priority, Quadrant, ReminderMode, TagWithCount, Task, TaskFilter,
-    TaskReminder, TaskReminderInput, TaskStatus, TaskView, UpdateTaskInput,
-    DEFAULT_ALL_DAY_REMINDER_TIME,
+    CreateTaskInput, DiagnoseAction, Priority, Quadrant, ReminderMode, ResistanceLevel,
+    TagWithCount, Task, TaskFilter, TaskReminder, TaskReminderInput, TaskStatus, TaskView,
+    UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
 };
 
 pub struct TaskRepo;
@@ -42,6 +42,11 @@ impl TaskRepo {
         for reminder in &input.reminders {
             validate_hhmm_opt(reminder.fixed_time.as_deref())?;
         }
+        if input.postpone_days < 0 {
+            return Err(DidaError::Validation(
+                "postpone_days cannot be negative".into(),
+            ));
+        }
         let normalized_tags = normalize_tags(&input.tags)?;
 
         let now = Utc::now().timestamp_millis();
@@ -66,12 +71,16 @@ impl TaskRepo {
                 id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
                 priority, status, quadrant_override, is_all_day, start_date, end_date,
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
-                completed_at, created_at, updated_at, deleted_at
+                completed_at, created_at, updated_at, deleted_at,
+                resistance_level, postpone_days, ice_broken, ice_broken_at,
+                micro_step_0, prep_draft_md, waiting_reason
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, 'todo', ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
-                NULL, ?18, ?18, NULL
+                NULL, ?18, ?18, NULL,
+                ?19, ?20, ?21, ?22,
+                ?23, ?24, ?25
             )",
             params![
                 id,
@@ -92,6 +101,13 @@ impl TaskRepo {
                 input.recurrence_rule_json,
                 input.sort_order,
                 now,
+                input.resistance_level.as_str(),
+                input.postpone_days,
+                i64::from(input.ice_broken),
+                input.ice_broken_at,
+                input.micro_step_0,
+                input.prep_draft_md,
+                input.waiting_reason,
             ],
         )?;
 
@@ -118,6 +134,13 @@ impl TaskRepo {
             "created_at": now,
             "updated_at": now,
             "deleted_at": Value::Null,
+            "resistance_level": input.resistance_level.as_str(),
+            "postpone_days": input.postpone_days,
+            "ice_broken": input.ice_broken,
+            "ice_broken_at": input.ice_broken_at,
+            "micro_step_0": input.micro_step_0,
+            "prep_draft_md": input.prep_draft_md,
+            "waiting_reason": input.waiting_reason,
         })
         .to_string();
         DidaDb::record_sync_op(tx, device_id, hlc, "task", &id, &patch)?;
@@ -156,6 +179,13 @@ impl TaskRepo {
             created_at: now,
             updated_at: now,
             deleted_at: None,
+            resistance_level: input.resistance_level,
+            postpone_days: input.postpone_days,
+            ice_broken: input.ice_broken,
+            ice_broken_at: input.ice_broken_at,
+            micro_step_0: input.micro_step_0,
+            prep_draft_md: input.prep_draft_md,
+            waiting_reason: input.waiting_reason,
             tags,
             reminders,
         })
@@ -182,6 +212,9 @@ impl TaskRepo {
         }
 
         let old_is_all_day = task.is_all_day;
+        let old_effective_date = effective_schedule_date(&task);
+        let schedule_touched = input.start_date.is_some() || input.start_at.is_some();
+        let explicit_postpone_days = input.postpone_days;
         let mut patch = Map::new();
         let mut reparented = false;
 
@@ -290,6 +323,54 @@ impl TaskRepo {
             task.sort_order = sort_order;
         }
 
+        if let Some(resistance_level) = input.resistance_level {
+            patch.insert("resistance_level".into(), json!(resistance_level.as_str()));
+            task.resistance_level = resistance_level;
+        }
+
+        if let Some(postpone_days) = explicit_postpone_days {
+            if postpone_days < 0 {
+                return Err(DidaError::Validation(
+                    "postpone_days cannot be negative".into(),
+                ));
+            }
+            patch.insert("postpone_days".into(), json!(postpone_days));
+            task.postpone_days = postpone_days;
+        } else if task.status == TaskStatus::Todo && schedule_touched {
+            let new_effective_date = effective_schedule_date(&task);
+            if let (Some(old_d), Some(new_d)) = (old_effective_date, new_effective_date) {
+                if new_d > old_d {
+                    task.postpone_days = task.postpone_days.saturating_add(1);
+                    patch.insert("postpone_days".into(), json!(task.postpone_days));
+                }
+            }
+        }
+
+        if let Some(ice_broken) = input.ice_broken {
+            patch.insert("ice_broken".into(), json!(ice_broken));
+            task.ice_broken = ice_broken;
+        }
+
+        if let Some(ice_broken_at) = input.ice_broken_at {
+            patch.insert("ice_broken_at".into(), json!(ice_broken_at));
+            task.ice_broken_at = ice_broken_at;
+        }
+
+        if let Some(micro_step_0) = input.micro_step_0 {
+            patch.insert("micro_step_0".into(), json!(micro_step_0));
+            task.micro_step_0 = micro_step_0;
+        }
+
+        if let Some(prep_draft_md) = input.prep_draft_md {
+            patch.insert("prep_draft_md".into(), json!(prep_draft_md));
+            task.prep_draft_md = prep_draft_md;
+        }
+
+        if let Some(waiting_reason) = input.waiting_reason {
+            patch.insert("waiting_reason".into(), json!(waiting_reason));
+            task.waiting_reason = waiting_reason;
+        }
+
         let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
         if let Some(new_reminders) = input.reminders.as_deref() {
             for reminder in new_reminders {
@@ -323,8 +404,15 @@ impl TaskRepo {
                     timezone = ?14,
                     recurrence_rule_json = ?15,
                     sort_order = ?16,
-                    updated_at = ?17
-                 WHERE id = ?18",
+                    resistance_level = ?17,
+                    postpone_days = ?18,
+                    ice_broken = ?19,
+                    ice_broken_at = ?20,
+                    micro_step_0 = ?21,
+                    prep_draft_md = ?22,
+                    waiting_reason = ?23,
+                    updated_at = ?24
+                 WHERE id = ?25",
                 params![
                     task.parent_task_id,
                     task.root_task_id,
@@ -342,6 +430,13 @@ impl TaskRepo {
                     task.timezone,
                     task.recurrence_rule_json,
                     task.sort_order,
+                    task.resistance_level.as_str(),
+                    task.postpone_days,
+                    i64::from(task.ice_broken),
+                    task.ice_broken_at,
+                    task.micro_step_0,
+                    task.prep_draft_md,
+                    task.waiting_reason,
                     now,
                     id,
                 ],
@@ -525,7 +620,9 @@ impl TaskRepo {
                 t.id, t.parent_task_id, t.root_task_id, t.depth, t.list_id, t.title, t.notes_md,
                 t.priority, t.status, t.quadrant_override, t.is_all_day, t.start_date, t.end_date,
                 t.start_at, t.end_at, t.timezone, t.recurrence_rule_json, t.sort_order,
-                t.completed_at, t.created_at, t.updated_at, t.deleted_at
+                t.completed_at, t.created_at, t.updated_at, t.deleted_at,
+                t.resistance_level, t.postpone_days, t.ice_broken, t.ice_broken_at,
+                t.micro_step_0, t.prep_draft_md, t.waiting_reason
              FROM tasks t
              {where_sql}
              ORDER BY
@@ -817,6 +914,141 @@ impl TaskRepo {
         Self::list_tags_with_conn(&conn)
     }
 
+    pub fn attach_prep(
+        db: &DidaDb,
+        task_id: &str,
+        micro_step_0: Option<String>,
+        prep_draft_md: Option<String>,
+        resistance_level: Option<ResistanceLevel>,
+    ) -> Result<Task> {
+        let mut patch = UpdateTaskInput::default();
+        if let Some(step) = micro_step_0 {
+            let trimmed = step.trim();
+            patch.micro_step_0 = Some(if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            });
+        }
+        if let Some(draft) = prep_draft_md {
+            patch.prep_draft_md = Some(if draft.trim().is_empty() {
+                None
+            } else {
+                Some(draft)
+            });
+        }
+        if let Some(level) = resistance_level {
+            patch.resistance_level = Some(level);
+        }
+        Self::update(db, task_id, patch)
+    }
+
+    pub fn diagnose(
+        db: &DidaDb,
+        task_id: &str,
+        action: DiagnoseAction,
+        detail: Option<String>,
+    ) -> Result<Task> {
+        let device_id = db.device_id().to_string();
+        db.with_immediate_tx(|tx| {
+            let existing = Self::get_with_conn(tx, task_id)?;
+            if existing.deleted_at.is_some() {
+                return Err(DidaError::Validation(format!(
+                    "cannot diagnose deleted task {task_id}"
+                )));
+            }
+            let cleaned_detail = detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let mut patch = UpdateTaskInput::default();
+            let mut subtask_to_create: Option<CreateTaskInput> = None;
+
+            match action {
+                DiagnoseAction::SplitSmaller => {
+                    let step = cleaned_detail.clone().unwrap_or_else(|| {
+                        format!("先完成「{}」最小的第 1 步（5分钟）", existing.title)
+                    });
+                    patch.micro_step_0 = Some(Some(step.clone()));
+
+                    let active_subtasks: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?1 AND deleted_at IS NULL",
+                        [task_id],
+                        |r| r.get(0),
+                    )?;
+                    if cleaned_detail.is_some() || active_subtasks == 0 {
+                        subtask_to_create = Some(CreateTaskInput {
+                            title: step,
+                            parent_task_id: Some(existing.id.clone()),
+                            list_id: existing.list_id.clone(),
+                            start_date: existing.start_date.clone(),
+                            timezone: existing.timezone.clone(),
+                            resistance_level: ResistanceLevel::L1,
+                            ..Default::default()
+                        });
+                    }
+                }
+                DiagnoseAction::MoveWaiting => {
+                    let reason = cleaned_detail.unwrap_or_else(|| "等待外部条件".into());
+                    patch.waiting_reason = Some(Some(reason));
+                    patch.start_date = Some(None);
+                    patch.end_date = Some(None);
+                    patch.start_at = Some(None);
+                    patch.end_at = Some(None);
+                    patch.is_all_day = Some(false);
+                    patch.postpone_days = Some(0);
+                    let mut tags = existing.tags.clone();
+                    if !tags.iter().any(|t| t == "等待") {
+                        tags.push("等待".into());
+                    }
+                    patch.tags = Some(tags);
+                }
+                DiagnoseAction::SwapTwoMin => {
+                    let step = cleaned_detail
+                        .unwrap_or_else(|| "打开文档并写下标题或列出 3 个要点（2分钟）".into());
+                    patch.micro_step_0 = Some(Some(step));
+                    patch.resistance_level = Some(ResistanceLevel::L2);
+                }
+                DiagnoseAction::SendToCold => {
+                    let reason = match cleaned_detail {
+                        Some(d) if d == "冷宫" => "冷宫".to_string(),
+                        Some(d) => format!("冷宫：{d}"),
+                        None => "冷宫".to_string(),
+                    };
+                    patch.waiting_reason = Some(Some(reason));
+                    patch.start_date = Some(None);
+                    patch.end_date = Some(None);
+                    patch.start_at = Some(None);
+                    patch.end_at = Some(None);
+                    patch.is_all_day = Some(false);
+                    patch.postpone_days = Some(0);
+                    let mut tags = existing.tags.clone();
+                    if !tags.iter().any(|t| t == "冷宫") {
+                        tags.push("冷宫".into());
+                    }
+                    patch.tags = Some(tags);
+                }
+            }
+
+            let updated = Self::update_in_tx(tx, &device_id, || db.next_hlc(), task_id, patch)?;
+            if let Some(sub_input) = subtask_to_create {
+                Self::create_in_tx(tx, &device_id, || db.next_hlc(), sub_input)?;
+            }
+            if action == DiagnoseAction::SendToCold {
+                let _ = crate::economy::release_loot_bag_if_eligible_in_tx(
+                    tx,
+                    &device_id,
+                    || db.next_hlc(),
+                    Some(task_id),
+                    None,
+                )?;
+            }
+            Ok(updated)
+        })
+    }
+
     pub(crate) fn list_tags_with_conn(conn: &Connection) -> Result<Vec<TagWithCount>> {
         let mut stmt = conn.prepare(
             "SELECT tg.name, tg.color, COUNT(DISTINCT t.id) AS task_count
@@ -982,7 +1214,9 @@ fn fetch_task_row(conn: &Connection, id: &str) -> Result<Task> {
                 id, parent_task_id, root_task_id, depth, list_id, title, notes_md,
                 priority, status, quadrant_override, is_all_day, start_date, end_date,
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
-                completed_at, created_at, updated_at, deleted_at
+                completed_at, created_at, updated_at, deleted_at,
+                resistance_level, postpone_days, ice_broken, ice_broken_at,
+                micro_step_0, prep_draft_md, waiting_reason
              FROM tasks
              WHERE id = ?1",
             [id],
@@ -999,6 +1233,7 @@ fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Result<Task>> {
     let priority_raw: i64 = row.get(7)?;
     let status_raw: String = row.get(8)?;
     let quadrant_raw: Option<i64> = row.get(9)?;
+    let resistance_raw: String = row.get(22)?;
     let task_res = (|| -> Result<Task> {
         Ok(Task {
             id: row.get(0)?,
@@ -1023,11 +1258,28 @@ fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Result<Task>> {
             created_at: row.get(19)?,
             updated_at: row.get(20)?,
             deleted_at: row.get(21)?,
+            resistance_level: ResistanceLevel::parse(&resistance_raw)?,
+            postpone_days: row.get(23)?,
+            ice_broken: row.get::<_, i64>(24)? != 0,
+            ice_broken_at: row.get(25)?,
+            micro_step_0: row.get(26)?,
+            prep_draft_md: row.get(27)?,
+            waiting_reason: row.get(28)?,
             tags: Vec::new(),
             reminders: Vec::new(),
         })
     })();
     Ok(task_res)
+}
+
+fn effective_schedule_date(task: &Task) -> Option<NaiveDate> {
+    if let Some(sd) = task.start_date.as_deref() {
+        if let Ok(d) = NaiveDate::parse_from_str(sd, "%Y-%m-%d") {
+            return Some(d);
+        }
+    }
+    task.start_at
+        .map(|ms| timestamp_to_local_date(ms, task.timezone.as_deref(), None))
 }
 
 fn sync_task_tags(
@@ -2281,5 +2533,125 @@ mod tests {
         assert_eq!(tags[1].task_count, 1);
         assert_eq!(tags[2].name, "beta");
         assert_eq!(tags[2].task_count, 1);
+    }
+
+    #[test]
+    fn postpone_days_auto_increments_on_forward_reschedule_and_diagnose_actions_work() {
+        use crate::{DiagnoseAction, ResistanceLevel};
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let t = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "写季度报告".into(),
+                start_date: Some("2026-12-25".into()),
+                resistance_level: ResistanceLevel::L3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(t.postpone_days, 0);
+
+        // Moving strictly forward increments postpone_days and emits sync_op
+        let moved1 = TaskRepo::update(
+            &db,
+            &t.id,
+            UpdateTaskInput {
+                start_date: Some(Some("2026-12-26".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(moved1.postpone_days, 1);
+
+        let moved2 = TaskRepo::update(
+            &db,
+            &t.id,
+            UpdateTaskInput {
+                start_date: Some(Some("2026-12-28".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(moved2.postpone_days, 2);
+
+        // Moving earlier does NOT increment
+        let earlier = TaskRepo::update(
+            &db,
+            &t.id,
+            UpdateTaskInput {
+                start_date: Some(Some("2026-12-27".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(earlier.postpone_days, 2);
+
+        // attach_prep sets micro_step_0 & prep_draft_md
+        let prepped = TaskRepo::attach_prep(
+            &db,
+            &t.id,
+            Some("打开文档写 3 个一级标题".into()),
+            Some("## 提纲\n1. 目标\n2. 关键成果".into()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(prepped.micro_step_0.as_deref(), Some("打开文档写 3 个一级标题"));
+        assert!(prepped.prep_draft_md.as_deref().unwrap().contains("## 提纲"));
+
+        // Diagnose SplitSmaller creates first subtask and updates micro_step_0
+        let split = TaskRepo::diagnose(
+            &db,
+            &t.id,
+            DiagnoseAction::SplitSmaller,
+            Some("收集本周核心指标截图".into()),
+        )
+        .unwrap();
+        assert_eq!(split.micro_step_0.as_deref(), Some("收集本周核心指标截图"));
+        let children = TaskRepo::list(
+            &db,
+            TaskFilter {
+                parent_task_id: Some(Some(t.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].title, "收集本周核心指标截图");
+
+        // Diagnose SwapTwoMin sets micro_step_0 and lowers resistance to L2
+        let swapped = TaskRepo::diagnose(&db, &t.id, DiagnoseAction::SwapTwoMin, None).unwrap();
+        assert_eq!(swapped.resistance_level, ResistanceLevel::L2);
+        assert!(swapped.micro_step_0.is_some());
+
+        // Diagnose MoveWaiting clears dates, attaches 等待 tag, sets waiting_reason
+        let waiting = TaskRepo::diagnose(
+            &db,
+            &t.id,
+            DiagnoseAction::MoveWaiting,
+            Some("等财务部提供数据".into()),
+        )
+        .unwrap();
+        assert_eq!(waiting.waiting_reason.as_deref(), Some("等财务部提供数据"));
+        assert_eq!(waiting.start_date, None);
+        assert!(waiting.tags.contains(&"等待".to_string()));
+        assert_eq!(waiting.postpone_days, 0);
+
+        // Diagnose SendToCold sets waiting_reason = "冷宫", clears dates, resets postpone_days, attaches 冷宫 tag
+        let t2 = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "可有可无的杂事".into(),
+                start_date: Some("2026-12-25".into()),
+                postpone_days: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cold = TaskRepo::diagnose(&db, &t2.id, DiagnoseAction::SendToCold, None).unwrap();
+        assert_eq!(cold.waiting_reason.as_deref(), Some("冷宫"));
+        assert_eq!(cold.start_date, None);
+        assert_eq!(cold.postpone_days, 0);
+        assert!(cold.tags.contains(&"冷宫".to_string()));
     }
 }

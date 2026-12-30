@@ -198,6 +198,7 @@ pub fn import_ticktick_csv(
                 sort_order: row.sort_order,
                 tags: row.tags.clone(),
                 reminders: Vec::new(),
+                ..Default::default()
             };
             let created = TaskRepo::create_in_tx(tx, &device_id, &mut alloc_hlc, input)?;
             if row.status == TaskStatus::Done {

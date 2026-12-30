@@ -138,6 +138,7 @@ pub fn import_ics(
                     sort_order: 0,
                     tags: item.tags.clone(),
                     reminders: Vec::new(),
+                    ..Default::default()
                 },
             )?;
             if item.status == TaskStatus::Done {

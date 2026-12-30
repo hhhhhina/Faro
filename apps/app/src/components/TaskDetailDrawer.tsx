@@ -14,17 +14,23 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Shield,
+  ShieldCheck,
+  Sparkles,
   Tag,
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  Quadrant,
-  RecurrenceRule,
-  ReminderMode,
-  Task,
-  TaskReminderInput,
-  UpdateTaskInput,
+import {
+  api,
+  type DiagnoseAction,
+  type Quadrant,
+  type RecurrenceRule,
+  type ReminderMode,
+  type ResistanceLevel,
+  type Task,
+  type TaskReminderInput,
+  type UpdateTaskInput,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
 import { AnimatedCheckbox, SPRING_SMOOTH } from "./MotionPrimitives";
@@ -33,6 +39,7 @@ import {
   CustomRecurrencePicker,
   parseRecurrenceRule,
 } from "./CustomRecurrencePicker";
+import { SingleStepTunnelModal } from "./SingleStepTunnelModal";
 import {
   addDays,
   diffDays,
@@ -62,6 +69,27 @@ const OFFSET_PRESETS = [
   { value: -30, label: "提前 30 分钟" },
   { value: -60, label: "提前 1 小时" },
   { value: -1440, label: "提前 1 天" },
+];
+
+const RESISTANCE_CHOICES: ReadonlyArray<{
+  value: ResistanceLevel;
+  label: string;
+  color: string;
+  bg: string;
+}> = [
+  { value: "l1", label: "L1 顺手", color: "var(--text-secondary)", bg: "var(--bg-hover)" },
+  { value: "l2", label: "L2 精英", color: "#d97706", bg: "rgba(245, 158, 11, 0.14)" },
+  { value: "l3", label: "L3 Boss", color: "#e11d48", bg: "rgba(244, 63, 94, 0.14)" },
+];
+
+const DRAWER_DIAGNOSE_ACTIONS: ReadonlyArray<{
+  action: DiagnoseAction;
+  label: string;
+}> = [
+  { action: "split_smaller", label: "拆成小步" },
+  { action: "move_waiting", label: "移等待区" },
+  { action: "swap_2min", label: "换 2 分钟" },
+  { action: "send_to_cold", label: "进冷宫" },
 ];
 
 const MARKDOWN_CHECKLIST_RE = /^- \[( |x|X)\]\s+(.*)$/;
@@ -306,6 +334,8 @@ export function TaskDetailDrawer() {
   const completeTask = useAppStore((s) => s.completeTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const restoreTask = useAppStore((s) => s.restoreTask);
+  const syncTaskInStore = useAppStore((s) => s.syncTaskInStore);
+  const refreshAll = useAppStore((s) => s.refreshAll);
 
   const task: Task | null = useMemo(() => {
     if (!selectedTaskId) return null;
@@ -327,6 +357,11 @@ export function TaskDetailDrawer() {
   const [saveState, setSaveState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [promotingTodos, setPromotingTodos] = useState(false);
+  const [microStepDraft, setMicroStepDraft] = useState("");
+  const [prepDraftMd, setPrepDraftMd] = useState("");
+  const [scouting, setScouting] = useState(false);
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [tunnelOpen, setTunnelOpen] = useState(false);
   const subtaskInputRef = useRef<HTMLInputElement>(null);
   const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
   const promotingTaskIdRef = useRef<string | null>(null);
@@ -341,6 +376,8 @@ export function TaskDetailDrawer() {
     }
     setStartTimeDraft(formatEpochToHHMM(task.start_at));
     setEndTimeDraft(formatEpochToHHMM(task.end_at));
+    setMicroStepDraft(task.micro_step_0 ?? "");
+    setPrepDraftMd(task.prep_draft_md ?? "");
     setSaveState(null);
     setError(null);
   }, [task?.id, task?.updated_at]);
@@ -405,6 +442,71 @@ export function TaskDetailDrawer() {
     if (!task || promotingTaskIdRef.current === task.id) return;
     if (notesDraft !== task.notes_md) {
       await patchTask({ notes_md: notesDraft });
+    }
+  }
+
+  async function handlePrepBlur() {
+    if (!task || isDeleted) return;
+    const nextStep = microStepDraft.trim() || null;
+    const nextDraft = prepDraftMd.trim() || null;
+    if (nextStep === (task.micro_step_0 ?? null) && nextDraft === (task.prep_draft_md ?? null)) {
+      return;
+    }
+    setError(null);
+    try {
+      if (typeof api.taskAttachPrep === "function") {
+        const updated = await api.taskAttachPrep(
+          task.id,
+          microStepDraft.trim(),
+          prepDraftMd.trim(),
+          task.resistance_level ?? null,
+        );
+        syncTaskInStore(updated);
+      } else {
+        await patchTask({ micro_step_0: nextStep, prep_draft_md: nextDraft });
+      }
+      setSaveState("已保存");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDrawerScout() {
+    if (!task || isDeleted || scouting || typeof api.aiScoutTask !== "function") return;
+    setScouting(true);
+    setError(null);
+    try {
+      const scout = await api.aiScoutTask(task.id, true);
+      setMicroStepDraft(scout.micro_step_0);
+      setPrepDraftMd(scout.prep_draft_md);
+      syncTaskInStore({
+        ...task,
+        micro_step_0: scout.micro_step_0,
+        prep_draft_md: scout.prep_draft_md,
+        resistance_level: scout.suggested_resistance,
+      });
+      setSaveState(scout.used_ai ? "AI 已破盾" : "离线已破盾");
+      void refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScouting(false);
+    }
+  }
+
+  async function handleDrawerDiagnose(action: DiagnoseAction) {
+    if (!task || isDeleted || diagnosing || typeof api.taskDiagnose !== "function") return;
+    setDiagnosing(true);
+    setError(null);
+    try {
+      const updated = await api.taskDiagnose(task.id, action);
+      syncTaskInStore(updated);
+      setSaveState("已应用诊断");
+      void refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiagnosing(false);
     }
   }
 
@@ -807,6 +909,144 @@ export function TaskDetailDrawer() {
               ))}
             </select>
           </div>
+        </section>
+
+        {/* M5 Anti-Procrastination & Icebreaker Section */}
+        <section
+          data-testid="drawer-m5-section"
+          className="space-y-2.5 pt-4"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              className="flex items-center gap-1.5 text-xs font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {task.ice_broken ? (
+                <ShieldCheck size={13} style={{ color: "#10b981" }} />
+              ) : (
+                <Shield size={13} style={{ color: "var(--accent)" }} />
+              )}
+              抗拒度与破冰准备
+            </h3>
+
+            {!isDeleted && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={scouting}
+                  onClick={() => void handleDrawerScout()}
+                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold text-white disabled:opacity-45"
+                  style={{
+                    background: "linear-gradient(135deg, var(--accent), #8b5cf6)",
+                  }}
+                >
+                  <Sparkles size={10} />
+                  {scouting ? "侦察中..." : "AI 侦察破盾"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTunnelOpen(true)}
+                  className="dida-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    backgroundColor: "var(--bg-elevated)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  单步隧道
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {RESISTANCE_CHOICES.map((opt) => {
+              const active = (task.resistance_level ?? "l1") === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isDeleted}
+                  aria-pressed={active}
+                  onClick={() => void patchTask({ resistance_level: opt.value })}
+                  className="dida-transition rounded-lg border py-1 text-[11px] font-semibold disabled:opacity-45"
+                  style={{
+                    borderColor: active ? opt.color : "var(--border-subtle)",
+                    backgroundColor: active ? opt.bg : "var(--bg-elevated)",
+                    color: active ? opt.color : "var(--text-secondary)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <label
+              className="block text-[0.6875rem]"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              第 0 步破盾微动作
+            </label>
+            <input
+              type="text"
+              disabled={isDeleted}
+              value={microStepDraft}
+              onChange={(e) => setMicroStepDraft(e.target.value)}
+              onBlur={() => void handlePrepBlur()}
+              placeholder="例如：打开空白文档写下 3 行标题（5 分钟）"
+              className="control-surface w-full px-2.5 py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              className="block text-[0.6875rem]"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              预备草稿 Markdown（前 30% 削血提纲）
+            </label>
+            <textarea
+              rows={3}
+              disabled={isDeleted}
+              value={prepDraftMd}
+              onChange={(e) => setPrepDraftMd(e.target.value)}
+              onBlur={() => void handlePrepBlur()}
+              placeholder="由 AI 侦察或外部 Agent 预填的启动草稿..."
+              className="control-surface w-full resize-y px-2.5 py-1.5 font-mono text-[11px] leading-relaxed"
+            />
+          </div>
+
+          {!isDeleted && (
+            <div className="space-y-1">
+              <span
+                className="block text-[0.6875rem]"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                4 选 1 零愧疚诊断
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {DRAWER_DIAGNOSE_ACTIONS.map((item) => (
+                  <button
+                    key={item.action}
+                    type="button"
+                    disabled={diagnosing}
+                    onClick={() => void handleDrawerDiagnose(item.action)}
+                    className="dida-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Schedule & timeblock */}
@@ -1348,6 +1588,10 @@ export function TaskDetailDrawer() {
           </div>
         </section>
       </div>
+          <SingleStepTunnelModal
+            task={tunnelOpen ? task : null}
+            onClose={() => setTunnelOpen(false)}
+          />
         </motion.aside>
       )}
     </AnimatePresence>

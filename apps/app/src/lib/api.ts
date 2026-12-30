@@ -11,6 +11,20 @@ export type Quadrant =
   | "q3_not_important_urgent"
   | "q4_neither";
 
+export type ResistanceLevel = "l1" | "l2" | "l3";
+export type DiagnoseAction =
+  | "split_smaller"
+  | "move_waiting"
+  | "swap_2min"
+  | "swap_two_min"
+  | "send_to_cold";
+
+export type WishTier = "t1" | "t2" | "t3";
+export type WishStatus = "active" | "locked_t3" | "redeemed" | "archived";
+export type LootRarity = "common" | "rare" | "epic";
+export type BrainDumpStatus = "pending" | "processed" | "dismissed";
+export type AiProviderPreset = "deepseek" | "siliconflow" | "ollama" | "custom";
+
 export interface ListFolder {
   id: string;
   name: string;
@@ -109,6 +123,13 @@ export interface Task {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+  resistance_level?: ResistanceLevel;
+  postpone_days?: number;
+  ice_broken?: boolean;
+  ice_broken_at?: number | null;
+  micro_step_0?: string | null;
+  prep_draft_md?: string | null;
+  waiting_reason?: string | null;
   tags: string[];
   reminders: TaskReminder[];
 }
@@ -128,6 +149,10 @@ export interface CreateTaskInput {
   timezone?: string | null;
   recurrence_rule_json?: string | null;
   sort_order?: number;
+  resistance_level?: ResistanceLevel;
+  micro_step_0?: string | null;
+  prep_draft_md?: string | null;
+  waiting_reason?: string | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
@@ -152,6 +177,13 @@ export interface UpdateTaskInput {
   timezone?: string | null;
   recurrence_rule_json?: string | null;
   sort_order?: number;
+  resistance_level?: ResistanceLevel;
+  postpone_days?: number;
+  ice_broken?: boolean;
+  ice_broken_at?: number | null;
+  micro_step_0?: string | null;
+  prep_draft_md?: string | null;
+  waiting_reason?: string | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
@@ -550,6 +582,199 @@ export interface LanClientSyncResult {
   pulled_ops: number;
   applied_ops: number;
   latest_host_seq: number;
+}
+
+export interface Wish {
+  id: string;
+  tier: WishTier;
+  title: string;
+  cost: number;
+  status: WishStatus;
+  action_url: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface CreateWishInput {
+  tier: WishTier;
+  title: string;
+  cost: number;
+  action_url?: string | null;
+}
+
+export interface UpdateWishInput {
+  tier?: WishTier;
+  title?: string;
+  cost?: number;
+  status?: WishStatus;
+  action_url?: string | null;
+}
+
+export interface LedgerEntry {
+  id: string;
+  task_id: string | null;
+  wish_id: string | null;
+  kind: string;
+  rarity: LootRarity;
+  spend_delta: number;
+  dream_delta: number;
+  pending_hold: number;
+  note: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface EconomySummary {
+  spend_balance: number;
+  dream_balance: number;
+  pending_hold_balance: number;
+  wip_open_count: number;
+  wip_overloaded: boolean;
+  today_combo_count: number;
+  today_l1_quick_count: number;
+  locked_t3_wish: Wish | null;
+  t3_progress_pct: number;
+}
+
+export interface LootDropResult {
+  entry: LedgerEntry;
+  released_entry: LedgerEntry | null;
+  rarity: LootRarity;
+  spend_awarded: number;
+  dream_awarded: number;
+  held_in_bag: number;
+  released_from_bag: number;
+  combo_count: number;
+  wip_overloaded: boolean;
+  summary: EconomySummary;
+}
+
+export interface WishRedeemResult {
+  wish: Wish;
+  entry: LedgerEntry;
+  summary: EconomySummary;
+}
+
+export interface AgentMemory {
+  id: string;
+  topic: string;
+  summary: string;
+  source_agent: string;
+  muted: boolean;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface MemoryUpdateInput {
+  topic?: string;
+  summary?: string;
+  muted?: boolean;
+}
+
+export interface BrainDumpItem {
+  id: string;
+  raw_text: string;
+  source: string;
+  status: BrainDumpStatus;
+  result_task_ids: string[];
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface BrainDumpResolveResult {
+  dump: BrainDumpItem;
+  tasks: Task[];
+  batch_id: string | null;
+  already_processed: boolean;
+}
+
+export interface ObjectiveFacts {
+  avg_focus_minutes_per_session: number;
+  total_focus_minutes_7d: number;
+  completed_tasks_7d: number;
+  top_postponed_tags: Array<[string, number]>;
+  peak_icebreaker_hour: number | null;
+  resistance_distribution_7d: { l1: number; l2: number; l3: number };
+}
+
+export interface BriefTaskItem {
+  id: string;
+  title: string;
+  priority: Priority;
+  resistance_level?: ResistanceLevel;
+  postpone_days?: number;
+  ice_broken?: boolean;
+  start_date: string | null;
+  micro_step_0?: string | null;
+  has_prep_draft?: boolean;
+  waiting_reason?: string | null;
+  tags: string[];
+}
+
+export interface FocusBrief {
+  date: string;
+  brief_text: string;
+  focus_tasks: BriefTaskItem[];
+  stuck_tasks: BriefTaskItem[];
+  pending_dumps_count: number;
+  pending_dumps: BrainDumpItem[];
+  facts: ObjectiveFacts;
+  active_memories: AgentMemory[];
+  economy: EconomySummary;
+}
+
+export interface McpPublicConfig {
+  enabled: boolean;
+  has_read_token: boolean;
+  has_read_write_token: boolean;
+  read_token_masked: string;
+  read_write_token_masked: string;
+  read_token: string | null;
+  read_write_token: string | null;
+  webhook_url: string | null;
+}
+
+export interface McpConfigSaveInput {
+  enabled: boolean;
+  rotateReadToken?: boolean;
+  rotateReadWriteToken?: boolean;
+  webhookUrl?: string | null;
+}
+
+export interface AiProviderPublicConfig {
+  enabled: boolean;
+  preset: AiProviderPreset;
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+}
+
+export interface AiProviderSaveInput {
+  enabled: boolean;
+  preset: AiProviderPreset;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface AiScoutResult {
+  micro_step_0: string;
+  prep_draft_md: string;
+  suggested_resistance: ResistanceLevel;
+  used_ai: boolean;
+}
+
+export interface AiDumpCandidate {
+  title: string;
+  resistance_level: ResistanceLevel;
+  start_date: string | null;
+  tags: string[];
+  micro_step_0: string | null;
 }
 
 export type MonthlyMode =
@@ -1050,4 +1275,136 @@ export const api = {
   syncLanUnpair: (): Promise<boolean> => invoke<boolean>("sync_lan_unpair"),
   syncLanSyncNow: (): Promise<LanClientSyncResult> =>
     invoke<LanClientSyncResult>("sync_lan_sync_now"),
+
+  // M5 Economy, Wish Pool, Icebreaker & Diagnosis
+  economySummary: (todayDate: string): Promise<EconomySummary> =>
+    invoke<EconomySummary>("economy_summary", { todayDate }),
+  economyLedgerList: (limit?: number): Promise<LedgerEntry[]> =>
+    invoke<LedgerEntry[]>("economy_ledger_list", { limit }),
+  economyClaimIcebreaker: (
+    taskId: string,
+    todayDate: string,
+  ): Promise<LootDropResult> =>
+    invoke<LootDropResult>("economy_claim_icebreaker", { taskId, todayDate }),
+  economyClaimTaskCompletion: (
+    taskId: string,
+    todayDate: string,
+  ): Promise<LootDropResult> =>
+    invoke<LootDropResult>("economy_claim_task_completion", {
+      taskId,
+      todayDate,
+    }),
+
+  wishList: (includeArchived?: boolean): Promise<Wish[]> =>
+    invoke<Wish[]>("wish_list", { includeArchived }),
+  wishCreate: (input: CreateWishInput): Promise<Wish> =>
+    invoke<Wish>("wish_create", {
+      input: {
+        tier: input.tier,
+        title: input.title,
+        cost: input.cost,
+        action_url: input.action_url ?? null,
+      },
+    }),
+  wishUpdate: (id: string, input: UpdateWishInput): Promise<Wish> =>
+    invoke<Wish>("wish_update", { id, input: stripUndefined(input) }),
+  wishDelete: (id: string): Promise<void> => invoke<void>("wish_delete", { id }),
+  wishLockT3: (id: string): Promise<Wish> =>
+    invoke<Wish>("wish_lock_t3", { id }),
+  wishRedeem: (id: string, todayDate: string): Promise<WishRedeemResult> =>
+    invoke<WishRedeemResult>("wish_redeem", { id, todayDate }),
+
+  taskAttachPrep: (
+    taskId: string,
+    microStep0?: string | null,
+    prepDraftMd?: string | null,
+    resistanceLevel?: ResistanceLevel | null,
+  ): Promise<Task> =>
+    invoke<Task>("task_attach_prep", {
+      taskId,
+      microStep0: microStep0 ?? null,
+      prepDraftMd: prepDraftMd ?? null,
+      resistanceLevel: resistanceLevel ?? null,
+    }),
+  taskDiagnose: (
+    taskId: string,
+    action: DiagnoseAction,
+    detail?: string | null,
+  ): Promise<Task> =>
+    invoke<Task>("task_diagnose", {
+      taskId,
+      action: action === "swap_2min" ? "swap_two_min" : action,
+      detail: detail ?? null,
+    }),
+  reminderStartIcebreaker: (
+    fireKey: string,
+    taskId: string,
+    occurrenceKey: string,
+    reminderId: string,
+    title: string,
+  ): Promise<FocusRuntimeSnapshot> =>
+    invoke<FocusRuntimeSnapshot>("reminder_start_icebreaker", {
+      fireKey,
+      taskId,
+      occurrenceKey,
+      reminderId,
+      title,
+    }),
+
+  // M6 Memory, Brain Dump, BYOA MCP & Optional Single-Shot AI
+  memoryFocusBrief: (todayDate: string): Promise<FocusBrief> =>
+    invoke<FocusBrief>("memory_focus_brief", { todayDate }),
+  memoryList: (includeMuted?: boolean): Promise<AgentMemory[]> =>
+    invoke<AgentMemory[]>("memory_list", { includeMuted }),
+  memoryUpsert: (
+    topic: string,
+    summary: string,
+    sourceAgent?: string,
+  ): Promise<AgentMemory> =>
+    invoke<AgentMemory>("memory_upsert", { topic, summary, sourceAgent }),
+  memoryUpdate: (id: string, patch: MemoryUpdateInput): Promise<AgentMemory> =>
+    invoke<AgentMemory>("memory_update", { id, ...stripUndefined(patch) }),
+  memoryDelete: (id: string): Promise<void> =>
+    invoke<void>("memory_delete", { id }),
+
+  brainDumpAdd: (rawText: string, source?: string): Promise<BrainDumpItem> =>
+    invoke<BrainDumpItem>("brain_dump_add", { rawText, source }),
+  brainDumpList: (status?: BrainDumpStatus): Promise<BrainDumpItem[]> =>
+    invoke<BrainDumpItem[]>("brain_dump_list", { status }),
+  brainDumpResolve: (
+    id: string,
+    tasks: CreateTaskInput[],
+    todayDate: string,
+  ): Promise<BrainDumpResolveResult> =>
+    invoke<BrainDumpResolveResult>("brain_dump_resolve", {
+      id,
+      tasks: tasks.map(buildCreateTaskInput),
+      todayDate,
+    }),
+  brainDumpDismiss: (id: string): Promise<BrainDumpItem> =>
+    invoke<BrainDumpItem>("brain_dump_dismiss", { id }),
+
+  mcpConfigGet: (revealTokens?: boolean): Promise<McpPublicConfig> =>
+    invoke<McpPublicConfig>("mcp_config_get", { revealTokens }),
+  mcpConfigSave: (input: McpConfigSaveInput): Promise<McpPublicConfig> =>
+    invoke<McpPublicConfig>("mcp_config_save", { ...stripUndefined(input) }),
+
+  aiProviderGet: (): Promise<AiProviderPublicConfig> =>
+    invoke<AiProviderPublicConfig>("ai_provider_get"),
+  aiProviderSave: (
+    input: AiProviderSaveInput,
+  ): Promise<AiProviderPublicConfig> =>
+    invoke<AiProviderPublicConfig>("ai_provider_save", {
+      ...stripUndefined(input),
+    }),
+  aiScoutTask: (
+    taskId: string,
+    applyToTask?: boolean,
+  ): Promise<AiScoutResult> =>
+    invoke<AiScoutResult>("ai_scout_task", { taskId, applyToTask }),
+  aiOrganizeBrainDump: (
+    dumpId: string,
+    todayDate: string,
+  ): Promise<AiDumpCandidate[]> =>
+    invoke<AiDumpCandidate[]>("ai_organize_brain_dump", { dumpId, todayDate }),
 };

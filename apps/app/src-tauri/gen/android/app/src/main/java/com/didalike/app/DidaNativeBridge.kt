@@ -92,6 +92,22 @@ data class LanClientStatus(
     val hostAddr: String?,
 )
 
+data class WishSummarySnapshot(
+    val spendBalance: Long,
+    val dreamBalance: Long,
+    val pendingHoldBalance: Long,
+    val wipOpenCount: Int,
+    val wipOverloaded: Boolean,
+    val t3ProgressPct: Int,
+    val lockedT3Title: String?,
+)
+
+data class WipStatusSnapshot(
+    val wipOpenCount: Int,
+    val wipOverloaded: Boolean,
+    val pendingHoldBalance: Long,
+)
+
 object DidaNativeBridge {
     private const val TAG = "DidaNativeBridge"
 
@@ -154,7 +170,7 @@ object DidaNativeBridge {
         return fmt.format(Date())
     }
 
-    // All 16 JNI symbols matching crates/dida-ffi/src/lib.rs exactly.
+    // All 20 JNI symbols matching crates/dida-ffi/src/lib.rs exactly.
     @JvmStatic external fun nativeInit(dbPath: String): String
     @JvmStatic external fun nativeListUpcomingReminders(dbPath: String, horizonMs: Long, tz: String): String
     @JvmStatic external fun nativeMarkReminderFired(dbPath: String, fireKey: String, taskId: String, occKey: String, reminderId: String, firedAtMs: Long): String
@@ -171,6 +187,10 @@ object DidaNativeBridge {
     @JvmStatic external fun nativeSetDeviceReminderPolicy(dbPath: String, policy: String): String
     @JvmStatic external fun nativeLanSyncOnce(dbPath: String): String
     @JvmStatic external fun nativeGetLanClientStatus(dbPath: String): String
+    @JvmStatic external fun nativeGetWishSummaryJson(dbPath: String, todayDate: String): String
+    @JvmStatic external fun nativeStartIcebreaker5m(dbPath: String, taskId: String, title: String): String
+    @JvmStatic external fun nativeDiagnoseTask(dbPath: String, taskId: String, action: String, detail: String): String
+    @JvmStatic external fun nativeGetWipStatus(dbPath: String, todayDate: String): String
 
     private inline fun callJsonData(block: () -> String): JSONObject? {
         if (!ensureLoaded()) {
@@ -470,6 +490,56 @@ object DidaNativeBridge {
             paired = data.optBoolean("paired", false),
             hostDeviceId = data.optStringOrNull("host_device_id"),
             hostAddr = data.optStringOrNull("host_addr"),
+        )
+    }
+
+    fun getWishSummary(
+        context: Context,
+        todayDate: String = todayDateString(),
+    ): WishSummarySnapshot? {
+        val dbPath = resolveDbPath(context)
+        val data = callJsonData { nativeGetWishSummaryJson(dbPath, todayDate) } ?: return null
+        val lockedObj = data.optJSONObject("locked_t3_wish")
+        return WishSummarySnapshot(
+            spendBalance = data.optLong("spend_balance", 0L),
+            dreamBalance = data.optLong("dream_balance", 0L),
+            pendingHoldBalance = data.optLong("pending_hold_balance", 0L),
+            wipOpenCount = data.optInt("wip_open_count", 0),
+            wipOverloaded = data.optBoolean("wip_overloaded", false),
+            t3ProgressPct = data.optInt("t3_progress_pct", 0),
+            lockedT3Title = lockedObj?.optStringOrNull("title"),
+        )
+    }
+
+    fun startIcebreaker5m(
+        context: Context,
+        taskId: String,
+        title: String,
+    ): Boolean {
+        val dbPath = resolveDbPath(context)
+        return callJsonData { nativeStartIcebreaker5m(dbPath, taskId, title) } != null
+    }
+
+    fun diagnoseTask(
+        context: Context,
+        taskId: String,
+        action: String,
+        detail: String = "",
+    ): Boolean {
+        val dbPath = resolveDbPath(context)
+        return callJsonData { nativeDiagnoseTask(dbPath, taskId, action, detail) } != null
+    }
+
+    fun getWipStatus(
+        context: Context,
+        todayDate: String = todayDateString(),
+    ): WipStatusSnapshot? {
+        val dbPath = resolveDbPath(context)
+        val data = callJsonData { nativeGetWipStatus(dbPath, todayDate) } ?: return null
+        return WipStatusSnapshot(
+            wipOpenCount = data.optInt("wip_open_count", 0),
+            wipOverloaded = data.optBoolean("wip_overloaded", false),
+            pendingHoldBalance = data.optLong("pending_hold_balance", 0L),
         )
     }
 }

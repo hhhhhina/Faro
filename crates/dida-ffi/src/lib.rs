@@ -8,10 +8,10 @@ pub mod api {
     use chrono_tz::Tz;
     use dida_core::{
         parse_quick_capture, CreateTaskInput, DeviceReminderPolicy, DeviceReminderPolicyRepo,
-        DidaDb, DidaError, DueReminder, FocusMode, FocusRepo, HabitRepo, HolidayCalendar,
-        LanClientConfigRepo, LanSyncClient, OccurrenceStatus, PlanningEngine, RecurrenceEngine,
-        ReminderMode, ReminderScheduler, Result, TaskFilter, TaskRepo, TaskView, VaultCrypto,
-        DEFAULT_MIN_PERSIST_SEC,
+        DiagnoseAction, DidaDb, DidaError, DueReminder, EconomyRepo, FocusMode, FocusRepo,
+        HabitRepo, HolidayCalendar, LanClientConfigRepo, LanSyncClient, OccurrenceStatus,
+        PlanningEngine, RecurrenceEngine, ReminderMode, ReminderScheduler, Result, TaskFilter,
+        TaskRepo, TaskView, VaultCrypto, DEFAULT_MIN_PERSIST_SEC,
     };
     use serde::Serialize;
     use serde_json::json;
@@ -867,6 +867,117 @@ pub mod api {
             }))
         })
     }
+
+    pub fn get_wish_summary_json(db_path: &str, today_date: &str) -> String {
+        wrap_json(|| {
+            let db = open_cached_db(db_path)?;
+            EconomyRepo::get_summary(&db, today_date)
+        })
+    }
+
+    pub fn start_icebreaker_5m(db_path: &str, task_id: &str, title: &str) -> String {
+        wrap_json(|| {
+            let db = open_cached_db(db_path)?;
+            let now_ms = Utc::now().timestamp_millis();
+            let resolved_task_id = {
+                let t = task_id.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
+            };
+            let resolved_title = {
+                let trimmed = title.trim();
+                if !trimmed.is_empty() {
+                    trimmed.to_string()
+                } else if let Some(tid) = resolved_task_id {
+                    TaskRepo::get(&db, tid)
+                        .map(|t| t.title)
+                        .unwrap_or_else(|_| "5 分钟破冰".to_string())
+                } else {
+                    "5 分钟破冰".to_string()
+                }
+            };
+
+            let session = db.with_immediate_tx(|tx| {
+                let open_sessions: Vec<(String, i64)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, started_at
+                         FROM focus_sessions
+                         WHERE ended_at IS NULL AND deleted_at IS NULL",
+                    )?;
+                    let rows = stmt
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    rows
+                };
+                for (prev_id, prev_started_at) in open_sessions {
+                    let finish_at_ms = now_ms.max(prev_started_at);
+                    FocusRepo::finish_in_tx(
+                        &db,
+                        tx,
+                        &prev_id,
+                        finish_at_ms,
+                        DEFAULT_MIN_PERSIST_SEC,
+                        None,
+                    )?;
+                }
+
+                FocusRepo::start_in_tx(
+                    &db,
+                    tx,
+                    resolved_task_id,
+                    &resolved_title,
+                    FocusMode::Countdown,
+                    now_ms,
+                )
+            })?;
+
+            notify_mutation();
+            Ok(json!({
+                "session": session,
+                "target_minutes": 5,
+            }))
+        })
+    }
+
+    pub fn diagnose_task(db_path: &str, task_id: &str, action: &str, detail: &str) -> String {
+        wrap_json(|| {
+            let tid = task_id.trim();
+            if tid.is_empty() {
+                return Err(DidaError::Validation("task_id cannot be empty".into()));
+            }
+            let parsed_action = match action.trim().to_ascii_lowercase().as_str() {
+                "swap_2min" => DiagnoseAction::SwapTwoMin,
+                other => DiagnoseAction::parse(other)?,
+            };
+            let detail_opt = {
+                let trimmed = detail.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            };
+            let db = open_cached_db(db_path)?;
+            let updated = TaskRepo::diagnose(&db, tid, parsed_action, detail_opt)?;
+            notify_mutation();
+            Ok(json!({ "task": updated }))
+        })
+    }
+
+    pub fn get_wip_status(db_path: &str, today_date: &str) -> String {
+        wrap_json(|| {
+            let db = open_cached_db(db_path)?;
+            let summary = EconomyRepo::get_summary(&db, today_date)?;
+            Ok(json!({
+                "wip_open_count": summary.wip_open_count,
+                "wip_overloaded": summary.wip_overloaded,
+                "pending_hold_balance": summary.pending_hold_balance,
+            }))
+        })
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -1194,6 +1305,68 @@ pub mod android_jni {
         return_json(&mut env, |env| {
             let db_path = get_str(env, &db_path, "dbPath")?;
             Ok(api::get_lan_client_status(&db_path))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeGetWishSummaryJson<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+        today_date: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            let today_date = get_str(env, &today_date, "todayDate")?;
+            Ok(api::get_wish_summary_json(&db_path, &today_date))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeStartIcebreaker5m<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+        task_id: JString<'local>,
+        title: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            let task_id = get_str(env, &task_id, "taskId")?;
+            let title = get_str(env, &title, "title")?;
+            Ok(api::start_icebreaker_5m(&db_path, &task_id, &title))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeDiagnoseTask<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+        task_id: JString<'local>,
+        action: JString<'local>,
+        detail: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            let task_id = get_str(env, &task_id, "taskId")?;
+            let action = get_str(env, &action, "action")?;
+            let detail = get_str(env, &detail, "detail")?;
+            Ok(api::diagnose_task(&db_path, &task_id, &action, &detail))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeGetWipStatus<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+        today_date: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            let today_date = get_str(env, &today_date, "todayDate")?;
+            Ok(api::get_wip_status(&db_path, &today_date))
         })
     }
 }
@@ -1760,8 +1933,13 @@ mod tests {
             .any(|t| t.id == remote_task.id && t.title == "来自桌面端"));
     }
 
+    static LISTENER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn ffi_open_shared_db_returns_same_arc_and_mutation_listener_fires() {
+        let _listener_guard = LISTENER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = TempDb::new();
         let path_direct = std::path::Path::new(&tmp.path);
         let path_alias = tmp.dir.join(".").join("dida.db");
@@ -1849,5 +2027,99 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["id"], active_multi.id);
         assert_eq!(items[0]["is_overdue"], false);
+    }
+
+    #[test]
+    fn ffi_m5_wish_summary_icebreaker_diagnose_and_wip_status_work_end_to_end() {
+        use dida_core::{CreateWishInput, EconomyRepo, ResistanceLevel, WishTier};
+
+        let _listener_guard = LISTENER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDb::new();
+        let db = api::open_shared_db(std::path::Path::new(&tmp.path)).unwrap();
+        let today = "2026-12-30";
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        api::register_mutation_listener(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // Lock a T3 dream wish
+        let t3 = EconomyRepo::create_wish(
+            &db,
+            CreateWishInput {
+                tier: WishTier::T3,
+                title: "人体工学椅".into(),
+                cost: 100,
+                action_url: None,
+            },
+        )
+        .unwrap();
+        EconomyRepo::lock_t3_wish(&db, &t3.id).unwrap();
+
+        // Create 4 L3 tasks and break ice on all 4 -> WIP=4 (overloaded) with loot bag hold
+        let mut ids = Vec::new();
+        for idx in 1..=4 {
+            let t = TaskRepo::create(
+                &db,
+                CreateTaskInput {
+                    title: format!("攻坚任务 {idx}"),
+                    resistance_level: ResistanceLevel::L3,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            EconomyRepo::claim_icebreaker_reward(&db, &t.id, today).unwrap();
+            ids.push(t.id);
+        }
+
+        // 1. nativeGetWishSummaryJson
+        let summary = parse_ok(&api::get_wish_summary_json(&tmp.path, today));
+        assert!(summary["spend_balance"].as_i64().unwrap() > 0);
+        assert!(summary["dream_balance"].as_i64().unwrap() > 0);
+        assert!(summary["t3_progress_pct"].as_u64().unwrap() > 0);
+        assert_eq!(summary["wip_open_count"], 4);
+        assert_eq!(summary["wip_overloaded"], true);
+        assert_eq!(summary["locked_t3_wish"]["title"], "人体工学椅");
+
+        // 2. nativeGetWipStatus
+        let wip_before = parse_ok(&api::get_wip_status(&tmp.path, today));
+        assert_eq!(wip_before["wip_open_count"], 4);
+        assert_eq!(wip_before["wip_overloaded"], true);
+        assert!(wip_before["pending_hold_balance"].as_i64().unwrap() > 0);
+
+        // 3. nativeStartIcebreaker5m starts a 5-min countdown session and notifies listener
+        let before_ice = hits.load(Ordering::SeqCst);
+        let ice = parse_ok(&api::start_icebreaker_5m(&tmp.path, &ids[0], "攻坚任务 1"));
+        assert!(hits.load(Ordering::SeqCst) > before_ice);
+        assert_eq!(ice["target_minutes"], 5);
+        assert_eq!(ice["session"]["task_id"], ids[0]);
+        assert_eq!(ice["session"]["mode"], "countdown");
+        assert!(ice["session"]["ended_at"].is_null());
+
+        // 4. nativeDiagnoseTask supports swap_2min alias and send_to_cold (releases loot bag!)
+        let before_diag = hits.load(Ordering::SeqCst);
+        let diag1 = parse_ok(&api::diagnose_task(
+            &tmp.path,
+            &ids[0],
+            "swap_2min",
+            "先写下 3 个标题",
+        ));
+        assert!(hits.load(Ordering::SeqCst) > before_diag);
+        assert_eq!(diag1["task"]["micro_step_0"], "先写下 3 个标题");
+        assert_eq!(diag1["task"]["resistance_level"], "l2");
+
+        let diag2 = parse_ok(&api::diagnose_task(&tmp.path, &ids[3], "send_to_cold", ""));
+        assert!(diag2["task"]["waiting_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("冷宫"));
+
+        let wip_after = parse_ok(&api::get_wip_status(&tmp.path, today));
+        assert_eq!(wip_after["wip_open_count"], 3);
+        assert_eq!(wip_after["wip_overloaded"], false);
+        assert_eq!(wip_after["pending_hold_balance"], 0);
     }
 }

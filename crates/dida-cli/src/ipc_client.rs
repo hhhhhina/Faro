@@ -87,7 +87,7 @@ fn app_data_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".config").join("DidaLike"))
 }
 
-fn resolve_db_path(db_override: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_db_path(db_override: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = db_override {
         return Ok(path.to_path_buf());
     }

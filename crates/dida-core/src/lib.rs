@@ -1,8 +1,12 @@
+pub mod ai_provider;
 pub mod db;
+pub mod economy;
 pub mod eisenhower;
 pub mod error;
 pub mod io;
 pub mod ipc_protocol;
+pub mod mcp;
+pub mod memory;
 pub mod models;
 pub mod nlp;
 pub mod planning;
@@ -12,7 +16,15 @@ pub mod repo;
 pub mod sync;
 pub mod theme;
 
+pub use ai_provider::{
+    AiDumpCandidate, AiProviderConfig, AiProviderPreset, AiProviderPublicConfig, AiProviderRepo,
+    AiScoutResult, AI_PROVIDER_CONFIG_META_KEY,
+};
 pub use db::DidaDb;
+pub use economy::{
+    CreateWishInput, EconomyRepo, EconomySummary, LedgerEntry, LootDropResult, LootRarity,
+    UpdateWishInput, Wish, WishRedeemResult, WishStatus, WishTier,
+};
 pub use eisenhower::compute_quadrant;
 pub use error::{ConflictInfo, DidaError, Result};
 pub use io::{
@@ -23,10 +35,17 @@ pub use io::{
 pub use ipc_protocol::{
     execute_ipc_command, CliEnvelope, IpcCommand, IpcExecOutcome, IpcExecRequest,
 };
+pub use mcp::handle_mcp_request;
+pub use memory::{
+    AgentMemory, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus, BriefTaskItem, FocusBrief,
+    McpAccessConfig, McpPublicConfig, McpScope, MemoryRepo, ObjectiveFacts,
+    ResistanceDistribution, MCP_ACCESS_CONFIG_META_KEY,
+};
 pub use models::{
-    CreateListInput, CreateTaskInput, List, ListFolder, ListTree, Priority, Quadrant,
-    ReminderMode, Tag, TagWithCount, Task, TaskFilter, TaskReminder, TaskReminderInput,
-    TaskStatus, TaskView, UpdateListInput, UpdateTaskInput, DEFAULT_ALL_DAY_REMINDER_TIME,
+    CreateListInput, CreateTaskInput, DiagnoseAction, List, ListFolder, ListTree, Priority,
+    Quadrant, ReminderMode, ResistanceLevel, Tag, TagWithCount, Task, TaskFilter, TaskReminder,
+    TaskReminderInput, TaskStatus, TaskView, UpdateListInput, UpdateTaskInput,
+    DEFAULT_ALL_DAY_REMINDER_TIME,
 };
 pub use nlp::{parse_quick_capture, QuickCaptureDraft};
 pub use planning::{

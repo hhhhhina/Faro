@@ -175,7 +175,7 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         MAIN_WINDOW_LABEL,
         WebviewUrl::App("index.html".into()),
     )
-    .title("DidaLike")
+    .title("Faro · 澄屿")
     .inner_size(1240.0, 820.0)
     .min_inner_size(900.0, 600.0)
     .decorations(false)

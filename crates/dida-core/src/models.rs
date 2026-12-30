@@ -77,6 +77,68 @@ impl TaskStatus {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResistanceLevel {
+    #[default]
+    L1,
+    L2,
+    L3,
+}
+
+impl ResistanceLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::L1 => "l1",
+            Self::L2 => "l2",
+            Self::L3 => "l3",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "l1" => Ok(Self::L1),
+            "l2" => Ok(Self::L2),
+            "l3" => Ok(Self::L3),
+            _ => Err(DidaError::Validation(format!(
+                "invalid resistance_level: {value}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnoseAction {
+    SplitSmaller,
+    MoveWaiting,
+    SwapTwoMin,
+    SendToCold,
+}
+
+impl DiagnoseAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SplitSmaller => "split_smaller",
+            Self::MoveWaiting => "move_waiting",
+            Self::SwapTwoMin => "swap_two_min",
+            Self::SendToCold => "send_to_cold",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "split_smaller" => Ok(Self::SplitSmaller),
+            "move_waiting" => Ok(Self::MoveWaiting),
+            "swap_two_min" => Ok(Self::SwapTwoMin),
+            "send_to_cold" => Ok(Self::SendToCold),
+            _ => Err(DidaError::Validation(format!(
+                "invalid diagnose action: {value}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReminderMode {
@@ -272,6 +334,20 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    #[serde(default)]
+    pub resistance_level: ResistanceLevel,
+    #[serde(default)]
+    pub postpone_days: i64,
+    #[serde(default)]
+    pub ice_broken: bool,
+    #[serde(default)]
+    pub ice_broken_at: Option<i64>,
+    #[serde(default)]
+    pub micro_step_0: Option<String>,
+    #[serde(default)]
+    pub prep_draft_md: Option<String>,
+    #[serde(default)]
+    pub waiting_reason: Option<String>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminder>,
 }
@@ -292,6 +368,20 @@ pub struct CreateTaskInput {
     pub timezone: Option<String>,
     pub recurrence_rule_json: Option<String>,
     pub sort_order: i64,
+    #[serde(default)]
+    pub resistance_level: ResistanceLevel,
+    #[serde(default)]
+    pub postpone_days: i64,
+    #[serde(default)]
+    pub ice_broken: bool,
+    #[serde(default)]
+    pub ice_broken_at: Option<i64>,
+    #[serde(default)]
+    pub micro_step_0: Option<String>,
+    #[serde(default)]
+    pub prep_draft_md: Option<String>,
+    #[serde(default)]
+    pub waiting_reason: Option<String>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminderInput>,
 }
@@ -366,6 +456,36 @@ pub struct UpdateTaskInput {
     )]
     pub recurrence_rule_json: Option<Option<String>>,
     pub sort_order: Option<i64>,
+    #[serde(default)]
+    pub resistance_level: Option<ResistanceLevel>,
+    #[serde(default)]
+    pub postpone_days: Option<i64>,
+    #[serde(default)]
+    pub ice_broken: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub ice_broken_at: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub micro_step_0: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub prep_draft_md: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub waiting_reason: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     pub reminders: Option<Vec<TaskReminderInput>>,
 }

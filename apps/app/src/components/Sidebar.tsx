@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   CheckSquare,
+  Gift,
   Grid2x2,
   History,
   Minus,
@@ -16,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import faroIcon from "../assets/faro-icon.png";
 import { windowControls, type SidebarMode } from "../lib/api";
 import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore, type ActiveView } from "../stores/appStore";
@@ -114,6 +116,14 @@ export function Sidebar({
       icon: <Timer size={17} />,
       visible: visibleModules.pomodoro,
       isActive: (v) => v.key === "pomodoro",
+    },
+    {
+      id: "wishes",
+      view: { key: "wishes" },
+      label: "心愿池",
+      icon: <Gift size={17} />,
+      visible: true,
+      isActive: (v) => v.key === "wishes",
     },
   ];
 
@@ -252,20 +262,20 @@ export function Sidebar({
               data-tauri-drag-region={androidMode ? undefined : true}
               className="flex items-center gap-2"
             >
-              <span
-                className={`inline-flex items-center justify-center font-bold text-white shadow-sm ${
-                  isCompact ? "h-8 w-8 rounded-xl text-xs" : "h-6 w-6 rounded-lg text-xs"
+              <img
+                src={faroIcon}
+                alt="Faro · 澄屿"
+                draggable={false}
+                className={`shrink-0 object-contain shadow-sm ${
+                  isCompact ? "h-8 w-8 rounded-xl" : "h-6 w-6 rounded-lg"
                 }`}
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                D
-              </span>
+              />
               {!isCompact && (
                 <span
                   className="text-sm font-semibold tracking-tight"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  DidaLike
+                  Faro · 澄屿
                 </span>
               )}
             </div>
@@ -478,17 +488,17 @@ export function Sidebar({
                 style={{ borderBottom: "1px solid var(--border-subtle)" }}
               >
                 <div className="flex items-center gap-2">
-                  <span
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-md text-[0.6875rem] font-bold text-white"
-                    style={{ backgroundColor: "var(--accent)" }}
-                  >
-                    D
-                  </span>
+                  <img
+                    src={faroIcon}
+                    alt="Faro · 澄屿"
+                    draggable={false}
+                    className="h-5 w-5 shrink-0 rounded-md object-contain"
+                  />
                   <span
                     className="text-sm font-semibold tracking-tight"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    DidaLike
+                    Faro · 澄屿
                   </span>
                 </div>
                 <button

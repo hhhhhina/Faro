@@ -6,12 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::db::DidaDb;
+use crate::economy::{CreateWishInput, EconomyRepo};
 use crate::error::{ConflictInfo, DidaError, Result};
 use crate::io::{
     export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
     preview_ics, preview_ticktick_csv, BackupRestoreMode,
 };
-use crate::models::{CreateTaskInput, Priority, Task, TaskFilter, TaskView, UpdateTaskInput};
+use crate::memory::MemoryRepo;
+use crate::models::{
+    CreateTaskInput, DiagnoseAction, Priority, ResistanceLevel, Task, TaskFilter, TaskView,
+    UpdateTaskInput,
+};
 use crate::planning::conflicts::{ms_to_local_date, parse_tz};
 use crate::planning::{BatchOp, PlanningEngine};
 use crate::recurrence::{parse_date_strict, HolidayCalendar};
@@ -218,6 +223,60 @@ pub enum IpcCommand {
     },
     SyncWebDavTest,
     SyncNow,
+    AgentBrief {
+        date: Option<String>,
+        tz: String,
+    },
+    TaskAttachPrep {
+        id: String,
+        micro_step_0: Option<String>,
+        prep_draft_md: Option<String>,
+        resistance_level: Option<ResistanceLevel>,
+        #[serde(default)]
+        source_agent: Option<String>,
+        #[serde(default)]
+        tz: Option<String>,
+    },
+    TaskDiagnose {
+        id: String,
+        action: DiagnoseAction,
+        detail: Option<String>,
+    },
+    EconomySummary {
+        date: Option<String>,
+        tz: String,
+    },
+    WishList {
+        include_archived: bool,
+    },
+    WishCreate {
+        input: CreateWishInput,
+    },
+    WishRedeem {
+        id: String,
+    },
+    MemoryList {
+        include_muted: bool,
+    },
+    MemoryUpsert {
+        topic: String,
+        summary: String,
+        source_agent: String,
+    },
+    DumpAdd {
+        raw_text: String,
+        source: String,
+    },
+    DumpList {
+        include_resolved: bool,
+    },
+    DumpResolve {
+        id: String,
+        tasks: Option<Vec<CreateTaskInput>>,
+        tz: String,
+        #[serde(default)]
+        source_agent: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1059,6 +1118,185 @@ fn execute_inner(db: &DidaDb, cal: &HolidayCalendar, cmd: IpcCommand) -> Result<
                 })
             }
         }
+        IpcCommand::AgentBrief { date, tz } => {
+            let zone = parse_tz(&tz)?;
+            let target_date = match date.as_deref() {
+                Some(raw) => resolve_relative_date("date", raw, zone)?,
+                None => today_in_tz(zone),
+            };
+            let date_str = target_date.format("%Y-%m-%d").to_string();
+            let brief = MemoryRepo::build_focus_brief(db, &date_str, &tz)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(brief)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::TaskAttachPrep {
+            id,
+            micro_step_0,
+            prep_draft_md,
+            resistance_level,
+            source_agent,
+            tz,
+        } => {
+            let mut patch = UpdateTaskInput::default();
+            if let Some(step) = micro_step_0 {
+                let trimmed = step.trim();
+                patch.micro_step_0 = Some(if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                });
+            }
+            if let Some(draft) = prep_draft_md {
+                patch.prep_draft_md = Some(if draft.trim().is_empty() {
+                    None
+                } else {
+                    Some(draft)
+                });
+            }
+            if let Some(level) = resistance_level {
+                patch.resistance_level = Some(level);
+            }
+            let src = source_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cli");
+            let eff_tz = tz.as_deref().unwrap_or("Asia/Shanghai");
+            let res = PlanningEngine::execute_batch(
+                db,
+                vec![BatchOp::Update {
+                    id: id.clone(),
+                    patch,
+                }],
+                src,
+                &format!("attach_prep: {id}"),
+                false,
+                false,
+                eff_tz,
+                cal,
+            )?;
+            let task = TaskRepo::get(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    to_json_value(task)?,
+                    res.conflicts,
+                    res.warnings,
+                    res.batch_id,
+                ),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::TaskDiagnose { id, action, detail } => {
+            let task = TaskRepo::diagnose(db, &id, action, detail)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(task)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::EconomySummary { date, tz } => {
+            let zone = parse_tz(&tz)?;
+            let target_date = match date.as_deref() {
+                Some(raw) => resolve_relative_date("date", raw, zone)?,
+                None => today_in_tz(zone),
+            };
+            let date_str = target_date.format("%Y-%m-%d").to_string();
+            let summary = EconomyRepo::get_summary(db, &date_str)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(summary)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::WishList { include_archived } => {
+            let wishes = EconomyRepo::list_wishes(db, include_archived)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(wishes)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::WishCreate { input } => {
+            let wish = EconomyRepo::create_wish(db, input)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(wish)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::WishRedeem { id } => {
+            let res = EconomyRepo::redeem_wish(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(res)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::MemoryList { include_muted } => {
+            let memories = MemoryRepo::list_memories(db, include_muted)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(memories)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::MemoryUpsert {
+            topic,
+            summary,
+            source_agent,
+        } => {
+            let mem = MemoryRepo::upsert_memory(db, &topic, &summary, &source_agent)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(mem)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::DumpAdd { raw_text, source } => {
+            let item = MemoryRepo::add_brain_dump(db, &raw_text, &source)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(item)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::DumpList { include_resolved } => {
+            let items = MemoryRepo::list_brain_dumps(db, include_resolved)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(items)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::DumpResolve {
+            id,
+            tasks,
+            tz,
+            source_agent,
+        } => {
+            let src = source_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cli");
+            let res = MemoryRepo::resolve_brain_dump(db, &id, tasks, &tz, src)?;
+            let batch_id = res.batch_id.clone();
+            let mutated = !res.already_processed;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    to_json_value(res)?,
+                    Vec::new(),
+                    Vec::new(),
+                    batch_id,
+                ),
+                mutated,
+                exit_code: 0,
+            })
+        }
     }
 }
 
@@ -1601,5 +1839,158 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn m5_m6_ipc_commands_execute_cleanly() {
+        use crate::economy::WishTier;
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let t = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "年度规划".into(),
+                resistance_level: ResistanceLevel::L3,
+                start_date: Some("2026-12-30".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let prep = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::TaskAttachPrep {
+                id: t.id.clone(),
+                micro_step_0: Some("打开文档写 3 行标题".into()),
+                prep_draft_md: Some("## 规划提纲".into()),
+                resistance_level: None,
+                source_agent: Some("test-cli".into()),
+                tz: Some("Asia/Shanghai".into()),
+            },
+        );
+        assert_eq!(prep.exit_code, 0);
+        assert!(prep.mutated);
+        assert!(prep.envelope.batch_id.is_some());
+
+        let diag = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::TaskDiagnose {
+                id: t.id.clone(),
+                action: DiagnoseAction::SwapTwoMin,
+                detail: None,
+            },
+        );
+        assert_eq!(diag.exit_code, 0);
+        assert!(diag.mutated);
+
+        // Award points so WishRedeem can succeed
+        EconomyRepo::claim_task_completion_reward(&db, &t.id, "2026-12-30", Some(50)).unwrap();
+
+        let w_create = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::WishCreate {
+                input: CreateWishInput {
+                    tier: WishTier::T1,
+                    title: "手冲咖啡".into(),
+                    cost: 15,
+                    action_url: None,
+                },
+            },
+        );
+        assert_eq!(w_create.exit_code, 0);
+        let wish_id = w_create.envelope.data.as_ref().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let w_list = execute_ipc_command(&db, &cal, IpcCommand::WishList { include_archived: false });
+        assert_eq!(w_list.exit_code, 0);
+        assert!(!w_list.mutated);
+
+        let w_redeem = execute_ipc_command(&db, &cal, IpcCommand::WishRedeem { id: wish_id });
+        assert_eq!(w_redeem.exit_code, 0);
+        assert!(w_redeem.mutated);
+
+        let econ = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::EconomySummary {
+                date: Some("2026-12-30".into()),
+                tz: "Asia/Shanghai".into(),
+            },
+        );
+        assert_eq!(econ.exit_code, 0);
+        assert!(!econ.mutated);
+
+        let mem_up = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::MemoryUpsert {
+                topic: "work_peak".into(),
+                summary: "上午效率最高".into(),
+                source_agent: "cli".into(),
+            },
+        );
+        assert_eq!(mem_up.exit_code, 0);
+        assert!(mem_up.mutated);
+
+        let mem_ls = execute_ipc_command(&db, &cal, IpcCommand::MemoryList { include_muted: false });
+        assert_eq!(mem_ls.exit_code, 0);
+        assert_eq!(mem_ls.envelope.data.as_ref().unwrap().as_array().unwrap().len(), 1);
+
+        let dump_add = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::DumpAdd {
+                raw_text: "买牛奶；写总结".into(),
+                source: "quick_capture".into(),
+            },
+        );
+        assert_eq!(dump_add.exit_code, 0);
+        let dump_id = dump_add.envelope.data.as_ref().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let dump_ls = execute_ipc_command(&db, &cal, IpcCommand::DumpList { include_resolved: false });
+        assert_eq!(dump_ls.exit_code, 0);
+        assert_eq!(dump_ls.envelope.data.as_ref().unwrap().as_array().unwrap().len(), 1);
+
+        let dump_res = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::DumpResolve {
+                id: dump_id,
+                tasks: None,
+                tz: "Asia/Shanghai".into(),
+                source_agent: Some("cli".into()),
+            },
+        );
+        assert_eq!(dump_res.exit_code, 0);
+        assert!(dump_res.mutated);
+
+        let brief = execute_ipc_command(
+            &db,
+            &cal,
+            IpcCommand::AgentBrief {
+                date: Some("2026-12-30".into()),
+                tz: "Asia/Shanghai".into(),
+            },
+        );
+        assert_eq!(brief.exit_code, 0);
+        assert!(!brief.mutated);
+        assert!(
+            brief.envelope.data.as_ref().unwrap()["brief_text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 200
+        );
     }
 }

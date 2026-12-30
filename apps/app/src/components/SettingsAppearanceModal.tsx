@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ChangeEvent, type MouseEvent } f
 import { AnimatePresence, motion } from "motion/react";
 import {
   BellRing,
+  Brain,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -32,11 +33,12 @@ import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 import { AmbientBackdrop } from "./AmbientBackdrop";
 import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
+import { SettingsAiMemoryTab } from "./SettingsAiMemoryTab";
 import { SettingsBackupTab } from "./SettingsBackupTab";
 import { SettingsDesktopTab } from "./SettingsDesktopTab";
 import { SettingsSyncTab } from "./SettingsSyncTab";
 
-type SettingsTabId = "appearance" | "desktop" | "data";
+type SettingsTabId = "appearance" | "desktop" | "data" | "ai_memory";
 
 const SETTINGS_TABS: Array<{
   id: SettingsTabId;
@@ -47,6 +49,7 @@ const SETTINGS_TABS: Array<{
   { id: "appearance", label: "外观", subtitle: "材质、氛围与字号", icon: Palette },
   { id: "desktop", label: "桌面与提醒", subtitle: "胶囊浮窗与策略", icon: BellRing },
   { id: "data", label: "数据与同步", subtitle: "多端同步与备份", icon: Database },
+  { id: "ai_memory", label: "AI 与记忆", subtitle: "简报、MCP 与单点 AI", icon: Brain },
 ];
 
 export interface SettingsAppearanceModalProps {
@@ -483,7 +486,9 @@ export function SettingsAppearanceModal({
                       ? "液态玻璃外观、动态氛围、侧边栏形态与内容字号"
                       : activeTab === "desktop"
                         ? "番茄悬浮胶囊、提醒策略与系统自启设置"
-                        : "局域网 / WebDAV 端到端加密同步、数据导入导出与主题迁移"}
+                        : activeTab === "ai_memory"
+                          ? "Faro 记忆灯塔、BYOA MCP 网关与可选本机单点 AI"
+                          : "局域网 / WebDAV 端到端加密同步、数据导入导出与主题迁移"}
                   </p>
                 </div>
                 <button
@@ -507,6 +512,8 @@ export function SettingsAppearanceModal({
                   className="space-y-4"
                 >
                   {activeTab === "desktop" && <SettingsDesktopTab />}
+
+                  {activeTab === "ai_memory" && <SettingsAiMemoryTab />}
 
                   {activeTab === "data" && (
                     <div className="space-y-5">

@@ -311,6 +311,34 @@ pub fn run() {
             commands::sync_lan_pair_with_host,
             commands::sync_lan_unpair,
             commands::sync_lan_sync_now,
+            commands::economy_summary,
+            commands::economy_ledger_list,
+            commands::economy_claim_icebreaker,
+            commands::economy_claim_task_completion,
+            commands::wish_list,
+            commands::wish_create,
+            commands::wish_update,
+            commands::wish_delete,
+            commands::wish_lock_t3,
+            commands::wish_redeem,
+            commands::task_attach_prep,
+            commands::task_diagnose,
+            commands::reminder_start_icebreaker,
+            commands::memory_focus_brief,
+            commands::memory_list,
+            commands::memory_upsert,
+            commands::memory_update,
+            commands::memory_delete,
+            commands::brain_dump_add,
+            commands::brain_dump_list,
+            commands::brain_dump_resolve,
+            commands::brain_dump_dismiss,
+            commands::mcp_config_get,
+            commands::mcp_config_save,
+            commands::ai_provider_get,
+            commands::ai_provider_save,
+            commands::ai_scout_task,
+            commands::ai_organize_brain_dump,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DidaLike Tauri application");
@@ -366,8 +394,9 @@ mod custom_protocol_tests {
         let index_html =
             std::str::from_utf8(index_asset.as_ref()).expect("index.html must be valid UTF-8");
         assert!(
-            index_html.contains("<title>DidaLike</title>"),
-            "embedded index.html should contain DidaLike title"
+            index_html.contains("<title>Faro · 澄屿</title>")
+                || index_html.contains("<title>DidaLike</title>"),
+            "embedded index.html should contain Faro · 澄屿 or DidaLike title"
         );
 
         let widget_asset = context
@@ -377,8 +406,8 @@ mod custom_protocol_tests {
         let widget_html =
             std::str::from_utf8(widget_asset.as_ref()).expect("widget.html must be valid UTF-8");
         assert!(
-            widget_html.contains("<title>DidaLike Widget</title>"),
-            "embedded widget.html should contain DidaLike Widget title"
+            widget_html.contains("<title>Faro") || widget_html.contains("<title>DidaLike Widget</title>"),
+            "embedded widget.html should contain Faro or DidaLike Widget title"
         );
     }
 }

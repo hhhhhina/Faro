@@ -385,6 +385,134 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
                 ));
             }
         }
+        OutputKind::AgentBrief => {
+            let brief = data["brief_text"].as_str().unwrap_or("");
+            out.push_str(&format!("{brief}\n"));
+            if let Some(focus) = data["focus_tasks"].as_array() {
+                for t in focus {
+                    let title = t["title"].as_str().unwrap_or("");
+                    let res = t["resistance_level"].as_str().unwrap_or("l1");
+                    let id = t["id"].as_str().unwrap_or("");
+                    out.push_str(&format!("  [focus/{res}] {title}  [{id}]\n"));
+                }
+            }
+            if let Some(stuck) = data["stuck_tasks"].as_array() {
+                for t in stuck {
+                    let title = t["title"].as_str().unwrap_or("");
+                    let days = t["postpone_days"].as_i64().unwrap_or(0);
+                    let id = t["id"].as_str().unwrap_or("");
+                    out.push_str(&format!("  [stuck +{days}d] {title}  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::TaskAttachPrep => {
+            let id = data["id"].as_str().unwrap_or("");
+            let title = data["title"].as_str().unwrap_or("");
+            let res = data["resistance_level"].as_str().unwrap_or("l1");
+            if let Some(bid) = env.batch_id.as_deref() {
+                out.push_str(&format!("Prep attached to {title} ({res}) [{id}] (batch_id={bid})\n"));
+            } else {
+                out.push_str(&format!("Prep attached to {title} ({res}) [{id}]\n"));
+            }
+        }
+        OutputKind::TaskDiagnose => {
+            let id = data["id"].as_str().unwrap_or("");
+            let title = data["title"].as_str().unwrap_or("");
+            let step0 = data["micro_step_0"].as_str().unwrap_or("");
+            let waiting = data["waiting_reason"].as_str().unwrap_or("");
+            out.push_str(&format!("Diagnosed {title} [{id}]"));
+            if !waiting.is_empty() {
+                out.push_str(&format!("  waiting={waiting}"));
+            }
+            if !step0.is_empty() {
+                out.push_str(&format!("  step0={step0}"));
+            }
+            out.push('\n');
+        }
+        OutputKind::EconomySummary => {
+            let spend = data["spend_balance"].as_i64().unwrap_or(0);
+            let dream = data["dream_balance"].as_i64().unwrap_or(0);
+            let hold = data["pending_hold_balance"].as_i64().unwrap_or(0);
+            let wip = data["wip_open_count"].as_i64().unwrap_or(0);
+            let t3_pct = data["t3_progress_pct"].as_u64().unwrap_or(0);
+            out.push_str(&format!(
+                "Spend: {spend} | Dream: {dream} | LootBag: {hold} | WIP: {wip} | T3: {t3_pct}%\n"
+            ));
+        }
+        OutputKind::WishList => {
+            if let Some(wishes) = data.as_array() {
+                for w in wishes {
+                    let tier = w["tier"].as_str().unwrap_or("");
+                    let status = w["status"].as_str().unwrap_or("");
+                    let title = w["title"].as_str().unwrap_or("");
+                    let cost = w["cost"].as_i64().unwrap_or(0);
+                    let id = w["id"].as_str().unwrap_or("");
+                    out.push_str(&format!("[{tier}/{status}] {title} ({cost})  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::WishCreate => {
+            let id = data["id"].as_str().unwrap_or("");
+            let tier = data["tier"].as_str().unwrap_or("");
+            let title = data["title"].as_str().unwrap_or("");
+            let cost = data["cost"].as_i64().unwrap_or(0);
+            out.push_str(&format!("Created wish [{tier}] {title} ({cost}) [{id}]\n"));
+        }
+        OutputKind::WishRedeem => {
+            let title = data["wish"]["title"].as_str().unwrap_or("");
+            let spend = data["summary"]["spend_balance"].as_i64().unwrap_or(0);
+            let dream = data["summary"]["dream_balance"].as_i64().unwrap_or(0);
+            out.push_str(&format!("Redeemed wish: {title} (spend={spend}, dream={dream})\n"));
+        }
+        OutputKind::MemoryList => {
+            if let Some(items) = data.as_array() {
+                for m in items {
+                    let topic = m["topic"].as_str().unwrap_or("");
+                    let summary = m["summary"].as_str().unwrap_or("");
+                    let src = m["source_agent"].as_str().unwrap_or("");
+                    let muted = if m["muted"].as_bool().unwrap_or(false) {
+                        "muted"
+                    } else {
+                        "active"
+                    };
+                    out.push_str(&format!("[{muted}] {topic} ({src}): {summary}\n"));
+                }
+            }
+        }
+        OutputKind::MemoryUpsert => {
+            let topic = data["topic"].as_str().unwrap_or("");
+            let id = data["id"].as_str().unwrap_or("");
+            out.push_str(&format!("Saved memory '{topic}' [{id}]\n"));
+        }
+        OutputKind::DumpAdd => {
+            let id = data["id"].as_str().unwrap_or("");
+            let status = data["status"].as_str().unwrap_or("pending");
+            out.push_str(&format!("Added brain dump [{status}] {id}\n"));
+        }
+        OutputKind::DumpList => {
+            if let Some(items) = data.as_array() {
+                for d in items {
+                    let id = d["id"].as_str().unwrap_or("");
+                    let status = d["status"].as_str().unwrap_or("");
+                    let text = d["raw_text"].as_str().unwrap_or("");
+                    out.push_str(&format!("[{status}] {id}  {text}\n"));
+                }
+            }
+        }
+        OutputKind::DumpResolve => {
+            let id = data["dump"]["id"].as_str().unwrap_or("");
+            let count = data["tasks"].as_array().map(|a| a.len()).unwrap_or(0);
+            let dup = data["already_processed"].as_bool().unwrap_or(false);
+            if dup {
+                out.push_str(&format!("Brain dump {id} already processed ({count} tasks)\n"));
+            } else if let Some(bid) = env.batch_id.as_deref() {
+                out.push_str(&format!(
+                    "Resolved brain dump {id} -> {count} tasks (batch_id={bid})\n"
+                ));
+            } else {
+                out.push_str(&format!("Resolved brain dump {id} -> {count} tasks\n"));
+            }
+        }
     }
 
     for c in &env.conflicts {

@@ -2,15 +2,88 @@ mod commands;
 mod ipc_client;
 mod output;
 
+use std::io::{self, BufRead, Write};
+
 use clap::error::ErrorKind;
 use clap::Parser;
 
 use commands::{
     build_command, BackupCommands, Cli, Commands, OutputKind, SyncCommands, SyncLanCommands,
 };
-use dida_core::{discover_lan_hosts, CliEnvelope, IpcExecOutcome};
-use ipc_client::execute_command;
+use dida_core::{
+    discover_lan_hosts, handle_mcp_request, CliEnvelope, DidaDb, IpcExecOutcome, McpScope,
+};
+use ipc_client::{execute_command, resolve_db_path};
 use output::{write_error, write_outcome};
+
+fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
+    let db_path = match resolve_db_path(db_override) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(io::stderr(), "faro mcp error: {msg}");
+            return 1;
+        }
+    };
+    let db = match DidaDb::open(&db_path) {
+        Ok(db) => db,
+        Err(err) => {
+            let _ = writeln!(io::stderr(), "faro mcp error: failed to open database: {err}");
+            return 1;
+        }
+    };
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    let mut line = String::new();
+    let mut first_line = true;
+
+    loop {
+        line.clear();
+        let n = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(err) => {
+                let _ = writeln!(io::stderr(), "faro mcp stdin read error: {err}");
+                return 1;
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        let cleaned = if first_line {
+            first_line = false;
+            line.trim_start_matches('\u{feff}').trim()
+        } else {
+            line.trim()
+        };
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let resp_opt = match serde_json::from_str::<serde_json::Value>(cleaned) {
+            Ok(req) => handle_mcp_request(&db, McpScope::ReadWrite, req),
+            Err(err) => Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": {
+                    "code": -32700,
+                    "message": format!("Parse error: {err}")
+                }
+            })),
+        };
+
+        if let Some(resp) = resp_opt {
+            if let Ok(mut bytes) = serde_json::to_vec(&resp) {
+                bytes.push(b'\n');
+                if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    0
+}
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
@@ -32,6 +105,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    if matches!(&cli.command, Commands::Mcp) {
+        std::process::exit(run_mcp_stdio(cli.db.as_deref()));
+    }
 
     if let Commands::Sync {
         command:

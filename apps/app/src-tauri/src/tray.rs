@@ -19,9 +19,9 @@ pub struct TrayMenuState {
 
 pub fn format_ongoing_tooltip(titles: &[String]) -> String {
     if titles.is_empty() {
-        "DidaLike".to_string()
+        "Faro · 澄屿".to_string()
     } else {
-        format!("DidaLike · {} 个进行中提醒: {}", titles.len(), titles.join("、"))
+        format!("Faro · 澄屿 · {} 个进行中提醒: {}", titles.len(), titles.join("、"))
     }
 }
 
@@ -202,14 +202,14 @@ mod tests {
 
     #[test]
     fn ongoing_tooltip_formats_idle_single_and_multiple_titles() {
-        assert_eq!(format_ongoing_tooltip(&[]), "DidaLike");
+        assert_eq!(format_ongoing_tooltip(&[]), "Faro · 澄屿");
         assert_eq!(
             format_ongoing_tooltip(&["架构评审".into()]),
-            "DidaLike · 1 个进行中提醒: 架构评审"
+            "Faro · 澄屿 · 1 个进行中提醒: 架构评审"
         );
         assert_eq!(
             format_ongoing_tooltip(&["架构评审".into(), "发布检查".into()]),
-            "DidaLike · 2 个进行中提醒: 架构评审、发布检查"
+            "Faro · 澄屿 · 2 个进行中提醒: 架构评审、发布检查"
         );
     }
 

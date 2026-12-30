@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use dida_core::{
-    execute_ipc_command, CliEnvelope, DidaDb, HolidayCalendar, IpcCommand, IpcExecRequest,
+    execute_ipc_command, handle_mcp_request, CliEnvelope, DidaDb, HolidayCalendar, IpcCommand,
+    IpcExecRequest, McpScope, MemoryRepo, SyncEngine,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -283,7 +284,54 @@ fn handle_connection(
             };
             write_envelope(&mut stream, status, reason, &outcome.envelope)
         }
-        (_, "/health") | (_, "/v1/exec") => write_envelope(
+        ("POST", "/mcp") => {
+            let Some(scope) = resolve_mcp_scope(db, req.authorization.as_deref(), expected_token)
+            else {
+                let err_body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {
+                        "code": -32001,
+                        "message": "unauthorized"
+                    }
+                });
+                let bytes = serde_json::to_vec(&err_body).unwrap_or_default();
+                return write_json(&mut stream, 401, "Unauthorized", &bytes);
+            };
+
+            let rpc_req: serde_json::Value = match serde_json::from_slice(&req.body) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let err_body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": serde_json::Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": format!("Parse error: {err}")
+                        }
+                    });
+                    let bytes = serde_json::to_vec(&err_body).unwrap_or_default();
+                    return write_json(&mut stream, 400, "Bad Request", &bytes);
+                }
+            };
+
+            let seq_before = SyncEngine::latest_seq(db).unwrap_or(0);
+            let rpc_resp = handle_mcp_request(db, scope, rpc_req);
+            let seq_after = SyncEngine::latest_seq(db).unwrap_or(0);
+            if seq_after > seq_before {
+                on_mutated();
+            }
+
+            match rpc_resp {
+                Some(resp) => {
+                    let body = serde_json::to_vec(&resp)
+                        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+                    write_json(&mut stream, 200, "OK", &body)
+                }
+                None => write_empty(&mut stream, 202, "Accepted"),
+            }
+        }
+        (_, "/health") | (_, "/v1/exec") | (_, "/mcp") => write_envelope(
             &mut stream,
             405,
             "Method Not Allowed",
@@ -298,22 +346,36 @@ fn handle_connection(
     }
 }
 
-fn is_authorized(header: Option<&str>, expected_token: &str) -> bool {
-    let Some(raw) = header else {
-        return false;
-    };
-    let trimmed = raw.trim();
-    let Some((scheme, rest)) = trimmed.split_once(' ') else {
-        return false;
-    };
+fn extract_bearer_token(header: Option<&str>) -> Option<&str> {
+    let raw = header?.trim();
+    let (scheme, rest) = raw.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
-        return false;
+        return None;
     }
     let provided = rest.trim();
     if provided.is_empty() {
-        return false;
+        None
+    } else {
+        Some(provided)
     }
+}
+
+fn is_authorized(header: Option<&str>, expected_token: &str) -> bool {
+    let Some(provided) = extract_bearer_token(header) else {
+        return false;
+    };
     constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+}
+
+fn resolve_mcp_scope(db: &DidaDb, header: Option<&str>, ipc_token: &str) -> Option<McpScope> {
+    let presented = extract_bearer_token(header)?;
+    if let Ok(Some(scope)) = MemoryRepo::verify_mcp_token(db, presented) {
+        return Some(scope);
+    }
+    if constant_time_eq(presented.as_bytes(), ipc_token.as_bytes()) {
+        return Some(McpScope::ReadWrite);
+    }
+    None
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -497,6 +559,14 @@ fn write_json(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) ->
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
+    stream.flush()
+}
+
+fn write_empty(stream: &mut TcpStream, status: u16, reason: &str) -> io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(header.as_bytes())?;
     stream.flush()
 }
 
@@ -928,6 +998,163 @@ mod tests {
             elapsed >= Duration::from_millis(100),
             "SyncNow must wait for webdav_sync_lock before executing, elapsed={elapsed:?}"
         );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_server_mcp_endpoint_enforces_token_scopes_and_triggers_on_mutated() {
+        let ipc_path = temp_ipc_path("mcp-endpoint");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let changes = Arc::new(AtomicUsize::new(0));
+        let changes_cb = Arc::clone(&changes);
+
+        let mcp_cfg = MemoryRepo::save_mcp_config(&db, true, false, None).unwrap();
+        let read_token = mcp_cfg.read_token.expect("read_token generated");
+        let rw_token = mcp_cfg.read_write_token.expect("read_write_token generated");
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
+            Arc::new(move || {
+                changes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+
+        let init_req = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }))
+        .unwrap();
+
+        // Missing or wrong token -> 401
+        let (st_no_auth, _) = send_raw_http(server.port(), "POST", "/mcp", None, Some(&init_req));
+        assert_eq!(st_no_auth, 401);
+        let (st_bad_auth, _) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some("wrong-token"),
+            Some(&init_req),
+        );
+        assert_eq!(st_bad_auth, 401);
+
+        // Notification -> 202 Accepted, no mutation
+        let notif = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .unwrap();
+        let (st_notif, body_notif) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&read_token),
+            Some(&notif),
+        );
+        assert_eq!(st_notif, 202);
+        assert!(body_notif.is_empty());
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Read token succeeds on read tool get_focus_brief
+        let read_call = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "get_focus_brief", "arguments": { "date": "2026-12-30" } }
+        }))
+        .unwrap();
+        let (st_read, body_read) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&read_token),
+            Some(&read_call),
+        );
+        assert_eq!(st_read, 200);
+        let read_json: serde_json::Value = serde_json::from_slice(&body_read).unwrap();
+        assert_eq!(read_json["result"]["isError"], false);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // Read token rejected on write tool create_task with -32003 and no mutation
+        let write_call = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "title": "MCP 创建任务", "resistance_level": "l3", "source_agent": "test-mcp" }
+            }
+        }))
+        .unwrap();
+        let (st_denied, body_denied) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&read_token),
+            Some(&write_call),
+        );
+        assert_eq!(st_denied, 200);
+        let denied_json: serde_json::Value = serde_json::from_slice(&body_denied).unwrap();
+        assert_eq!(denied_json["error"]["code"], -32003);
+        assert_eq!(changes.load(Ordering::SeqCst), 0);
+
+        // ReadWrite token succeeds on create_task and fires on_mutated()
+        let (st_ok, body_ok) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&rw_token),
+            Some(&write_call),
+        );
+        assert_eq!(st_ok, 200);
+        let ok_json: serde_json::Value = serde_json::from_slice(&body_ok).unwrap();
+        assert_eq!(ok_json["result"]["isError"], false);
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+        let tasks = TaskRepo::list(&db, TaskFilter::all()).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "MCP 创建任务");
+
+        // Local IPC token also authenticates /mcp with ReadWrite scope (even if MCP is disabled)
+        MemoryRepo::save_mcp_config(&db, false, false, None).unwrap();
+        let (st_rw_disabled, _) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&rw_token),
+            Some(&read_call),
+        );
+        assert_eq!(st_rw_disabled, 401);
+
+        let mem_call = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_memory",
+                "arguments": { "topic": "pace", "summary": "偏好上午处理 L3 任务", "source_agent": "ipc-fallback" }
+            }
+        }))
+        .unwrap();
+        let (st_ipc, body_ipc) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(server.token()),
+            Some(&mem_call),
+        );
+        assert_eq!(st_ipc, 200);
+        let ipc_json: serde_json::Value = serde_json::from_slice(&body_ipc).unwrap();
+        assert_eq!(ipc_json["result"]["isError"], false);
+        assert_eq!(changes.load(Ordering::SeqCst), 2);
 
         drop(server);
         let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());

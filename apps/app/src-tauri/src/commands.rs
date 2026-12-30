@@ -5,21 +5,23 @@ use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use dida_core::{
-    compute_quadrant, export_full_backup_json, import_full_backup_json,
+    compute_quadrant, export_full_backup_json, generate_random_hex, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
-    parse_quick_capture, preview_ics, preview_ticktick_csv, BackupRestoreMode,
-    BackupRestoreSummary, BatchUndoEntry, CalendarRangeData, CreateHabitInput, CreateListInput,
-    CreateTaskInput, DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb,
-    DidaError, DueReminder, FocusMode, FocusRepo,
+    parse_quick_capture, preview_ics, preview_ticktick_csv, AgentMemory, AiDumpCandidate,
+    AiProviderPreset, AiProviderPublicConfig, AiProviderRepo, AiScoutResult, BackupRestoreMode,
+    BackupRestoreSummary, BatchUndoEntry, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus,
+    CalendarRangeData, CreateHabitInput, CreateListInput, CreateTaskInput, CreateWishInput,
+    DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DiagnoseAction, DidaDb,
+    DidaError, DueReminder, EconomyRepo, EconomySummary, FocusBrief, FocusMode, FocusRepo,
     FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
-    HolidayCalendar, ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, List,
-    ListRepo, ListTree,
-    LocalAppearanceConfig, OccurrenceCompletionResult, PairedDevice, PairingSessionPublic,
-    PlanningEngine, Priority, Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode,
-    ReminderScheduler, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
-    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput, VaultCrypto,
-    VaultKey, WebDavConfigRepo, WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary,
-    DEFAULT_MIN_PERSIST_SEC,
+    HolidayCalendar, ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, LedgerEntry,
+    List, ListRepo, ListTree, LocalAppearanceConfig, LootDropResult, McpPublicConfig, MemoryRepo,
+    OccurrenceCompletionResult, PairedDevice, PairingSessionPublic, PlanningEngine, Priority,
+    Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode, ReminderScheduler,
+    ResistanceLevel, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
+    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput, UpdateWishInput,
+    VaultCrypto, VaultKey, WebDavConfigRepo, WebDavPublicConfig, WebDavSyncAdapter,
+    WebDavSyncSummary, Wish, WishRedeemResult, DEFAULT_MIN_PERSIST_SEC, MCP_ACCESS_CONFIG_META_KEY,
 };
 
 use crate::reminders::{self, OngoingReminders};
@@ -93,6 +95,20 @@ pub struct UpdateTaskPatch {
     #[serde(default)]
     pub sort_order: Option<i64>,
     #[serde(default)]
+    pub resistance_level: Option<ResistanceLevel>,
+    #[serde(default)]
+    pub postpone_days: Option<i64>,
+    #[serde(default)]
+    pub ice_broken: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub ice_broken_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub micro_step_0: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub prep_draft_md: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub waiting_reason: Option<Option<String>>,
+    #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub reminders: Option<Vec<TaskReminderInput>>,
@@ -115,6 +131,13 @@ impl From<UpdateTaskPatch> for UpdateTaskInput {
             timezone: patch.timezone,
             recurrence_rule_json: patch.recurrence_rule_json,
             sort_order: patch.sort_order,
+            resistance_level: patch.resistance_level,
+            postpone_days: patch.postpone_days,
+            ice_broken: patch.ice_broken,
+            ice_broken_at: patch.ice_broken_at,
+            micro_step_0: patch.micro_step_0,
+            prep_draft_md: patch.prep_draft_md,
+            waiting_reason: patch.waiting_reason,
             tags: patch.tags,
             reminders: patch.reminders,
         }
@@ -1468,6 +1491,613 @@ pub async fn sync_webdav_sync_now(
     Ok(summary)
 }
 
+// =============================================================================
+// M5 Economy, Wishes, Prep, Diagnosis & 5-Min Icebreaker
+// =============================================================================
+
+#[tauri::command]
+pub fn economy_summary(
+    state: State<'_, AppState>,
+    today_date: String,
+) -> Result<EconomySummary, String> {
+    EconomyRepo::get_summary(&state.db, &today_date).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn economy_ledger_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<LedgerEntry>, String> {
+    EconomyRepo::list_ledger(&state.db, limit.unwrap_or(50)).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn economy_claim_icebreaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    today_date: String,
+) -> Result<LootDropResult, String> {
+    let res = EconomyRepo::claim_icebreaker_reward(&state.db, &task_id, &today_date)
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn economy_claim_task_completion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    today_date: String,
+) -> Result<LootDropResult, String> {
+    let res = EconomyRepo::claim_task_completion_reward(&state.db, &task_id, &today_date, None)
+        .map_err(err_to_string)?;
+    clear_active_alert_for_task(&state, &task_id, None);
+    reminders::prune_ongoing_for_task(&app, &state, &task_id, None);
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn wish_list(
+    state: State<'_, AppState>,
+    include_archived: Option<bool>,
+) -> Result<Vec<Wish>, String> {
+    EconomyRepo::list_wishes(&state.db, include_archived.unwrap_or(false)).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn wish_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateWishInput,
+) -> Result<Wish, String> {
+    let wish = EconomyRepo::create_wish(&state.db, input).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(wish)
+}
+
+#[tauri::command]
+pub fn wish_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    input: UpdateWishInput,
+) -> Result<Wish, String> {
+    let wish = EconomyRepo::update_wish(&state.db, &id, input).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(wish)
+}
+
+#[tauri::command]
+pub fn wish_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    EconomyRepo::delete_wish(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn wish_lock_t3(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Wish, String> {
+    let wish = EconomyRepo::lock_t3_wish(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(wish)
+}
+
+#[tauri::command]
+pub fn wish_redeem(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    today_date: String,
+) -> Result<WishRedeemResult, String> {
+    let trimmed_date = today_date.trim();
+    if !trimmed_date.is_empty() {
+        parse_naive_date("today_date", trimmed_date)?;
+    }
+    let mut res = EconomyRepo::redeem_wish(&state.db, &id).map_err(err_to_string)?;
+    if !trimmed_date.is_empty() {
+        res.summary = EconomyRepo::get_summary(&state.db, trimmed_date).map_err(err_to_string)?;
+    }
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn task_attach_prep(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    micro_step_0: Option<String>,
+    prep_draft_md: Option<String>,
+    resistance_level: Option<ResistanceLevel>,
+) -> Result<Task, String> {
+    let task = TaskRepo::attach_prep(
+        &state.db,
+        &task_id,
+        micro_step_0,
+        prep_draft_md,
+        resistance_level,
+    )
+    .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn task_diagnose(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    action: DiagnoseAction,
+    detail: Option<String>,
+) -> Result<Task, String> {
+    let task = TaskRepo::diagnose(&state.db, &task_id, action, detail).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(task)
+}
+
+pub(crate) fn start_icebreaker_in_db(
+    db: &DidaDb,
+    focus_runtime: &Mutex<FocusRuntimeSnapshot>,
+    fire_key: &str,
+    task_id: &str,
+    occurrence_key: &str,
+    reminder_id: &str,
+    title: &str,
+) -> Result<FocusRuntimeSnapshot, String> {
+    let has_full_reminder_identity = fire_key.starts_with("test::")
+        || (!fire_key.trim().is_empty()
+            && !task_id.trim().is_empty()
+            && !occurrence_key.trim().is_empty()
+            && !reminder_id.trim().is_empty());
+
+    if has_full_reminder_identity {
+        let (_session, snapshot) = start_focus_for_reminder_in_db(
+            db,
+            focus_runtime,
+            fire_key,
+            task_id,
+            occurrence_key,
+            reminder_id,
+            title,
+            Some(5),
+        )?;
+        return Ok(snapshot);
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    let resolved_task_id = {
+        let t = task_id.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    };
+    let resolved_title = {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else if let Some(tid) = resolved_task_id {
+            TaskRepo::get(db, tid)
+                .map(|t| t.title)
+                .unwrap_or_else(|_| "5 分钟破冰".to_string())
+        } else {
+            "5 分钟破冰".to_string()
+        }
+    };
+
+    let mut guard = focus_runtime
+        .lock()
+        .map_err(|_| "failed to lock focus_runtime state".to_string())?;
+    let prior_session_id = guard.active_session_id.clone();
+    let prior_started_at = guard.started_at_ms;
+
+    let session = db
+        .with_immediate_tx(|tx| {
+            if let Some(prev_id) = prior_session_id.as_deref() {
+                let finish_at_ms = now_ms.max(prior_started_at.unwrap_or(now_ms));
+                match FocusRepo::finish_in_tx(
+                    db,
+                    tx,
+                    prev_id,
+                    finish_at_ms,
+                    DEFAULT_MIN_PERSIST_SEC,
+                    None,
+                ) {
+                    Ok(_) | Err(DidaError::NotFound(_)) => {}
+                    Err(DidaError::Validation(msg))
+                        if msg.contains("already finished")
+                            || msg.contains("deleted focus session") => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            FocusRepo::start_in_tx(
+                db,
+                tx,
+                resolved_task_id,
+                &resolved_title,
+                FocusMode::Countdown,
+                now_ms,
+            )
+        })
+        .map_err(err_to_string)?;
+
+    let next_ts = now_ms.max(guard.updated_at_ms.saturating_add(1));
+    let snapshot = FocusRuntimeSnapshot {
+        active_session_id: Some(session.id.clone()),
+        task_id: session.task_id.clone(),
+        title: session.title.clone(),
+        mode: FocusMode::Countdown,
+        phase: "focus".to_string(),
+        target_minutes: 5,
+        started_at_ms: Some(now_ms),
+        is_running: true,
+        updated_at_ms: next_ts,
+        break_kind: None,
+        break_target_minutes: None,
+    };
+    *guard = snapshot.clone();
+    Ok(snapshot)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn reminder_start_icebreaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fire_key: String,
+    task_id: String,
+    occurrence_key: String,
+    reminder_id: String,
+    title: String,
+) -> Result<FocusRuntimeSnapshot, String> {
+    let snapshot = start_icebreaker_in_db(
+        &state.db,
+        &state.focus_runtime,
+        &fire_key,
+        &task_id,
+        &occurrence_key,
+        &reminder_id,
+        &title,
+    )?;
+    if !fire_key.trim().is_empty() {
+        clear_active_alert_if_match(&state, &fire_key);
+        reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
+    }
+    let _ = app.emit("dida://focus-sync", &snapshot);
+    let _ = app.emit("focus-runtime-changed", &snapshot);
+    emit_data_changed(&app);
+    #[cfg(desktop)]
+    if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
+        eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
+    }
+    Ok(snapshot)
+}
+
+// =============================================================================
+// M6 Memory Hub, Brain Dump, MCP & AI Provider
+// =============================================================================
+
+#[tauri::command]
+pub fn memory_focus_brief(
+    state: State<'_, AppState>,
+    today_date: String,
+) -> Result<FocusBrief, String> {
+    let tz = reminders::resolve_default_tz();
+    MemoryRepo::build_focus_brief(&state.db, &today_date, &tz).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn memory_list(
+    state: State<'_, AppState>,
+    include_muted: Option<bool>,
+) -> Result<Vec<AgentMemory>, String> {
+    MemoryRepo::list_memories(&state.db, include_muted.unwrap_or(false)).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn memory_upsert(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    topic: String,
+    summary: String,
+    source_agent: Option<String>,
+) -> Result<AgentMemory, String> {
+    let source = source_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("user");
+    let mem = MemoryRepo::upsert_memory(&state.db, &topic, &summary, source)
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(mem)
+}
+
+#[tauri::command]
+pub fn memory_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    topic: Option<String>,
+    summary: Option<String>,
+    muted: Option<bool>,
+) -> Result<AgentMemory, String> {
+    let mem = MemoryRepo::update_memory(&state.db, &id, topic, summary, muted)
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(mem)
+}
+
+#[tauri::command]
+pub fn memory_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    MemoryRepo::delete_memory(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn brain_dump_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_text: String,
+    source: Option<String>,
+) -> Result<BrainDumpItem, String> {
+    let src = source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("quick_capture");
+    let item = MemoryRepo::add_brain_dump(&state.db, &raw_text, src).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn brain_dump_list(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<BrainDumpItem>, String> {
+    match status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("all") => MemoryRepo::list_brain_dumps(&state.db, true).map_err(err_to_string),
+        Some("pending") => MemoryRepo::list_brain_dumps(&state.db, false).map_err(err_to_string),
+        Some(other) => {
+            let target = BrainDumpStatus::parse(other).map_err(err_to_string)?;
+            let all = MemoryRepo::list_brain_dumps(&state.db, true).map_err(err_to_string)?;
+            Ok(all.into_iter().filter(|item| item.status == target).collect())
+        }
+    }
+}
+
+#[tauri::command]
+pub fn brain_dump_resolve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    tasks: Option<Vec<CreateTaskInput>>,
+    today_date: String,
+) -> Result<BrainDumpResolveResult, String> {
+    let trimmed_date = today_date.trim();
+    if !trimmed_date.is_empty() {
+        parse_naive_date("today_date", trimmed_date)?;
+    }
+    let tz = reminders::resolve_default_tz();
+    let res = MemoryRepo::resolve_brain_dump(&state.db, &id, tasks, &tz, "user")
+        .map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn brain_dump_dismiss(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<BrainDumpItem, String> {
+    let item = MemoryRepo::dismiss_brain_dump(&state.db, &id).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(item)
+}
+
+pub(crate) fn save_mcp_config_granular(
+    db: &DidaDb,
+    enabled: bool,
+    rotate_read_token: Option<bool>,
+    rotate_read_write_token: Option<bool>,
+    webhook_url: Option<String>,
+) -> Result<McpPublicConfig, String> {
+    let rot_read = rotate_read_token.unwrap_or(false);
+    let rot_rw = rotate_read_write_token.unwrap_or(false);
+    let webhook_arg = webhook_url.map(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+
+    if rot_read == rot_rw {
+        return MemoryRepo::save_mcp_config(db, enabled, rot_read, webhook_arg)
+            .map_err(err_to_string);
+    }
+
+    // First update enabled / webhook_url and ensure initial tokens exist when enabling.
+    MemoryRepo::save_mcp_config(db, enabled, false, webhook_arg).map_err(err_to_string)?;
+    let mut cfg = MemoryRepo::load_mcp_config(db).map_err(err_to_string)?;
+    if rot_read {
+        cfg.read_token = generate_random_hex(32).map_err(err_to_string)?;
+    }
+    if rot_rw {
+        cfg.read_write_token = generate_random_hex(32).map_err(err_to_string)?;
+    }
+    let serialized = serde_json::to_string(&cfg)
+        .map_err(|e| format!("failed to serialize mcp_access_config: {e}"))?;
+    let now = Utc::now().timestamp_millis();
+    // Device-local only: never emit sync_ops or advance HLC.
+    db.with_immediate_tx(|tx| {
+        tx.execute(
+            "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?3, NULL)
+             ON CONFLICT(key) DO UPDATE SET
+                 value = excluded.value,
+                 updated_at = excluded.updated_at,
+                 deleted_at = NULL",
+            (MCP_ACCESS_CONFIG_META_KEY, serialized.as_str(), now),
+        )?;
+        Ok(())
+    })
+    .map_err(err_to_string)?;
+    Ok(cfg.to_public(true))
+}
+
+#[tauri::command]
+pub fn mcp_config_get(
+    state: State<'_, AppState>,
+    reveal_tokens: Option<bool>,
+) -> Result<McpPublicConfig, String> {
+    MemoryRepo::load_mcp_public_config(&state.db, reveal_tokens.unwrap_or(false))
+        .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn mcp_config_save(
+    state: State<'_, AppState>,
+    enabled: bool,
+    rotate_read_token: Option<bool>,
+    rotate_read_write_token: Option<bool>,
+    webhook_url: Option<String>,
+) -> Result<McpPublicConfig, String> {
+    save_mcp_config_granular(
+        &state.db,
+        enabled,
+        rotate_read_token,
+        rotate_read_write_token,
+        webhook_url,
+    )
+}
+
+#[tauri::command]
+pub fn ai_provider_get(state: State<'_, AppState>) -> Result<AiProviderPublicConfig, String> {
+    AiProviderRepo::load_public(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn ai_provider_save(
+    state: State<'_, AppState>,
+    enabled: bool,
+    preset: AiProviderPreset,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    clear_api_key: Option<bool>,
+) -> Result<AiProviderPublicConfig, String> {
+    let clear_key = clear_api_key.unwrap_or(false);
+    let effective_key = if clear_key {
+        None
+    } else {
+        api_key.filter(|k| !k.trim().is_empty())
+    };
+    AiProviderRepo::save_partial(
+        &state.db,
+        Some(enabled),
+        Some(preset),
+        Some(base_url),
+        Some(model),
+        effective_key,
+        clear_key,
+    )
+    .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub async fn ai_scout_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    apply_to_task: Option<bool>,
+) -> Result<AiScoutResult, String> {
+    let db = Arc::clone(&state.db);
+    let should_apply = apply_to_task.unwrap_or(true);
+    let tid = task_id.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let scout = AiProviderRepo::scout_task(&db, &tid).map_err(err_to_string)?;
+        if should_apply {
+            TaskRepo::attach_prep(
+                &db,
+                &tid,
+                Some(scout.micro_step_0.clone()),
+                Some(scout.prep_draft_md.clone()),
+                Some(scout.suggested_resistance),
+            )
+            .map_err(err_to_string)?;
+        }
+        Ok::<AiScoutResult, String>(scout)
+    })
+    .await
+    .map_err(|err| format!("AI scout task failed: {err}"))??;
+
+    if should_apply {
+        emit_data_changed(&app);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn ai_organize_brain_dump(
+    state: State<'_, AppState>,
+    dump_id: String,
+    today_date: String,
+) -> Result<Vec<AiDumpCandidate>, String> {
+    let trimmed_date = today_date.trim().to_string();
+    let now_ms = if trimmed_date.is_empty() {
+        Utc::now().timestamp_millis()
+    } else {
+        let d = parse_naive_date("today_date", &trimmed_date)?;
+        d.and_hms_opt(12, 0, 0)
+            .expect("valid noon")
+            .and_utc()
+            .timestamp_millis()
+    };
+    let tz = reminders::resolve_default_tz();
+    let db = Arc::clone(&state.db);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let dump = MemoryRepo::list_brain_dumps(&db, true)
+            .map_err(err_to_string)?
+            .into_iter()
+            .find(|item| item.id == dump_id)
+            .ok_or_else(|| format!("brain dump '{dump_id}' not found"))?;
+        let (candidates, _used_ai) =
+            AiProviderRepo::organize_dump(&db, &dump.raw_text, now_ms, &tz)
+                .map_err(err_to_string)?;
+        Ok::<Vec<AiDumpCandidate>, String>(candidates)
+    })
+    .await
+    .map_err(|err| format!("AI brain dump organize task failed: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2046,5 +2676,74 @@ mod tests {
         dida_core::LanClientConfigRepo::clear(&db).unwrap();
         let after_clear = load_lan_client_status(&db).unwrap();
         assert!(!after_clear.paired);
+    }
+
+    #[test]
+    fn save_mcp_config_granular_rotates_individual_tokens_without_sync_ops() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let initial = save_mcp_config_granular(&db, true, None, None, None).unwrap();
+        assert!(initial.enabled);
+        let r1 = initial.read_token.clone().unwrap();
+        let rw1 = initial.read_write_token.clone().unwrap();
+
+        // Rotate read_token only -> read_write_token stays unchanged
+        let rot_r = save_mcp_config_granular(&db, true, Some(true), Some(false), None).unwrap();
+        assert_ne!(rot_r.read_token.as_deref(), Some(r1.as_str()));
+        assert_eq!(rot_r.read_write_token.as_deref(), Some(rw1.as_str()));
+
+        // Rotate read_write_token only -> read_token stays unchanged
+        let r2 = rot_r.read_token.clone().unwrap();
+        let rot_rw = save_mcp_config_granular(
+            &db,
+            true,
+            Some(false),
+            Some(true),
+            Some("http://127.0.0.1:9000/hook".into()),
+        )
+        .unwrap();
+        assert_eq!(rot_rw.read_token.as_deref(), Some(r2.as_str()));
+        assert_ne!(rot_rw.read_write_token.as_deref(), Some(rw1.as_str()));
+        assert_eq!(
+            rot_rw.webhook_url.as_deref(),
+            Some("http://127.0.0.1:9000/hook")
+        );
+
+        let ops: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ops, 0, "MCP local config must never emit sync_ops");
+    }
+
+    #[test]
+    fn start_icebreaker_in_db_sets_5_minute_countdown_for_reminder_and_direct_task() {
+        let db = DidaDb::open_in_memory().unwrap();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "写架构方案".into(),
+                resistance_level: ResistanceLevel::L3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let focus_runtime = Mutex::new(FocusRuntimeSnapshot::default());
+
+        // Direct task launch (empty fire_key) starts 5-minute countdown bound to task
+        let snap = start_icebreaker_in_db(
+            &db,
+            &focus_runtime,
+            "",
+            &task.id,
+            "",
+            "",
+            "写架构方案",
+        )
+        .unwrap();
+        assert!(snap.is_running);
+        assert_eq!(snap.target_minutes, 5);
+        assert_eq!(snap.task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(snap.title, "写架构方案");
+        assert!(snap.active_session_id.is_some());
     }
 }

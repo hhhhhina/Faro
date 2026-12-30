@@ -475,7 +475,7 @@ mod tests {
         assert!(tracker.remove("test::ongoing::2"));
         assert!(tracker.remove("k2"));
         assert!(tracker.titles().is_empty());
-        assert_eq!(tray::format_ongoing_tooltip(&tracker.titles()), "DidaLike");
+        assert_eq!(tray::format_ongoing_tooltip(&tracker.titles()), "Faro · 澄屿");
     }
 
     #[test]

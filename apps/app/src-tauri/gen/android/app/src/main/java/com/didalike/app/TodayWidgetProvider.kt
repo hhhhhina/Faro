@@ -70,8 +70,9 @@ class TodayWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         val snapshot = DidaNativeBridge.widgetTodaySnapshot(context)
+        val wishSummary = DidaNativeBridge.getWishSummary(context)
         for (widgetId in appWidgetIds) {
-            val views = buildRemoteViews(context, snapshot)
+            val views = buildRemoteViews(context, snapshot, wishSummary)
             appWidgetManager.updateAppWidget(widgetId, views)
         }
     }
@@ -79,8 +80,24 @@ class TodayWidgetProvider : AppWidgetProvider() {
     private fun buildRemoteViews(
         context: Context,
         snapshot: TodayWidgetSnapshot?,
+        wishSummary: WishSummarySnapshot?,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_today)
+
+        val wishBadgeText = when {
+            wishSummary == null -> null
+            wishSummary.lockedT3Title != null ->
+                "✦ ${wishSummary.spendBalance} · 梦想 ${wishSummary.t3ProgressPct}%"
+            wishSummary.spendBalance > 0L || wishSummary.dreamBalance > 0L ->
+                "✦ ${wishSummary.spendBalance}分"
+            else -> null
+        }
+        if (wishBadgeText != null) {
+            views.setTextViewText(R.id.widget_today_wish_badge, wishBadgeText)
+            views.setViewVisibility(R.id.widget_today_wish_badge, View.VISIBLE)
+        } else {
+            views.setViewVisibility(R.id.widget_today_wish_badge, View.GONE)
+        }
 
         val openToday = PendingIntent.getActivity(
             context,

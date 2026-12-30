@@ -1,13 +1,35 @@
 ---
 name: dida-agent
-description: Use when reading schedules, checking free time slots, inspecting habits or focus stats, creating or rescheduling tasks, running atomic batch plans, or undoing changes via the local DidaLike `dida` CLI.
+description: Use when reading schedules, checking free time slots, inspecting habits or focus stats, creating or rescheduling tasks, running atomic batch plans, attaching anti-procrastination prep drafts, managing wishes/memories/brain dumps, or connecting via MCP stdio/HTTP using the local Faro / DidaLike CLI (`faro` / `dida`).
 ---
 
-# DidaLike Agent CLI (`dida`)
+# Faro · 澄屿 / DidaLike Agent CLI & MCP (`faro` / `dida`)
 
-Use the native `dida` binary to inspect and modify the user's local DidaLike database. It connects to the running Windows desktop app over localhost IPC (`127.0.0.1` + Bearer token from `%APPDATA%/DidaLike/ipc.json`) so UI views, reminders, and LAN sync update immediately, and falls back transparently to direct SQLite WAL when the desktop app is closed.
+Use the native `faro` (or `dida`) binary to inspect and modify the user's local Faro / DidaLike database. Both binaries are compiled from `dida-cli` and share identical commands and flags. Commands connect to the running Windows desktop app over localhost IPC (`127.0.0.1` + Bearer token from `%APPDATA%/DidaLike/ipc.json`) so UI views, reminders, and LAN sync update immediately, and fall back transparently to direct SQLite WAL when the desktop app is closed.
 
 Always pass `--json` for machine-readable output.
+
+## MCP Server (Pure Rust, Zero Node Dependency)
+
+Faro exposes a full JSON-RPC 2.0 MCP server over two local channels:
+
+1. **Stdio MCP (`faro mcp` / `dida mcp`)** — For Antigravity, Claude Desktop, Codex, Cursor, or local MCP hosts:
+   ```powershell
+   faro mcp
+   # Or target an isolated SQLite DB:
+   faro --db D:\path\to\dida.db mcp
+   ```
+   - Reads newline-delimited JSON-RPC 2.0 requests from `stdin` and writes responses to `stdout` (notifications such as `notifications/initialized` emit zero output; logs never pollute `stdout`).
+   - Runs with `ReadWrite` scope locally; every mutating tool tags `source_agent` and integrates with the Undo History log.
+
+2. **Desktop Host Streamable HTTP (`POST http://127.0.0.1:<port>/mcp`)** — Served directly by the resident Rust desktop host even when the main window is closed:
+   - Authenticate via `Authorization: Bearer <token>` using either the configured `read` / `read_write` token (from Settings → AI & Memory / MCP) or the local IPC token in `%APPDATA%/DidaLike/ipc.json` (`ReadWrite` scope).
+   - `read` tokens may call read-only tools; write tools return JSON-RPC error `-32003` (`insufficient scope: read-only token`).
+   - Successful writes emit `dida://data-changed` so the desktop UI refreshes live. Notifications return `202 Accepted`.
+
+**Available MCP Tools (12):**
+- Read-only: `get_focus_brief`, `list_tasks`, `get_wish_summary`, `list_memories`, `list_brain_dumps`
+- Read/Write (undoable / synced): `attach_prep_draft`, `create_task`, `complete_task`, `diagnose_task`, `ingest_brain_dump`, `upsert_memory`, `redeem_wish`
 
 ## Global Flags & Exit Codes
 
@@ -117,6 +139,23 @@ Every mutating command executes through `PlanningEngine::execute_batch` (source 
 - `dida sync webdav config [--enable|--disable] [--url <URL>] [--username <U>] [--password <P>|--clear-password] [--root <PATH>] [--interval <SEC>] --json` — Configure WebDAV encrypted fallback sync (preserves the stored password unless replaced with `--password` or removed with `--clear-password`).
 - `dida sync webdav test --json` — Verify WebDAV connectivity and credentials against the configured endpoint.
 - `dida sync now --json` — Run enabled LAN and/or WebDAV sync immediately.
+
+## Anti-Procrastination, Economy, Memory & Brain Dump Commands (M5–M6)
+
+All subcommands below work identically with `faro` or `dida`:
+
+- `faro agent brief [--date <DATE>] --json` — Return the distilled `<=200`-char `brief_text`, today's `focus_tasks`, `stuck_tasks`, `pending_dumps`, objective `facts`, `active_memories`, and `economy` summary without bloating agent context.
+- `faro task attach-prep <ID> [--step0 <TEXT>] [--draft <MD>] [--resistance l1|l2|l3] [--source-agent <AGENT>] --json` — Attach a 5-minute `micro_step_0` and/or 30% head-start `prep_draft_md` to a task card (recorded in undo history with `batch_id`).
+- `faro task diagnose <ID> --action split_smaller|move_waiting|swap_2min|send_to_cold [--detail <TEXT>] --json` — Apply a zero-guilt overdue diagnosis action (`swap_two_min` is also accepted as an alias for `swap_2min`; `send_to_cold` releases any WIP loot-bag hold).
+- `faro wish list [--include-archived] --json` — List T1/T2/T3 wishes.
+- `faro wish add <TITLE> --tier t1|t2|t3 --cost <N> [--url <URL>] --json` — Create a new wish in the reward pool.
+- `faro wish redeem <ID> --json` — Redeem a T1/T2 wish from `spend_balance` or a T3 dream wish from `dream_balance`.
+- `faro wish summary [--date <DATE>] --json` — Show `spend_balance`, `dream_balance`, `pending_hold_balance`, `wip_open_count`, `wip_overloaded`, `locked_t3_wish`, and `t3_progress_pct`.
+- `faro memory list [--include-muted] --json` — List transparent semantic agent memories.
+- `faro memory add --topic <TOPIC> --summary <TEXT> [--source <AGENT>] --json` — Upsert a semantic preference memory (default `--source cli`).
+- `faro dump add <TEXT> [--source <SOURCE>] --json` — Append raw text to the asynchronous `brain_dump_queue`.
+- `faro dump list [--include-resolved] --json` — List pending (or all) brain dump entries.
+- `faro dump resolve <ID> [--source-agent <AGENT>] --json` — Resolve a pending brain dump into structured tasks (idempotent and undoable).
 
 ## Atomic Batch Format (`dida batch --file <PATH> | --stdin`)
 

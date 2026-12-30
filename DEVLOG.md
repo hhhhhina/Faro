@@ -117,19 +117,33 @@
 
 ---
 
-## 当前版本验证快照（2026-12-30）
+## 2026-12-30（终）｜品牌定型「Faro · 澄屿」+ M5 抗拖延刷子心愿经济 + M6 BYOA MCP 记忆灯塔全量落地
 
-- **前端**：`tsc --noEmit` 0 错误；Vitest **73 / 73** 通过（7 个测试套件）；`vite build` 通过。
-- **Rust**：`cargo test --workspace --offline` **155 / 155** 通过；`dida-app --features custom-protocol` **31 / 31** 通过（共 **259 项自动化检查全绿**）。
-- **Windows 发行版实机采样**：
-  - 体积：`dida-app.exe`（**8.60 MB**）、`dida.exe`（**5.05 MB**）。
-  - 前台打开态：Rust 宿主 Private **14.3 MB**（WS **43.8 MB**）；WebView2 GPU 私有提交从 `606.5 MB` 降至 **373.7 MB**；CLI IPC 读写回环全通过。
-  - 关闭主窗口进托盘（静默提醒态）：WebView2 **6 → 0 个进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / WorkingSet **3.4–6.3 MB**，3 秒累计 CPU 仅 **15–31 ms**，IPC 与提醒调度全在线。
-- **Android 发行版**：`app-universal-release.apk`（**12.07 MB**）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 校验。
+完成正式品牌与图标定型，并一次性落地 M5 与 M6 全栈能力（严格守住零海外云、静默托盘 9.1 MB 与 Android APK $\le 13\text{ MB}$ 红线）：
+
+### 1. 品牌与多平台图标精修（Faro · 澄屿）
+- 确立正式名称 **Faro · 澄屿**，新增 `faro.exe` CLI 入口（同时兼容保留 `dida.exe` 与既有 `com.didalike.app` 数据目录/密钥库，零数据迁移风险）。
+- 对选定的折角台历 + 棱镜三色光束图标完成精准无损去底抠图、4× 超采样圆角抗锯齿、光学边缘提亮与小尺寸锐化，生成 Windows 7 档分辨率 `.ico`（16–256px）、应用内 `faro-icon.png` 以及小米澎湃 OS 4 原生自适应图标套件（`mipmap-anydpi-v26` + 陶瓷浅渐变底板 + 全密度 `ic_launcher_foreground.png`）。
+
+### 2. M5 — 抗拖延破冰引擎 + 克制刷子感（Looter-Lite）双轨心愿经济
+- **`dida-core` Migration `0005` & `economy` 模块**：为 `tasks` 新增 7 个抗拖延字段（`resistance_level`、`postpone_days`、`ice_broken`、`ice_broken_at`、`micro_step_0`、`prep_draft_md`、`waiting_reason`），跨自然日改期自动累加 `postpone_days`；新增 `wishes` 与只追加不可变账本 `reward_ledger` 并全量接入 M3 `ChaCha20-Poly1305` E2EE 双向同步。
+- **克制刷子机制**：`L1 / L2 / L3` 明牌整数分 + 跨日悬赏赏金（封顶 +45%）+ 连击光环（+10%/+20%）+ 三档稀有度掉落（普通 / 精良 +30% / 史诗 +80% + 双倍梦想镜像）+ 双轨 T3 梦想镜像；搭配温和软护栏（WIP > 3 起步奖半额暂存战利品袋、收尾即全额释放；极短 `L1` 第 6 条起 50% 软保底递减永不归零；4 选 1 诊断零扣分）。
+- **前台与游戏动效**：新增独立「心愿池」页、任务页顶部心愿胶囊、提醒弹窗「先试 5 分钟破冰」、Cloudy 单步隧道（含 Boss 破盾动画）、4 选 1 零愧疚诊断卡片，以及 0 常驻显存的一次性分级粒子与浮动跳字（`LootFeedbackOverlay`、`TieredLootBurst`、`ShieldCrackEffect`）。
+- **Android 增量 FFI**：`dida-ffi` 新增 4 个轻量接口（总计 **20 个 JNI 导出**），纯原生「今日待办」小组件直接展示消费池余额与 T3 梦想进度，零 Compose/Glance 增量。
+
+### 3. M6 — BYOA MCP 记忆灯塔 & 可选国内/本地 Ollama 单点触发
+- **`dida-core` Migration `0006` & `memory` / `mcp` / `ai_provider` 模块**：新增同步表 `agent_memories` 与 `brain_dump_queue`、只读客观事实聚合器与 **$\le 200$ 字记忆蒸馏简报 `build_focus_brief`**；实现纯 Rust JSON-RPC 2.0 MCP 处理器（12 个高语义工具，强制区分 `Read` / `ReadWrite` 令牌并写入本地撤销栈）。
+- **双通道零 Node MCP 网关**：提供 `faro mcp`（stdio）及挂载在常驻 Rust 宿主上的 `POST /mcp`（Streamable HTTP，写入自动推送 `dida://data-changed` 刷新界面）；关闭主窗口后 WebView2 为 0 MB，宿主依然毫秒级响应 MCP 请求。
+- **可选单点 AI（默认关闭、零聊天框）**：复用既有 `ureq` 支持 DeepSeek / 硅基流动 / 本地 Ollama（`127.0.0.1:11434/v1`）在任务卡原地「AI 侦察破盾」与倾倒盒「一键整理入库」（离线提供启发式与中文 NLP 兜底）；设置中心新增第 4 项左栏标签「AI 与记忆」。
 
 ---
 
-## 下一步计划
+## 当前版本验证快照（2026-12-30 · Faro M1–M6 全里程碑达成）
 
-- **品牌定型**：敲定正式 App 名称与全套图标（Windows `.ico` / 托盘图标 + 澎湃 OS 4 自适应图标），更新应用元数据并重出正式包。
-- **真机实测**：在小米澎湃 OS 4 手机与平板完成真机安装、防杀权限引导、锁屏强提醒、Wi-Fi 双向同步及 3 个原生桌面小组件实测，针对实机手感继续微调。
+- **前端**：`tsc --noEmit` 0 错误；Vitest **79 / 79** 通过（8 个测试套件）；`vite build` 通过。
+- **Rust（Release 模式全量验证）**：`dida-core` **119 / 119** + `dida-ffi` **8 / 8** + `dida-cli`（`dida` + `faro`）**16 / 16** + `dida-app --features custom-protocol` **34 / 34**（共 **256 项自动化检查全绿**，0 失败）。
+- **Windows 发行版实机采样**：
+  - 体积：`dida-app.exe`（**9.25 MB**）、`faro.exe` / `dida.exe`（**5.32 MB**）。
+  - 实机 E2E：`faro` CLI（`add` / `wish add` / `dump add` / `agent brief`）全回环通过。
+  - 关闭主窗口进静默托盘：WebView2 **6 → 0 进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / 工作集 **3.4 MB**；在 0-WebView2 静默态下直接调用宿主 `POST /mcp`（`tools/list` 12 工具 + `get_focus_brief`）2 次往返仅 **243 ms**。
+- **Android 发行版**：`app-universal-release.apk`（**12.81 MB**，稳控 $\le 13\text{ MB}$ 红线）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 与 **20 / 20** JNI 符号导出校验。

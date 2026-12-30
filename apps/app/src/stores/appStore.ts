@@ -15,6 +15,7 @@ import {
   type UpdateListInput,
   type UpdateTaskInput,
 } from "../lib/api";
+import { useEconomyStore } from "./economyStore";
 
 export type AppViewKey =
   | "inbox"
@@ -24,6 +25,7 @@ export type AppViewKey =
   | "eisenhower"
   | "habits"
   | "pomodoro"
+  | "wishes"
   | "completed"
   | "trash"
   | "list"
@@ -485,11 +487,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             t.id === id ? refreshed : t,
           ),
         }));
+        if (typeof api.economyClaimTaskCompletion === "function") {
+          void useEconomyStore
+            .getState()
+            .claimCompletion(id, state.todayDate, known.title)
+            .catch(() => {});
+        }
         get().bumpDataVersion();
         await get().refreshAll();
         return refreshed;
       }
 
+      const wasDone = known?.status === "done";
       const completed = await api.taskComplete(id);
       set((s) => ({
         selectedTaskFallback:
@@ -498,6 +507,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           t.id === id ? completed : t,
         ),
       }));
+      if (
+        !wasDone &&
+        completed.status === "done" &&
+        typeof api.economyClaimTaskCompletion === "function"
+      ) {
+        void useEconomyStore
+          .getState()
+          .claimCompletion(id, state.todayDate, completed.title)
+          .catch(() => {});
+      }
       get().bumpDataVersion();
       await get().refreshAll();
       return completed;

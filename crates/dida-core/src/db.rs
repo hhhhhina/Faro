@@ -11,11 +11,13 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 6;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_m2_indexes_and_reminders.sql");
 const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_m3_sync_engine.sql");
 const MIGRATION_0004_SQL: &str = include_str!("migrations/0004_m4_reminder_escalation.sql");
+const MIGRATION_0005_SQL: &str = include_str!("migrations/0005_m5_icebreaker_and_economy.sql");
+const MIGRATION_0006_SQL: &str = include_str!("migrations/0006_m6_memory_and_brain_dump.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -98,6 +100,12 @@ impl DidaDb {
             }
             if current_version < 4 {
                 tx.execute_batch(MIGRATION_0004_SQL)?;
+            }
+            if current_version < 5 {
+                tx.execute_batch(MIGRATION_0005_SQL)?;
+            }
+            if current_version < 6 {
+                tx.execute_batch(MIGRATION_0006_SQL)?;
             }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
@@ -347,10 +355,19 @@ mod tests {
             "sync_paired_devices",
             "sync_peers",
             "sync_tag_aliases",
+            "wishes",
+            "reward_ledger",
+            "agent_memories",
+            "brain_dump_queue",
         ] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
         }
-        for index in ["idx_task_tags_tag", "idx_sync_ops_device_hlc"] {
+        for index in [
+            "idx_task_tags_tag",
+            "idx_sync_ops_device_hlc",
+            "idx_reward_ledger_created_at",
+            "idx_reward_ledger_task_id",
+        ] {
             let idx_count: i64 = db
                 .conn()
                 .query_row(
@@ -369,7 +386,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "4");
+        assert_eq!(schema_version, "6");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -595,12 +612,16 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "4");
+        assert_eq!(ver, "6");
         for table in [
             "sync_field_clocks",
             "sync_paired_devices",
             "sync_peers",
             "sync_tag_aliases",
+            "wishes",
+            "reward_ledger",
+            "agent_memories",
+            "brain_dump_queue",
         ] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
         }
@@ -678,7 +699,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "4");
+        assert_eq!(ver, "6");
 
         let read_clock = |field: &str| -> (i64, String) {
             db.conn()
@@ -744,7 +765,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "4");
+        assert_eq!(ver, "6");
         let snooze_count: i64 = db
             .conn()
             .query_row(
@@ -773,6 +794,108 @@ mod tests {
             )
             .unwrap();
         assert_eq!(snooze_count_after, 2);
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_v4_database_to_v6_idempotently() {
+        let dir = std::env::temp_dir().join(format!("dida-v4-upgrade-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("dida.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(BOOTSTRAP_META_SQL).unwrap();
+            conn.execute_batch(INIT_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0002_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0003_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0004_SQL).unwrap();
+            let now = 1_700_000_000_000_i64;
+            conn.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('schema_version', '4', ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('t-legacy', 'Legacy Task', ?1, ?1)",
+                [now],
+            )
+            .unwrap();
+        }
+
+        let db = DidaDb::open(&db_path).unwrap();
+        let ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, "6");
+
+        for table in ["wishes", "reward_ledger", "agent_memories", "brain_dump_queue"] {
+            assert!(db.table_exists(table).unwrap(), "missing table {table}");
+        }
+
+        let (res_lvl, postpone_days, ice_broken, ice_broken_at, micro_step_0, prep_draft_md, waiting_reason): (
+            String,
+            i64,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = db
+            .conn()
+            .query_row(
+                "SELECT resistance_level, postpone_days, ice_broken, ice_broken_at, micro_step_0, prep_draft_md, waiting_reason
+                 FROM tasks WHERE id = 't-legacy'",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(res_lvl, "l1");
+        assert_eq!(postpone_days, 0);
+        assert_eq!(ice_broken, 0);
+        assert_eq!(ice_broken_at, None);
+        assert_eq!(micro_step_0, None);
+        assert_eq!(prep_draft_md, None);
+        assert_eq!(waiting_reason, None);
+
+        db.conn()
+            .execute(
+                "UPDATE tasks SET resistance_level = 'l3', postpone_days = 2, ice_broken = 1 WHERE id = 't-legacy'",
+                [],
+            )
+            .unwrap();
+        drop(db);
+
+        // Re-opening is idempotent and preserves M5/M6 column values.
+        let db2 = DidaDb::open(&db_path).unwrap();
+        let (res_lvl2, postpone2, ice2): (String, i64, i64) = db2
+            .conn()
+            .query_row(
+                "SELECT resistance_level, postpone_days, ice_broken FROM tasks WHERE id = 't-legacy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(res_lvl2, "l3");
+        assert_eq!(postpone2, 2);
+        assert_eq!(ice2, 1);
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }
