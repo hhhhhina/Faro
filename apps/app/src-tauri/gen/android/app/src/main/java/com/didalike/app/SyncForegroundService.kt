@@ -153,6 +153,7 @@ class SyncForegroundService : Service() {
             }
             summary.appliedOps > 0 -> {
                 AlarmScheduler.rescheduleAll(this)
+                CalendarSyncManager.syncNow(this)
                 WidgetRefresh.refreshAll(this)
                 "今日待办 $pendingCount 项 · 已同步 ${summary.appliedOps} 条更新"
             }
