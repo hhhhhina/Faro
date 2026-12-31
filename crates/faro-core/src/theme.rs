@@ -71,6 +71,16 @@ pub enum SidebarMode {
     Capsule,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeLayout {
+    #[default]
+    Cockpit,
+    Bubbles,
+}
+
+const MAX_HOME_BUBBLE_ORDER_ENTRIES: usize = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisibleModules {
@@ -313,6 +323,10 @@ pub struct LocalAppearanceConfig {
     pub window_opacity: f64,
     pub widget_styles: BTreeMap<String, WidgetStyle>,
     pub sidebar_mode: SidebarMode,
+    #[serde(default)]
+    pub home_layout: HomeLayout,
+    #[serde(default)]
+    pub home_bubble_order: Vec<String>,
 }
 
 impl Default for LocalAppearanceConfig {
@@ -324,6 +338,8 @@ impl Default for LocalAppearanceConfig {
             window_opacity: 0.78,
             widget_styles: BTreeMap::new(),
             sidebar_mode: SidebarMode::Expanded,
+            home_layout: HomeLayout::Cockpit,
+            home_bubble_order: Vec::new(),
         }
     }
 }
@@ -445,6 +461,21 @@ impl LocalAppearanceConfig {
             );
         }
 
+        let mut seen_bubbles = std::collections::HashSet::new();
+        let mut home_bubble_order = Vec::new();
+        for item in &self.home_bubble_order {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen_bubbles.insert(trimmed.to_string()) {
+                home_bubble_order.push(trimmed.to_string());
+                if home_bubble_order.len() >= MAX_HOME_BUBBLE_ORDER_ENTRIES {
+                    break;
+                }
+            }
+        }
+
         Ok(LocalAppearanceConfig {
             background_image_path,
             background_blur_px,
@@ -452,6 +483,8 @@ impl LocalAppearanceConfig {
             window_opacity,
             widget_styles,
             sidebar_mode: self.sidebar_mode,
+            home_layout: self.home_layout,
+            home_bubble_order,
         })
     }
 }
@@ -656,6 +689,7 @@ mod tests {
             window_opacity: 0.85,
             widget_styles,
             sidebar_mode: SidebarMode::Capsule,
+            ..LocalAppearanceConfig::default()
         };
         ThemeRepo::save_local_appearance(&db, &local).unwrap();
 
@@ -805,6 +839,7 @@ mod tests {
             window_opacity: -0.2,
             widget_styles: styles,
             sidebar_mode: SidebarMode::Collapsed,
+            ..LocalAppearanceConfig::default()
         };
 
         let hlc_before = db.current_hlc();
@@ -962,5 +997,62 @@ mod tests {
             .unwrap();
         let loaded = ThemeRepo::load_local_appearance(&db).unwrap();
         assert_eq!(loaded.background_image_path, None);
+    }
+
+    #[test]
+    fn local_appearance_home_layout_and_bubble_order_never_emit_sync_ops() {
+        let db = FaroDb::open_in_memory().unwrap();
+        let hlc_before = db.current_hlc();
+
+        // Legacy row without home_layout/home_bubble_order defaults cleanly.
+        let legacy_json = r#"{
+            "background_image_path": null,
+            "background_blur_px": 16.0,
+            "background_dim_opacity": 0.0,
+            "window_opacity": 0.8,
+            "widget_styles": {},
+            "sidebar_mode": "expanded"
+        }"#;
+        db.with_immediate_tx(|tx| upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, legacy_json, 1000))
+            .unwrap();
+        let loaded_legacy = ThemeRepo::load_local_appearance(&db).unwrap();
+        assert_eq!(loaded_legacy.home_layout, HomeLayout::Cockpit);
+        assert!(loaded_legacy.home_bubble_order.is_empty());
+
+        // Sanitization: trim, drop empty, deduplicate preserving order, cap at 20.
+        let mut raw_order = vec![
+            "  alpha  ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "beta".to_string(),
+            "alpha".to_string(),
+        ];
+        for i in 0..25 {
+            raw_order.push(format!("item-{i}"));
+        }
+        let saved = ThemeRepo::save_local_appearance(
+            &db,
+            &LocalAppearanceConfig {
+                home_layout: HomeLayout::Bubbles,
+                home_bubble_order: raw_order,
+                ..LocalAppearanceConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.home_layout, HomeLayout::Bubbles);
+        assert_eq!(saved.home_bubble_order.len(), 20);
+        assert_eq!(saved.home_bubble_order[0], "alpha");
+        assert_eq!(saved.home_bubble_order[1], "beta");
+        assert_eq!(saved.home_bubble_order[2], "item-0");
+
+        let reloaded = ThemeRepo::load_local_appearance(&db).unwrap();
+        assert_eq!(reloaded, saved);
+
+        let sync_ops: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops, 0);
+        assert_eq!(db.current_hlc(), hlc_before);
     }
 }

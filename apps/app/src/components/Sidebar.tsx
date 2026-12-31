@@ -4,19 +4,16 @@ import {
   ArrowLeft,
   ArrowRight,
   Calendar,
-  CheckCircle2,
   CheckSquare,
-  Gift,
-  Grid2x2,
   History,
   Minus,
   PanelLeftClose,
   PanelLeftOpen,
   Pill,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Timer,
-  Trash2,
   X,
 } from "lucide-react";
 import faroIcon from "../assets/faro-icon.webp";
@@ -33,7 +30,6 @@ interface NavItem {
   view: ActiveView;
   label: string;
   icon: ReactNode;
-  visible: boolean;
   isActive: (activeView: ActiveView) => boolean;
 }
 
@@ -41,17 +37,6 @@ export interface SidebarProps {
   onOpenSettings?: () => void;
   mobileDrawerOpen?: boolean;
   onCloseMobileDrawer?: () => void;
-}
-
-function isTaskWorkspaceView(view: ActiveView): boolean {
-  return (
-    view.key === "today" ||
-    view.key === "inbox" ||
-    view.key === "next7" ||
-    view.key === "list" ||
-    view.key === "tag" ||
-    view.key === "habits"
-  );
 }
 
 const NEXT_MODE_LABEL: Record<SidebarMode, string> = {
@@ -68,9 +53,8 @@ export function Sidebar({
   const activeView = useAppStore((s) => s.activeView);
   const undoHistory = useAppStore((s) => s.undoHistory);
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const setUndoDrawerOpen = useAppStore((s) => s.setUndoDrawerOpen);
+  const openHistoryDrawer = useAppStore((s) => s.openHistoryDrawer);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
-  const visibleModules = useThemeStore((s) => s.theme.visible_modules);
   const sidebarMode: SidebarMode = useThemeStore(
     (s) => s.localAppearance.sidebar_mode ?? "expanded",
   );
@@ -96,63 +80,32 @@ export function Sidebar({
 
   const primaryItems: NavItem[] = [
     {
-      id: "tasks",
-      view: { key: visibleModules.today ? "today" : "inbox" },
-      label: "任务",
+      id: "today",
+      view: { key: "today" },
+      label: "今天",
       icon: <CheckSquare size={17} />,
-      visible: true,
-      isActive: isTaskWorkspaceView,
+      isActive: (v) => v.key === "today",
     },
     {
       id: "calendar",
       view: { key: "calendar" },
       label: "日历",
       icon: <Calendar size={17} />,
-      visible: visibleModules.calendar,
       isActive: (v) => v.key === "calendar",
     },
     {
-      id: "eisenhower",
-      view: { key: "eisenhower" },
-      label: "四象限",
-      icon: <Grid2x2 size={17} />,
-      visible: visibleModules.eisenhower,
-      isActive: (v) => v.key === "eisenhower",
-    },
-    {
-      id: "pomodoro",
-      view: { key: "pomodoro" },
-      label: "番茄专注",
+      id: "focus",
+      view: { key: "focus" },
+      label: "专注",
       icon: <Timer size={17} />,
-      visible: visibleModules.pomodoro,
-      isActive: (v) => v.key === "pomodoro",
+      isActive: (v) => v.key === "focus",
     },
     {
-      id: "wishes",
-      view: { key: "wishes" },
-      label: "心愿池",
-      icon: <Gift size={17} />,
-      visible: true,
-      isActive: (v) => v.key === "wishes",
-    },
-  ];
-
-  const utilityItems: NavItem[] = [
-    {
-      id: "completed",
-      view: { key: "completed" },
-      label: "已完成",
-      icon: <CheckCircle2 size={16} />,
-      visible: true,
-      isActive: (v) => v.key === "completed",
-    },
-    {
-      id: "trash",
-      view: { key: "trash" },
-      label: "回收站",
-      icon: <Trash2 size={16} />,
-      visible: true,
-      isActive: (v) => v.key === "trash",
+      id: "ai",
+      view: { key: "ai" },
+      label: "AI",
+      icon: <Sparkles size={17} />,
+      isActive: (v) => v.key === "ai",
     },
   ];
 
@@ -194,53 +147,50 @@ export function Sidebar({
     capsule: boolean,
     isMobile: boolean,
   ) {
-    return items
-      .filter((item) => item.visible)
-      .map((item) => {
-        const active = item.isActive(activeView);
-        return (
-          <button
-            key={item.id}
-            type="button"
-            title={item.label}
-            aria-label={item.label}
-            aria-current={active ? "page" : undefined}
-            onClick={() => handleSelectView(item.view, isMobile)}
-            className={`faro-transition cloudy-press relative z-0 flex items-center ${
-              compact
-                ? capsule
-                  ? "mx-auto h-10 w-10 justify-center rounded-full"
-                  : "mx-auto h-9 w-10 justify-center rounded-xl"
-                : "w-full gap-2.5 px-3 py-2 text-left text-[0.8125rem] font-medium"
-            } hover:bg-black/5 dark:hover:bg-white/10`}
-            style={{
-              borderRadius: compact ? undefined : "var(--radius-control)",
-              color: active ? "var(--accent)" : "var(--text-primary)",
-            }}
-          >
-            {active && (
-              <motion.span
-                layoutId={pillLayoutId}
-                transition={SPRING_LIQUID}
-                aria-hidden="true"
-                className={`liquid-lens-pill pointer-events-none absolute inset-0 -z-10 ${
-                  capsule ? "rounded-full" : compact ? "rounded-xl" : ""
-                }`}
-                style={{
-                  borderRadius: compact ? undefined : "var(--radius-control)",
-                }}
-              />
-            )}
-            <span className="shrink-0 opacity-90">{item.icon}</span>
-            {!compact && <span className="truncate">{item.label}</span>}
-          </button>
-        );
-      });
+    return items.map((item) => {
+      const active = item.isActive(activeView);
+      return (
+        <button
+          key={item.id}
+          type="button"
+          title={item.label}
+          aria-label={item.label}
+          aria-current={active ? "page" : undefined}
+          onClick={() => handleSelectView(item.view, isMobile)}
+          className={`faro-transition cloudy-press relative z-0 flex items-center ${
+            compact
+              ? capsule
+                ? "mx-auto h-10 w-10 justify-center rounded-full"
+                : "mx-auto h-9 w-10 justify-center rounded-xl"
+              : "w-full gap-2.5 px-3 py-2 text-left text-[0.8125rem] font-medium"
+          } hover:bg-black/5 dark:hover:bg-white/10`}
+          style={{
+            borderRadius: compact ? undefined : "var(--radius-control)",
+            color: active ? "var(--accent)" : "var(--text-primary)",
+          }}
+        >
+          {active && (
+            <motion.span
+              layoutId={pillLayoutId}
+              transition={SPRING_LIQUID}
+              aria-hidden="true"
+              className={`liquid-lens-pill pointer-events-none absolute inset-0 -z-10 ${
+                capsule ? "rounded-full" : compact ? "rounded-xl" : ""
+              }`}
+              style={{
+                borderRadius: compact ? undefined : "var(--radius-control)",
+              }}
+            />
+          )}
+          <span className="shrink-0 opacity-90">{item.icon}</span>
+          {!compact && <span className="truncate">{item.label}</span>}
+        </button>
+      );
+    });
   }
 
   return (
     <>
-      {/* Desktop / Tablet Sidebar (Expanded | Collapsed | Floating Capsule) */}
       <div
         className={`relative z-20 hidden h-full shrink-0 select-none md:flex ${
           isCapsule ? "items-center py-3 pl-3 pr-1" : ""
@@ -259,7 +209,6 @@ export function Sidebar({
                 : "glass-surface h-full w-[204px] border-y-0 border-l-0"
           }`}
         >
-          {/* Header: Logo + Collapse/Capsule controls */}
           <div
             data-tauri-drag-region={androidMode ? undefined : true}
             className={`flex shrink-0 items-center ${
@@ -316,7 +265,6 @@ export function Sidebar({
             )}
           </div>
 
-          {/* Primary & Utility Navigation */}
           <div
             className={`flex flex-1 flex-col overflow-y-auto ${
               isCompact
@@ -340,36 +288,8 @@ export function Sidebar({
                 false,
               )}
             </nav>
-
-            {isCompact && (
-              <div
-                aria-hidden="true"
-                className="my-2 h-px w-6 shrink-0"
-                style={{ backgroundColor: "var(--border-subtle)" }}
-              />
-            )}
-
-            <div
-              className={
-                isCompact
-                  ? "flex w-full flex-col items-center gap-1.5"
-                  : "mt-4 space-y-1 pt-3"
-              }
-              style={{
-                borderTop: isCompact ? "none" : "1px solid var(--border-subtle)",
-              }}
-            >
-              {renderNavItems(
-                utilityItems,
-                "sidebar-active-pill",
-                isCompact,
-                isCapsule,
-                false,
-              )}
-            </div>
           </div>
 
-          {/* Footer triggers + compact mode toggles */}
           <div
             className={`flex shrink-0 ${
               isCompact
@@ -385,7 +305,7 @@ export function Sidebar({
                 <button
                   type="button"
                   aria-label={NEXT_MODE_LABEL[sidebarMode]}
-                  title={isCapsule ? "展开侧边栏" : "展开侧边栏"}
+                  title="展开侧边栏"
                   onClick={() => setMode("expanded")}
                   className={`faro-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
                     isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
@@ -414,9 +334,9 @@ export function Sidebar({
 
             <button
               type="button"
-              aria-label="撤销历史"
-              title="撤销历史"
-              onClick={() => setUndoDrawerOpen(true)}
+              aria-label="历史"
+              title="历史"
+              onClick={() => openHistoryDrawer()}
               className={`faro-transition cloudy-press relative flex items-center justify-center gap-1.5 text-xs font-medium ${
                 isCompact
                   ? isCapsule
@@ -431,7 +351,7 @@ export function Sidebar({
               }}
             >
               <History size={14} />
-              {!isCompact && <span>撤销历史</span>}
+              {!isCompact && <span>历史</span>}
               {pendingUndoCount > 0 && (
                 <span
                   className={`${
@@ -446,8 +366,8 @@ export function Sidebar({
 
             <button
               type="button"
-              aria-label="外观设置"
-              title="设置中心"
+              aria-label="设置"
+              title="设置"
               onClick={() => handleOpenSettings(false)}
               className={`faro-transition cloudy-press-icon flex items-center justify-center ${
                 isCompact
@@ -468,7 +388,6 @@ export function Sidebar({
         </motion.aside>
       </div>
 
-      {/* HyperOS 4 mobile slide-over liquid-glass navigation drawer */}
       <AnimatePresence>
         {mobileDrawerOpen && (
           <div className="fixed inset-0 z-50 flex md:hidden">
@@ -531,18 +450,6 @@ export function Sidebar({
                     true,
                   )}
                 </nav>
-                <div
-                  className="mt-4 space-y-1 pt-3"
-                  style={{ borderTop: "1px solid var(--border-subtle)" }}
-                >
-                  {renderNavItems(
-                    utilityItems,
-                    "mobile-sidebar-active-pill",
-                    false,
-                    false,
-                    true,
-                  )}
-                </div>
               </div>
               <div
                 className="flex items-center justify-between gap-1.5 px-2.5 py-2.5"
@@ -550,9 +457,10 @@ export function Sidebar({
               >
                 <button
                   type="button"
+                  aria-label="历史"
                   onClick={() => {
                     onCloseMobileDrawer?.();
-                    setUndoDrawerOpen(true);
+                    openHistoryDrawer();
                   }}
                   className="faro-transition flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium"
                   style={{
@@ -562,11 +470,11 @@ export function Sidebar({
                   }}
                 >
                   <History size={14} />
-                  <span>撤销历史</span>
+                  <span>历史</span>
                 </button>
                 <button
                   type="button"
-                  aria-label="外观设置"
+                  aria-label="设置"
                   onClick={() => handleOpenSettings(true)}
                   className="faro-transition flex h-8 w-8 items-center justify-center"
                   style={{

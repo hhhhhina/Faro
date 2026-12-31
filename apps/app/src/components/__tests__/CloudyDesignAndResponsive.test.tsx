@@ -140,7 +140,8 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -289,7 +290,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
 
     expect(screen.queryByText("精选预设")).toBeNull();
     expect(screen.queryByText("柔和微光")).toBeNull();
-    expect(screen.getByText("材质与动态氛围")).toBeTruthy();
+    expect(screen.getByText("玻璃质感")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "柔和毛玻璃" }));
     await waitFor(() => {
@@ -299,7 +300,12 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /极光纱幕/ }));
+    // Expand Advanced appearance section for ambient_mode & sidebar_mode
+    fireEvent.click(screen.getByRole("button", { name: /高级外观设置/ }));
+
+    fireEvent.change(await screen.findByLabelText("动态氛围背景"), {
+      target: { value: "aurora" },
+    });
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("aurora");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
@@ -307,7 +313,9 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /静谧点阵/ }));
+    fireEvent.change(screen.getByLabelText("动态氛围背景"), {
+      target: { value: "dots" },
+    });
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("dots");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
@@ -315,7 +323,9 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /极简纯色/ }));
+    fireEvent.change(screen.getByLabelText("动态氛围背景"), {
+      target: { value: "minimal" },
+    });
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("minimal");
       expect(mockApi.themeSave).toHaveBeenCalledWith(
@@ -323,7 +333,9 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "胶囊悬浮" }));
+    fireEvent.change(screen.getByLabelText("侧边栏形态"), {
+      target: { value: "capsule" },
+    });
     await waitFor(() => {
       expect(mockApi.localAppearanceSave).toHaveBeenCalledWith(
         expect.objectContaining({ sidebar_mode: "capsule" }),
@@ -335,24 +347,26 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       expect(document.documentElement.getAttribute("data-glass-style")).toBe("liquid");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /丝绸流光/ }));
+    fireEvent.change(screen.getByLabelText("动态氛围背景"), {
+      target: { value: "silk" },
+    });
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-ambient-mode")).toBe("silk");
     });
   });
 
-  it("App renders responsive mobile bottom navigation bar respecting visible_modules and opens mobile sidebar drawer", async () => {
+  it("App renders responsive mobile bottom navigation bar with 4 destinations and opens mobile sidebar drawer", async () => {
     useThemeStore.setState({
       theme: {
         ...DEFAULT_THEME_CONFIG,
         color_mode: "light",
         visible_modules: {
-          today: true,
-          next_7_days: true,
-          calendar: true,
-          eisenhower: true,
+          today: false,
+          next_7_days: false,
+          calendar: false,
+          eisenhower: false,
           habits: false,
-          pomodoro: true,
+          pomodoro: false,
         },
       },
     });
@@ -360,12 +374,12 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       ...DEFAULT_THEME_CONFIG,
       color_mode: "light",
       visible_modules: {
-        today: true,
-        next_7_days: true,
-        calendar: true,
-        eisenhower: true,
+        today: false,
+        next_7_days: false,
+        calendar: false,
+        eisenhower: false,
         habits: false,
-        pomodoro: true,
+        pomodoro: false,
       },
     });
 
@@ -377,11 +391,10 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     expect(mainShell.contains(bottomNav)).toBe(true);
     expect(bottomNavWrapper.className).toContain("z-20");
 
-    expect(within(bottomNav).getByRole("button", { name: "任务" })).toBeTruthy();
+    expect(within(bottomNav).getByRole("button", { name: "今天" })).toBeTruthy();
     expect(within(bottomNav).getByRole("button", { name: "日历" })).toBeTruthy();
     expect(within(bottomNav).getByRole("button", { name: "专注" })).toBeTruthy();
-    expect(within(bottomNav).queryByRole("button", { name: "习惯" })).toBeNull();
-    expect(within(bottomNav).getByRole("button", { name: "设置" })).toBeTruthy();
+    expect(within(bottomNav).getByRole("button", { name: "AI" })).toBeTruthy();
 
     expect(screen.queryByTestId("mobile-sidebar-drawer")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "打开导航抽屉" }));
@@ -516,13 +529,8 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     useAppStore.setState({ activeView: { key: "today" }, lists: [], tasks: [] });
     render(<TaskListView />);
 
-    // Dedicated HabitPanel renders separately and checks in habit without mixing into tasks
-    const habitPanel = await screen.findByTestId("task-habit-panel");
-    expect(within(habitPanel).getByText("阅读 20 分钟")).toBeTruthy();
-    fireEvent.click(within(habitPanel).getByRole("button", { name: "打卡 阅读 20 分钟" }));
-    await waitFor(() => {
-      expect(mockApi.habitCheckin).toHaveBeenCalledWith("h-read", "2026-12-29", 1);
-    });
+    // Permanent task-classification-bar is removed
+    expect(screen.queryByTestId("task-classification-bar")).toBeNull();
 
     // Inline #tag extraction in quick-add bar
     const quickInput = screen.getByTestId("quick-add-input");
@@ -537,10 +545,11 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    // Freeform inline custom list creation directly inside TaskListView classification bar
-    const bar = screen.getByTestId("task-classification-bar");
-    fireEvent.click(within(bar).getByRole("button", { name: "新建清单" }));
-    const listInput = within(bar).getByPlaceholderText(/输入清单名称/);
+    // Custom list creation inside compact 清单 ▾ popover
+    fireEvent.click(screen.getByRole("button", { name: /清单/ }));
+    const listDialog = await screen.findByRole("dialog", { name: "按清单筛选" });
+    fireEvent.click(within(listDialog).getByRole("button", { name: /新建/ }));
+    const listInput = within(listDialog).getByPlaceholderText(/输入清单名称/);
     fireEvent.change(listInput, { target: { value: "学习计划" } });
     fireEvent.submit(listInput.closest("form")!);
     await waitFor(() => {

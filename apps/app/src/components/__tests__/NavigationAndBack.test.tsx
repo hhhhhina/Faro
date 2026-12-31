@@ -103,7 +103,7 @@ import {
 import { BrainDumpModal } from "../BrainDumpModal";
 import { Sidebar } from "../Sidebar";
 import { SingleStepTunnelModal } from "../SingleStepTunnelModal";
-import { UndoHistoryDrawer } from "../UndoHistoryDrawer";
+import { HistoryDrawer } from "../HistoryDrawer";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -266,7 +266,8 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       todayDate: "2026-12-25",
       timezone: "Asia/Shanghai",
@@ -369,7 +370,7 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     expect(useAppStore.getState().activeView.key).toBe("today");
   });
 
-  it("1b. BrainDumpModal, SingleStepTunnelModal, UndoHistoryDrawer and mobile drawer register in LIFO back stack", async () => {
+  it("1b. BrainDumpModal, SingleStepTunnelModal, HistoryDrawer and mobile drawer register in LIFO back stack", async () => {
     const closeBrainDump = vi.fn();
     const closeTunnel = vi.fn();
     const closeMobileDrawer = vi.fn();
@@ -378,20 +379,20 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     const { rerender } = render(
       <>
         <Sidebar mobileDrawerOpen onCloseMobileDrawer={closeMobileDrawer} />
-        <UndoHistoryDrawer />
+        <HistoryDrawer />
         <BrainDumpModal open onClose={closeBrainDump} />
         <SingleStepTunnelModal task={null} onClose={closeTunnel} />
       </>,
     );
 
     await act(async () => {
-      useAppStore.getState().setUndoDrawerOpen(true);
+      useAppStore.getState().openHistoryDrawer("undo");
     });
 
     rerender(
       <>
         <Sidebar mobileDrawerOpen onCloseMobileDrawer={closeMobileDrawer} />
-        <UndoHistoryDrawer />
+        <HistoryDrawer />
         <BrainDumpModal open onClose={closeBrainDump} />
         <SingleStepTunnelModal task={task} onClose={closeTunnel} />
       </>,
@@ -399,11 +400,11 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
 
     expect(useNavigationStore.getState().overlays.length).toBe(4);
 
-    // LIFO order: tunnel -> undo drawer -> brain dump -> mobile drawer
+    // LIFO order: tunnel -> history drawer -> brain dump -> mobile drawer
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     expect(closeTunnel).toHaveBeenCalledTimes(1);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
-    expect(useAppStore.getState().undoDrawerOpen).toBe(false);
+    expect(useAppStore.getState().historyDrawerOpen).toBe(false);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     expect(closeBrainDump).toHaveBeenCalledTimes(1);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
@@ -413,8 +414,30 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
 
   it("2. View history supports back/forward, clears forwardStack on new navigation, deduplicates identical views, and bounds stack to 50", async () => {
     expect(viewsEqual({ key: "today" }, { key: "today" })).toBe(true);
-    expect(viewsEqual({ key: "list", listId: "a" }, { key: "list", listId: "b" })).toBe(false);
-    expect(viewsEqual({ key: "tag", tag: "work" }, { key: "tag", tag: "work" })).toBe(true);
+    expect(
+      viewsEqual(
+        { key: "today", scope: { kind: "list", listId: "a" } },
+        { key: "today", scope: { kind: "list", listId: "b" } },
+      ),
+    ).toBe(false);
+    expect(
+      viewsEqual(
+        { key: "today", scope: { kind: "tag", tag: "work" } },
+        { key: "today", scope: { kind: "tag", tag: "work" } },
+      ),
+    ).toBe(true);
+    expect(
+      viewsEqual(
+        { key: "today", displayMode: "list" },
+        { key: "today", displayMode: "matrix" },
+      ),
+    ).toBe(false);
+    expect(
+      viewsEqual(
+        { key: "focus", tab: "timer" },
+        { key: "focus", tab: "habits" },
+      ),
+    ).toBe(false);
     expect(
       viewsEqual(
         { key: "calendar", initialDate: "2026-12-25", initialMode: "day" },
@@ -428,25 +451,25 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     await setActiveView({ key: "today" });
     expect(useNavigationStore.getState().backStack).toEqual([]);
 
-    // Navigate today -> calendar -> pomodoro -> calendar
+    // Navigate today -> calendar -> focus -> calendar
     await setActiveView({ key: "calendar" });
-    await setActiveView({ key: "pomodoro" });
+    await setActiveView({ key: "focus", tab: "timer" });
     await setActiveView({ key: "calendar" });
     expect(useNavigationStore.getState().backStack.map((v) => v.key)).toEqual([
       "today",
       "calendar",
-      "pomodoro",
+      "focus",
     ]);
 
     const applyView = (v: typeof useAppStore extends { getState: () => { activeView: infer V } } ? V : never) => {
       void useAppStore.getState().setActiveView(v, { recordHistory: false });
     };
 
-    // Go back twice: calendar -> pomodoro -> calendar
+    // Go back twice: calendar -> focus -> calendar
     expect(
       useNavigationStore.getState().goBack(useAppStore.getState().activeView, applyView),
     ).toBe(true);
-    expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+    expect(useAppStore.getState().activeView.key).toBe("focus");
 
     expect(
       useNavigationStore.getState().goBack(useAppStore.getState().activeView, applyView),
@@ -454,25 +477,27 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     expect(useAppStore.getState().activeView.key).toBe("calendar");
     expect(useNavigationStore.getState().forwardStack.map((v) => v.key)).toEqual([
       "calendar",
-      "pomodoro",
+      "focus",
     ]);
 
-    // Go forward once: calendar -> pomodoro
+    // Go forward once: calendar -> focus
     expect(
       useNavigationStore.getState().goForward(useAppStore.getState().activeView, applyView),
     ).toBe(true);
-    expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+    expect(useAppStore.getState().activeView.key).toBe("focus");
     expect(useNavigationStore.getState().forwardStack.map((v) => v.key)).toEqual([
       "calendar",
     ]);
 
     // New navigation clears forwardStack
-    await useAppStore.getState().setActiveView({ key: "eisenhower" });
+    await useAppStore.getState().setActiveView({ key: "today", displayMode: "matrix" });
     expect(useNavigationStore.getState().forwardStack).toEqual([]);
 
     // Bounded to 50 entries
     for (let i = 0; i < 65; i += 1) {
-      await useAppStore.getState().setActiveView({ key: "list", listId: `list-${i}` });
+      await useAppStore
+        .getState()
+        .setActiveView({ key: "today", scope: { kind: "list", listId: `list-${i}` } });
     }
     expect(useNavigationStore.getState().backStack.length).toBe(50);
   });
@@ -487,10 +512,10 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     expect(backBtn.disabled).toBe(true);
     expect(forwardBtn.disabled).toBe(true);
 
-    // Navigate today -> calendar -> pomodoro
+    // Navigate today -> calendar -> focus
     await act(async () => {
       await useAppStore.getState().setActiveView({ key: "calendar" });
-      await useAppStore.getState().setActiveView({ key: "pomodoro" });
+      await useAppStore.getState().setActiveView({ key: "focus", tab: "timer" });
     });
     expect(backBtn.disabled).toBe(false);
     expect(forwardBtn.disabled).toBe(true);
@@ -520,12 +545,12 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     expect(useNavigationStore.getState().backStack.map((v) => v.key)).toEqual(["today"]);
     expect(forwardBtn.disabled).toBe(false);
 
-    // After 120ms, mouseup button 4 goes forward: calendar -> pomodoro
+    // After 120ms, mouseup button 4 goes forward: calendar -> focus
     nowSpy.mockReturnValue(1_200);
     act(() => {
       window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 4 }));
     });
-    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("pomodoro"));
+    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("focus"));
 
     // Alt+ArrowLeft goes back, Alt+ArrowRight goes forward; IME composing is ignored
     act(() => {
@@ -538,7 +563,7 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
       });
       window.dispatchEvent(imeEv);
     });
-    expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+    expect(useAppStore.getState().activeView.key).toBe("focus");
 
     act(() => {
       window.dispatchEvent(
@@ -562,13 +587,13 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
         }),
       );
     });
-    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("pomodoro"));
+    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("focus"));
 
     // Titlebar back/forward buttons
     fireEvent.click(backBtn);
     await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("calendar"));
     fireEvent.click(forwardBtn);
-    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("pomodoro"));
+    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("focus"));
 
     nowSpy.mockRestore();
   });

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ActiveView } from "./appStore";
+import type { ActiveView, TodayScope } from "./appStore";
 
 const MAX_HISTORY_ENTRIES = 50;
 
@@ -8,16 +8,30 @@ export interface OverlayEntry {
   close: () => void;
 }
 
-export function viewsEqual(a: ActiveView, b: ActiveView): boolean {
-  if (a.key !== b.key) return false;
-  if (a.key === "list" && b.key === "list") {
+function scopesEqual(a: TodayScope, b: TodayScope): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "list" && b.kind === "list") {
     return a.listId === b.listId;
   }
-  if (a.key === "tag" && b.key === "tag") {
+  if (a.kind === "tag" && b.kind === "tag") {
     return a.tag === b.tag;
+  }
+  return true;
+}
+
+export function viewsEqual(a: ActiveView, b: ActiveView): boolean {
+  if (a.key !== b.key) return false;
+  if (a.key === "today" && b.key === "today") {
+    return (
+      scopesEqual(a.scope ?? { kind: "today" }, b.scope ?? { kind: "today" }) &&
+      (a.displayMode ?? "list") === (b.displayMode ?? "list")
+    );
   }
   if (a.key === "calendar" && b.key === "calendar") {
     return a.initialDate === b.initialDate && a.initialMode === b.initialMode;
+  }
+  if (a.key === "focus" && b.key === "focus") {
+    return (a.tab ?? "timer") === (b.tab ?? "timer");
   }
   return true;
 }

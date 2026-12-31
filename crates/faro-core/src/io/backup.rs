@@ -2124,6 +2124,7 @@ mod tests {
             window_opacity: 0.95,
             widget_styles: BTreeMap::new(),
             sidebar_mode: crate::theme::SidebarMode::Capsule,
+            ..LocalAppearanceConfig::default()
         };
         ThemeRepo::save_local_appearance(&dst, &dst_local).unwrap();
         let stale = TaskRepo::create(&dst, CreateTaskInput::title("Stale Task")).unwrap();

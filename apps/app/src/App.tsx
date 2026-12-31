@@ -3,9 +3,10 @@ import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/
 import {
   Calendar,
   CheckSquare,
-  Gift,
+  History,
   Menu,
   SlidersHorizontal,
+  Sparkles,
   Timer,
   X,
 } from "lucide-react";
@@ -24,13 +25,16 @@ import {
   rescheduleAndroidAlarms,
   triggerAndroidCalendarSync,
 } from "./lib/androidBridge";
-import { useAppStore, type ActiveView } from "./stores/appStore";
+import { resolveFocusTab, useAppStore, type ActiveView } from "./stores/appStore";
 import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useNavigationStore } from "./stores/navigationStore";
 import { usePreferencesStore } from "./stores/preferencesStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
+import { CollapsibleSection } from "./components/CollapsibleSection";
+import { FocusHubView } from "./components/FocusHubView";
+import { HistoryDrawer } from "./components/HistoryDrawer";
 import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
 import {
   createPageTransitionVariants,
@@ -38,15 +42,12 @@ import {
   resolveMotionProfile,
   SPRING_SNAPPY,
 } from "./components/MotionPrimitives";
-import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
-import { TaskListView } from "./components/TaskListView";
-import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
-import { EisenhowerView } from "./components/EisenhowerView";
-import { UndoHistoryDrawer } from "./components/UndoHistoryDrawer";
-import { CalendarView } from "./components/calendar/CalendarView";
-import { PomodoroView } from "./components/PomodoroView";
-import { WishPoolView } from "./components/WishPoolView";
+import { SettingsAiMemoryTab } from "./components/SettingsAiMemoryTab";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
+import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
+import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
+import { TaskListView } from "./components/TaskListView";
+import { CalendarView } from "./components/calendar/CalendarView";
 
 declare global {
   interface Window {
@@ -56,15 +57,57 @@ declare global {
 
 const NAV_EVENT_DEDUPE_MS = 120;
 
+function AiHubShell() {
+  return (
+    <section
+      data-testid="ai-hub-shell"
+      className="custom-scrollbar flex h-full min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-6"
+    >
+      <header className="glass-card flex items-center gap-3 p-4">
+        <span
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            color: "var(--accent)",
+          }}
+        >
+          <Sparkles size={18} />
+        </span>
+        <div className="min-w-0">
+          <h1
+            className="text-lg font-bold tracking-tight"
+            style={{ color: "var(--text-primary)" }}
+          >
+            AI 工作台
+          </h1>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            聚焦简报、智能整理与个性化设置调优将在下方展开
+          </p>
+        </div>
+      </header>
+
+      <div className="glass-surface rounded-2xl p-4">
+        <CollapsibleSection
+          sectionId="ai-advanced"
+          title="高级：记忆与连接配置"
+          bodyClassName="pt-3"
+        >
+          <SettingsAiMemoryTab />
+        </CollapsibleSection>
+      </div>
+    </section>
+  );
+}
+
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const error = useAppStore((s) => s.error);
   const clearError = useAppStore((s) => s.clearError);
   const dataVersion = useAppStore((s) => s.dataVersion);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const openHistoryDrawer = useAppStore((s) => s.openHistoryDrawer);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const colorMode = useThemeStore((s) => s.theme.color_mode);
-  const visibleModules = useThemeStore((s) => s.theme.visible_modules);
   const hasWallpaper = useThemeStore(
     (s) => Boolean(s.localAppearance.background_image_path),
   );
@@ -230,7 +273,7 @@ export function App() {
       if (!view) return;
       switch (view) {
         case "pomodoro":
-          void useAppStore.getState().setActiveView({ key: "pomodoro" });
+          void useAppStore.getState().setActiveView({ key: "focus", tab: "timer" });
           useAppStore.getState().bumpDataVersion();
           if (hasTauriRuntime()) {
             void api
@@ -247,7 +290,7 @@ export function App() {
           void useAppStore.getState().setActiveView({ key: "calendar" });
           break;
         case "habits":
-          void useAppStore.getState().setActiveView({ key: "habits" });
+          void useAppStore.getState().setActiveView({ key: "focus", tab: "habits" });
           break;
         case "quick_add":
           void useAppStore.getState().setActiveView({ key: "today" });
@@ -276,8 +319,10 @@ export function App() {
       void useAppStore.getState().refreshAll();
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
+      const current = useAppStore.getState().activeView;
       if (
-        useAppStore.getState().activeView.key === "pomodoro" &&
+        current.key === "focus" &&
+        resolveFocusTab(current) === "timer" &&
         hasTauriRuntime()
       ) {
         void api
@@ -366,34 +411,21 @@ export function App() {
             initialMode={activeView.initialMode}
           />
         );
-      case "eisenhower":
-        return <EisenhowerView />;
-      case "habits":
-        return <TaskListView />;
-      case "pomodoro":
+      case "focus":
         return (
-          <PomodoroView
+          <FocusHubView
             refreshSignal={dataVersion}
             onSessionLogged={() => useAppStore.getState().bumpDataVersion()}
           />
         );
-      case "wishes":
-        return <WishPoolView />;
+      case "ai":
+        return <AiHubShell />;
       default:
         return <TaskListView />;
     }
   }
 
-  const viewTransitionKey =
-    activeView.key === "inbox" ||
-    activeView.key === "today" ||
-    activeView.key === "next7"
-      ? "task-scope"
-      : activeView.key === "list"
-        ? `list:${activeView.listId}`
-        : activeView.key === "tag"
-          ? `tag:${activeView.tag}`
-          : activeView.key;
+  const viewTransitionKey = activeView.key;
 
   const navOrderRef = useRef<{ key: string; order: number; dir: -1 | 1 }>({
     key: viewTransitionKey,
@@ -411,69 +443,44 @@ export function App() {
   }
   const navDirection = navOrderRef.current.dir;
 
-  const isTaskActive =
-    activeView.key === "inbox" ||
-    activeView.key === "today" ||
-    activeView.key === "next7" ||
-    activeView.key === "list" ||
-    activeView.key === "tag" ||
-    activeView.key === "habits" ||
-    activeView.key === "completed" ||
-    activeView.key === "trash";
-
   const mobileTabs = [
     {
-      id: "tasks",
-      label: "任务",
+      id: "today",
+      label: "今天",
       icon: CheckSquare,
-      active: isTaskActive,
-      visible: true,
-      onClick: () =>
-        void setActiveView({ key: visibleModules.today ? "today" : "inbox" }),
+      active: activeView.key === "today",
+      onClick: () => void setActiveView({ key: "today" }),
     },
     {
       id: "calendar",
       label: "日历",
       icon: Calendar,
       active: activeView.key === "calendar",
-      visible: visibleModules.calendar,
       onClick: () => void setActiveView({ key: "calendar" }),
     },
     {
-      id: "pomodoro",
+      id: "focus",
       label: "专注",
       icon: Timer,
-      active: activeView.key === "pomodoro",
-      visible: visibleModules.pomodoro,
-      onClick: () => void setActiveView({ key: "pomodoro" }),
+      active: activeView.key === "focus",
+      onClick: () => void setActiveView({ key: "focus" }),
     },
     {
-      id: "wishes",
-      label: "心愿",
-      icon: Gift,
-      active: activeView.key === "wishes",
-      visible: true,
-      onClick: () => void setActiveView({ key: "wishes" }),
+      id: "ai",
+      label: "AI",
+      icon: Sparkles,
+      active: activeView.key === "ai",
+      onClick: () => void setActiveView({ key: "ai" }),
     },
-    {
-      id: "settings",
-      label: "设置",
-      icon: SlidersHorizontal,
-      active: false,
-      visible: true,
-      onClick: () => setSettingsDrawerOpen(true),
-    },
-  ].filter((tab) => tab.visible);
+  ];
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell-root flex h-screen w-screen">
-        {/* Device-local wallpaper, dim (mounted only when active) & pure-GPU Cloudy ambient layers */}
         {hasWallpaper && <div className="app-wallpaper-layer" aria-hidden="true" />}
         {hasDimLayer && <div className="app-dim-layer" aria-hidden="true" />}
         <AmbientBackdrop />
 
-        {/* Main translucent shell */}
         <div
           data-testid="app-main-shell"
           className="relative z-10 flex h-full w-full min-w-0"
@@ -485,7 +492,6 @@ export function App() {
 
           <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden pb-20 md:pb-0">
             <DesktopWindowTitleBar />
-            {/* Compact HyperOS 4 mobile top bar */}
             <header
               className="glass-surface flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 md:hidden"
               style={{ borderBottomColor: "var(--border-subtle)" }}
@@ -513,15 +519,26 @@ export function App() {
                   Faro · 澄屿
                 </span>
               </div>
-              <button
-                type="button"
-                aria-label="打开设置"
-                onClick={() => setSettingsDrawerOpen(true)}
-                className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <SlidersHorizontal size={16} />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="打开历史"
+                  onClick={() => openHistoryDrawer()}
+                  className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <History size={16} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="打开设置"
+                  onClick={() => setSettingsDrawerOpen(true)}
+                  className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <SlidersHorizontal size={16} />
+                </button>
+              </div>
             </header>
 
             {error && (
@@ -564,7 +581,6 @@ export function App() {
             </AnimatePresence>
           </main>
 
-          {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}
           <div className="safe-bottom-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 md:hidden">
             <nav
               data-testid="mobile-bottom-nav"
@@ -607,7 +623,7 @@ export function App() {
           <TaskDetailDrawer />
         </div>
 
-        <UndoHistoryDrawer />
+        <HistoryDrawer />
         <SettingsAppearanceModal />
         <LootFeedbackOverlay />
       </div>

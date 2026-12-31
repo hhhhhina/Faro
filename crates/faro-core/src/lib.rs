@@ -70,8 +70,9 @@ pub use repo::{
     DEFAULT_MIN_PERSIST_SEC,
 };
 pub use settings::{
-    render_reminder_text, AnimationLevel, AppPreferences, CalendarDefaultMode, DeskCalendarMode,
-    DeviceReminderSettings, ReminderSoundPreset, ReminderTemplateContext, SettingsRepo,
+    render_reminder_text, settings_catalog, AnimationLevel, AppPreferences, CalendarDefaultMode,
+    DeskCalendarMode, DeviceReminderSettings, ReminderSoundPreset, ReminderTemplateContext,
+    SettingsCatalogEntry, SettingsCatalogOption, SettingsFieldKind, SettingsLevel, SettingsRepo,
     APP_PREFERENCES_META_KEY, DESKTOP_EXE_PATH_META_KEY, DEVICE_REMINDER_SETTINGS_META_KEY,
     MAX_CUSTOM_SOUND_BYTES, MAX_REMINDER_MESSAGE_CHARS,
 };
@@ -93,7 +94,7 @@ pub use sync::{
     WEBDAV_INGESTED_CHUNKS_META_KEY, WS_AAD,
 };
 pub use theme::{
-    AmbientMode, ColorMode, CornerRadius, Density, GlassStyle, LocalAppearanceConfig, SidebarMode,
-    ThemeConfig, ThemePreset, ThemeRepo, VisibleModules, WidgetStyle, LOCAL_APPEARANCE_META_KEY,
-    MAX_FONT_SCALE, MIN_FONT_SCALE, THEME_CONFIG_META_KEY,
+    AmbientMode, ColorMode, CornerRadius, Density, GlassStyle, HomeLayout, LocalAppearanceConfig,
+    SidebarMode, ThemeConfig, ThemePreset, ThemeRepo, VisibleModules, WidgetStyle,
+    LOCAL_APPEARANCE_META_KEY, MAX_FONT_SCALE, MIN_FONT_SCALE, THEME_CONFIG_META_KEY,
 };

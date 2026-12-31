@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bell,
@@ -8,11 +8,12 @@ import {
   Flame,
   FolderKanban,
   Gift,
+  Grid2x2,
   Inbox,
+  List as ListIcon,
   Package,
   Plus,
   Repeat,
-  RotateCcw,
   Shield,
   ShieldCheck,
   Stethoscope,
@@ -26,9 +27,13 @@ import {
   type List,
   type Task,
 } from "../lib/api";
-import { useAppStore, type ActiveView } from "../stores/appStore";
+import { useBackHandler } from "../hooks/useBackHandler";
+import {
+  resolveTodayDisplayMode,
+  resolveTodayScope,
+  useAppStore,
+} from "../stores/appStore";
 import { useEconomyStore } from "../stores/economyStore";
-import { useThemeStore } from "../stores/themeStore";
 import {
   AnimatedCheckbox,
   SPRING_LIQUID,
@@ -39,7 +44,7 @@ import {
 import { CollapsibleSection } from "./CollapsibleSection";
 import { BrainDumpModal } from "./BrainDumpModal";
 import { DeskCalendarCard } from "./DeskCalendarCard";
-import { HabitPanel } from "./HabitPanel";
+import { EisenhowerView } from "./EisenhowerView";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
 import { formatRecurrenceSummary, parseRecurrenceRule } from "./CustomRecurrencePicker";
 import { SingleStepTunnelModal } from "./SingleStepTunnelModal";
@@ -51,12 +56,12 @@ interface TaskTreeNode {
 }
 
 const SCOPE_TABS: ReadonlyArray<{
-  key: "today" | "inbox" | "next7";
+  kind: "today" | "inbox" | "next7";
   label: string;
 }> = [
-  { key: "today", label: "今天" },
-  { key: "inbox", label: "收集箱" },
-  { key: "next7", label: "最近7天" },
+  { kind: "today", label: "今天" },
+  { kind: "inbox", label: "收集箱" },
+  { kind: "next7", label: "7天" },
 ];
 
 const LIST_COLORS = [
@@ -246,10 +251,11 @@ export function TaskListView() {
   const todayDate = useAppStore((s) => s.todayDate);
   const timezone = useAppStore((s) => s.timezone);
   const todayCompletedCount = useAppStore((s) => s.todayCompletedCount);
-  const dataVersion = useAppStore((s) => s.dataVersion);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const loading = useAppStore((s) => s.loading);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setTodayScope = useAppStore((s) => s.setTodayScope);
+  const setTodayDisplayMode = useAppStore((s) => s.setTodayDisplayMode);
   const selectTask = useAppStore((s) => s.selectTask);
   const createList = useAppStore((s) => s.createList);
   const deleteList = useAppStore((s) => s.deleteList);
@@ -257,10 +263,8 @@ export function TaskListView() {
   const updateTask = useAppStore((s) => s.updateTask);
   const completeTask = useAppStore((s) => s.completeTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
-  const restoreTask = useAppStore((s) => s.restoreTask);
   const syncTaskInStore = useAppStore((s) => s.syncTaskInStore);
   const refreshAll = useAppStore((s) => s.refreshAll);
-  const visibleModules = useThemeStore((s) => s.theme.visible_modules);
   const economySummary = useEconomyStore((s) => s.summary);
   const shimmerSeq = useEconomyStore((s) => s.shimmerSeq);
   const refreshEconomySummary = useEconomyStore((s) => s.refreshSummary);
@@ -269,6 +273,9 @@ export function TaskListView() {
   const [newListName, setNewListName] = useState("");
   const [newListColor, setNewListColor] = useState(LIST_COLORS[0]);
   const [listError, setListError] = useState<string | null>(null);
+  const [filterPopover, setFilterPopover] = useState<"lists" | "tags" | null>(null);
+  const listBtnRef = useRef<HTMLButtonElement>(null);
+  const tagBtnRef = useRef<HTMLButtonElement>(null);
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [activeSubtaskParentId, setActiveSubtaskParentId] = useState<string | null>(null);
   const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState("");
@@ -278,6 +285,21 @@ export function TaskListView() {
   const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
   const [brainDumpOpen, setBrainDumpOpen] = useState(false);
   const [wishPillShimmering, setWishPillShimmering] = useState(false);
+
+  const closeFilterPopover = useCallback(() => {
+    setFilterPopover(null);
+    setAddingList(false);
+  }, []);
+  useBackHandler(
+    filterPopover === "lists",
+    closeFilterPopover,
+    "task-lists-popover",
+  );
+  useBackHandler(
+    filterPopover === "tags",
+    closeFilterPopover,
+    "task-tags-popover",
+  );
 
   useEffect(() => {
     if (economySummary === null) {
@@ -292,12 +314,10 @@ export function TaskListView() {
     return () => window.clearTimeout(timer);
   }, [shimmerSeq]);
 
-  const isTrash = activeView.key === "trash";
-  const isCompleted = activeView.key === "completed";
-  const isTagView = activeView.key === "tag";
-  const isListView = activeView.key === "list";
-  const canQuickAdd = !isTrash && !isCompleted;
-  const showHabitColumn = visibleModules.habits && !isTrash && !isCompleted;
+  const scope = resolveTodayScope(activeView);
+  const displayMode = resolveTodayDisplayMode(activeView);
+  const isTagView = scope.kind === "tag";
+  const isListView = scope.kind === "list";
 
   const listById = useMemo(() => {
     const map = new Map<string, List>();
@@ -307,39 +327,23 @@ export function TaskListView() {
     return map;
   }, [lists]);
 
-  const visibleScopeTabs = useMemo(
-    () =>
-      SCOPE_TABS.filter((tab) => {
-        if (tab.key === activeView.key) return true;
-        if (tab.key === "today") return visibleModules.today;
-        if (tab.key === "next7") return visibleModules.next_7_days;
-        return true;
-      }),
-    [activeView.key, visibleModules.today, visibleModules.next_7_days],
-  );
-
   const viewHeader = useMemo(() => {
-    switch (activeView.key) {
+    switch (scope.kind) {
       case "inbox":
         return { title: "收集箱", subtitle: "随时捕捉灵光一现的想法" };
-      case "today":
-        return { title: "今天", subtitle: todayDate };
       case "next7":
         return { title: "最近7天", subtitle: `自 ${todayDate} 起未来一周` };
-      case "completed":
-        return { title: "已完成", subtitle: "已归档完成的任务记录" };
-      case "trash":
-        return { title: "回收站", subtitle: "可一键恢复误删的任务" };
       case "tag":
-        return { title: `#${activeView.tag}`, subtitle: "按标签分类筛选" };
+        return { title: `#${scope.tag}`, subtitle: "按标签分类筛选" };
       case "list": {
-        const list = lists.find((item) => item.id === activeView.listId);
+        const list = lists.find((item) => item.id === scope.listId);
         return { title: list?.name ?? "清单", subtitle: "按自定义清单分类筛选" };
       }
+      case "today":
       default:
         return { title: "今天", subtitle: todayDate };
     }
-  }, [activeView, lists, todayDate]);
+  }, [scope, lists, todayDate]);
 
   const tree = useMemo(() => buildTaskTree(tasks), [tasks]);
   const groupedTree = useMemo(() => {
@@ -347,15 +351,6 @@ export function TaskListView() {
     const primaryNodes: TaskTreeNode[] = [];
     const laterNodes: TaskTreeNode[] = [];
     const completedNodes: TaskTreeNode[] = [];
-
-    if (isTrash || isCompleted) {
-      return {
-        overdueNodes,
-        primaryNodes: tree,
-        laterNodes,
-        completedNodes,
-      };
-    }
 
     for (const node of tree) {
       if (node.task.status === "done") {
@@ -368,7 +363,7 @@ export function TaskListView() {
         continue;
       }
       if (
-        activeView.key === "today" &&
+        scope.kind === "today" &&
         node.task.start_date !== null &&
         node.task.start_date > todayDate
       ) {
@@ -379,7 +374,7 @@ export function TaskListView() {
     }
 
     return { overdueNodes, primaryNodes, laterNodes, completedNodes };
-  }, [tree, isTrash, isCompleted, activeView.key, todayDate]);
+  }, [tree, scope.kind, todayDate]);
   const { pendingTodayCount, doneInTasksCount } = useMemo(() => {
     let pending = 0;
     let done = 0;
@@ -408,7 +403,8 @@ export function TaskListView() {
       const created = await createList(trimmed, newListColor);
       setNewListName("");
       setAddingList(false);
-      await setActiveView({ key: "list", listId: created.id });
+      setFilterPopover(null);
+      await setTodayScope({ kind: "list", listId: created.id });
     } catch (err) {
       setListError(err instanceof Error ? err.message : String(err));
     }
@@ -450,7 +446,7 @@ export function TaskListView() {
     const hasChildren = children.length > 0;
     const isCollapsed = Boolean(collapsedIds[task.id]);
     const isSelected = selectedTaskId === task.id;
-    const isComposerOpen = !isTrash && activeSubtaskParentId === task.id;
+    const isComposerOpen = activeSubtaskParentId === task.id;
     const dueBadge = formatDueBadge(task);
     const dueAnchor = task.end_date ?? task.start_date;
     const isOverdue =
@@ -511,14 +507,11 @@ export function TaskListView() {
           {/* Animated complete checkbox */}
           <AnimatedCheckbox
             checked={task.status === "done"}
-            disabled={isTrash}
             color={PRIORITY_COLOR[task.priority]}
             ariaLabel={`完成任务 ${task.title}`}
             className="mt-0.5"
             onToggle={() => {
-              if (!isTrash) {
-                void completeTask(task.id).catch(() => {});
-              }
+              void completeTask(task.id).catch(() => {});
             }}
           />
 
@@ -583,7 +576,7 @@ export function TaskListView() {
                     {task.ice_broken ? "L3 已破冰" : "L3 Boss"}
                   </span>
                 )}
-                {(task.postpone_days ?? 0) >= 2 && task.status === "todo" && !isTrash && (
+                {(task.postpone_days ?? 0) >= 2 && task.status === "todo" && (
                   <TaskDiagnosePill
                     task={task}
                     onDiagnosed={(updated) => {
@@ -598,7 +591,7 @@ export function TaskListView() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void setActiveView({ key: "list", listId: taskList.id });
+                      void setTodayScope({ kind: "list", listId: taskList.id });
                     }}
                     className="faro-transition inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium hover:brightness-95"
                     style={{
@@ -659,7 +652,7 @@ export function TaskListView() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void setActiveView({ key: "tag", tag });
+                      void setTodayScope({ kind: "tag", tag });
                     }}
                     className="faro-transition rounded-full px-1.5 py-0.5 hover:brightness-95"
                     style={{
@@ -676,8 +669,7 @@ export function TaskListView() {
 
           {/* Row actions */}
           <div className="flex shrink-0 items-center gap-1">
-            {!isTrash &&
-              task.status === "todo" &&
+            {task.status === "todo" &&
               (task.resistance_level === "l2" ||
                 task.resistance_level === "l3" ||
                 Boolean(task.micro_step_0) ||
@@ -703,69 +695,48 @@ export function TaskListView() {
                   <span>破冰隧道</span>
                 </button>
               )}
-            {!isTrash && (
-              <button
-                type="button"
-                aria-label={`添加子任务 ${task.title}`}
-                title="添加子任务"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setInlineSubtaskError(null);
-                  setInlineSubtaskTitle("");
-                  setActiveSubtaskParentId((prev) =>
-                    prev === task.id ? null : task.id,
-                  );
-                }}
-                className={`faro-transition inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-[0.6875rem] hover:bg-black/5 dark:hover:bg-white/10 ${
-                  isComposerOpen
-                    ? "opacity-100"
-                    : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                }`}
-                style={{
-                  color: isComposerOpen ? "var(--accent)" : "var(--text-tertiary)",
-                  backgroundColor: isComposerOpen ? "var(--accent-soft)" : undefined,
-                }}
-              >
-                <Plus size={12} />
-                <span>子任务</span>
-              </button>
-            )}
+            <button
+              type="button"
+              aria-label={`添加子任务 ${task.title}`}
+              title="添加子任务"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInlineSubtaskError(null);
+                setInlineSubtaskTitle("");
+                setActiveSubtaskParentId((prev) =>
+                  prev === task.id ? null : task.id,
+                );
+              }}
+              className={`faro-transition inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-[0.6875rem] hover:bg-black/5 dark:hover:bg-white/10 ${
+                isComposerOpen
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+              }`}
+              style={{
+                color: isComposerOpen ? "var(--accent)" : "var(--text-tertiary)",
+                backgroundColor: isComposerOpen ? "var(--accent-soft)" : undefined,
+              }}
+            >
+              <Plus size={12} />
+              <span>子任务</span>
+            </button>
             <PriorityPicker
               compact
-              disabled={isTrash}
               value={task.priority}
               triggerLabel={`优先级：${PRIORITY_LABEL[task.priority]}（${task.title}）`}
               onChange={(p) => {
-                if (!isTrash) {
-                  void updateTask(task.id, { priority: p }).catch(() => {});
-                }
+                void updateTask(task.id, { priority: p }).catch(() => {});
               }}
             />
-            {isTrash ? (
-              <button
-                type="button"
-                aria-label={`恢复任务 ${task.title}`}
-                onClick={() => void restoreTask(task.id).catch(() => {})}
-                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
-                style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)",
-                }}
-              >
-                <RotateCcw size={12} />
-                恢复
-              </button>
-            ) : (
-              <button
-                type="button"
-                aria-label={`删除任务 ${task.title}`}
-                onClick={() => void deleteTask(task.id).catch(() => {})}
-                className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                <Trash2 size={13} />
-              </button>
-            )}
+            <button
+              type="button"
+              aria-label={`删除任务 ${task.title}`}
+              onClick={() => void deleteTask(task.id).catch(() => {})}
+              className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              <Trash2 size={13} />
+            </button>
           </div>
         </div>
 
@@ -840,259 +811,178 @@ export function TaskListView() {
   return (
     <section
       data-testid="task-list-view"
-      className="flex h-full min-w-0 flex-1 flex-col gap-3 overflow-hidden lg:flex-row"
+      className="flex h-full min-w-0 flex-1 flex-col gap-3 overflow-hidden"
       style={{ padding: "var(--density-pad)" }}
     >
-      {/* Left / Main Task Workspace */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Compact Header + Scope Switcher */}
-        <header className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <h1
-                className="text-xl font-bold tracking-tight"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {viewHeader.title}
-              </h1>
-              {viewHeader.subtitle && (
-                <p className="text-[0.6875rem]" style={{ color: "var(--text-secondary)" }}>
-                  {viewHeader.subtitle}
-                </p>
-              )}
-            </div>
-
-            {!isTrash && !isCompleted && (
-              <div
-                role="tablist"
-                aria-label="任务范围切换"
-                className="inline-flex items-center gap-0.5 rounded-full p-1"
-                style={{
-                  backgroundColor: "var(--bg-hover)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                {visibleScopeTabs.map((tab) => {
-                  const active = activeView.key === tab.key;
-                  const target: ActiveView = { key: tab.key };
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => void setActiveView(target)}
-                      className="faro-transition cloudy-press relative z-0 rounded-full px-3 py-1 text-xs font-medium"
-                      style={{
-                        color: active ? "var(--accent)" : "var(--text-secondary)",
-                      }}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="task-scope-pill"
-                          transition={SPRING_LIQUID}
-                          aria-hidden="true"
-                          className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                        />
-                      )}
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {(isTagView || isListView) && (
-              <button
-                type="button"
-                onClick={() => void setActiveView({ key: "today" })}
-                className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
-                style={{
-                  backgroundColor: "var(--bg-glass)",
-                  border: "1px solid var(--glass-border-rim)",
-                  color: "var(--text-secondary)",
-                }}
-              >
-                <X size={12} />
-                清除筛选
-              </button>
+      {/* Compact Header + Scope Switcher + Filter Popovers + List/Matrix Toggle */}
+      <header className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div>
+            <h1
+              className="text-xl font-bold tracking-tight"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {viewHeader.title}
+            </h1>
+            {viewHeader.subtitle && (
+              <p className="text-[0.6875rem]" style={{ color: "var(--text-secondary)" }}>
+                {viewHeader.subtitle}
+              </p>
             )}
           </div>
 
-          <span
-            className="liquid-glass rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            {tasks.length} 项
-          </span>
-        </header>
-
-        {/* Inline Custom Lists & Tags Classification Ribbon (directly in Task Page!) */}
-        {!isTrash && !isCompleted && (
           <div
-            data-testid="task-classification-bar"
-            className="glass-surface mb-3 space-y-2 rounded-2xl px-3 py-2"
+            role="tablist"
+            aria-label="任务范围切换"
+            className="inline-flex items-center gap-0.5 rounded-full p-1"
+            style={{
+              backgroundColor: "var(--bg-hover)",
+              border: "1px solid var(--border-subtle)",
+            }}
           >
-            {/* Custom Lists strip */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                <FolderKanban size={12} />
-                清单
-              </span>
-              {lists.map((list) => {
-                const active =
-                  activeView.key === "list" && activeView.listId === list.id;
-                return (
-                  <div
-                    key={list.id}
-                    className="group/chip inline-flex items-center rounded-full"
-                    style={{
-                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-hover)",
-                      border: active
-                        ? "1px solid var(--accent)"
-                        : "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void setActiveView(
-                          active ? { key: "today" } : { key: "list", listId: list.id },
-                        )
-                      }
-                      className="faro-transition inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium"
-                      style={{
-                        color: active ? "var(--accent)" : "var(--text-primary)",
-                      }}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: list.color ?? "var(--accent)" }}
-                      />
-                      <span>{list.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`删除清单 ${list.name}`}
-                      title={`删除清单 ${list.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void deleteList(list.id).catch(() => {});
-                      }}
-                      className="mr-1 hidden h-4 w-4 items-center justify-center rounded-full hover:bg-rose-500/15 hover:text-rose-500 group-hover/chip:inline-flex"
-                      style={{ color: "var(--text-tertiary)" }}
-                    >
-                      <X size={10} />
-                    </button>
-                  </div>
-                );
-              })}
-
-              <button
-                type="button"
-                aria-label="新建清单"
-                onClick={() => setAddingList((prev) => !prev)}
-                className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
-                style={{
-                  borderColor: addingList ? "var(--accent)" : "var(--border-strong)",
-                  color: addingList ? "var(--accent)" : "var(--text-secondary)",
-                }}
-              >
-                <Plus size={12} />
-                <span>新建清单</span>
-              </button>
-
-              {/* Wish Status Pill + Brain Dump Trigger */}
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {SCOPE_TABS.map((tab) => {
+              const active = scope.kind === tab.kind;
+              return (
                 <button
+                  key={tab.kind}
                   type="button"
-                  data-testid="wish-status-pill"
-                  onClick={() => void setActiveView({ key: "wishes" })}
-                  className={`faro-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold hover:brightness-95 ${
-                    wishPillShimmering ? "wish-charge-shimmer" : ""
-                  }`}
-                  style={{ color: "var(--accent)" }}
-                  title="前往心愿池查看双轨进度"
-                >
-                  <Gift size={11} />
-                  <span className="tabular-nums">
-                    消费池 {economySummary?.spend_balance ?? 0} · T3{" "}
-                    {economySummary?.t3_progress_pct ?? 0}%
-                  </span>
-                  {(economySummary?.pending_hold_balance ?? 0) > 0 && (
-                    <span
-                      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[10px]"
-                      style={{
-                        backgroundColor: "rgba(245, 158, 11, 0.18)",
-                        color: "#d97706",
-                      }}
-                    >
-                      <Package size={9} />
-                      +{economySummary?.pending_hold_balance}
-                    </span>
-                  )}
-                  {economySummary?.wip_overloaded &&
-                    (economySummary?.pending_hold_balance ?? 0) === 0 && (
-                      <span
-                        className="rounded-full px-1.5 text-[10px]"
-                        style={{
-                          backgroundColor: "rgba(245, 158, 11, 0.16)",
-                          color: "#d97706",
-                        }}
-                      >
-                        精力分散
-                      </span>
-                    )}
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="open-brain-dump-btn"
-                  aria-label="打开倾倒盒"
-                  onClick={() => setBrainDumpOpen(true)}
-                  className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:brightness-95"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => void setTodayScope({ kind: tab.kind })}
+                  className="faro-transition cloudy-press relative z-0 rounded-full px-3 py-1 text-xs font-medium"
                   style={{
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
+                    color: active ? "var(--accent)" : "var(--text-secondary)",
                   }}
                 >
-                  <Inbox size={11} style={{ color: "var(--accent)" }} />
-                  <span>倾倒盒</span>
+                  {active && (
+                    <motion.span
+                      layoutId="task-scope-pill"
+                      transition={SPRING_LIQUID}
+                      aria-hidden="true"
+                      className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                    />
+                  )}
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Compact 清单 ▾ Popover */}
+          <span className="relative inline-flex">
+            <button
+              ref={listBtnRef}
+              type="button"
+              aria-expanded={filterPopover === "lists"}
+              aria-haspopup="dialog"
+              onClick={() =>
+                setFilterPopover((prev) => (prev === "lists" ? null : "lists"))
+              }
+              className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium hover:brightness-95"
+              style={{
+                borderColor: isListView ? "var(--accent)" : "var(--border-subtle)",
+                backgroundColor: isListView ? "var(--accent-soft)" : "var(--bg-glass)",
+                color: isListView ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              <FolderKanban size={12} />
+              <span>{isListView ? viewHeader.title : "清单"}</span>
+              <ChevronDown size={11} />
+            </button>
+
+            <SpringPopover
+              open={filterPopover === "lists"}
+              onClose={closeFilterPopover}
+              anchorRef={listBtnRef}
+              align="start"
+              role="dialog"
+              ariaLabel="按清单筛选"
+              className="w-64 space-y-2 p-2.5"
+            >
+              <div className="flex items-center justify-between px-1">
+                <span
+                  className="text-[11px] font-semibold"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  选择清单
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddingList((prev) => !prev)}
+                  className="faro-transition inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+                  style={{
+                    color: "var(--accent)",
+                    backgroundColor: "var(--accent-soft)",
+                  }}
+                >
+                  <Plus size={11} />
+                  新建
                 </button>
               </div>
-            </div>
 
-            {/* Freeform inline list creator */}
-            <AnimatePresence initial={false}>
+              <div className="max-h-52 space-y-0.5 overflow-y-auto">
+                {lists.length === 0 ? (
+                  <p
+                    className="px-2 py-2 text-center text-[11px]"
+                    style={{ color: "var(--text-tertiary)" }}
+                  >
+                    暂无自定义清单
+                  </p>
+                ) : (
+                  lists.map((list) => {
+                    const active = scope.kind === "list" && scope.listId === list.id;
+                    return (
+                      <div key={list.id} className="group/item flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilterPopover(null);
+                            void setTodayScope(
+                              active ? { kind: "today" } : { kind: "list", listId: list.id },
+                            );
+                          }}
+                          className="faro-transition flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                          style={{
+                            color: active ? "var(--accent)" : "var(--text-primary)",
+                            backgroundColor: active ? "var(--accent-soft)" : undefined,
+                          }}
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: list.color ?? "var(--accent)" }}
+                          />
+                          <span className="truncate">{list.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`删除清单 ${list.name}`}
+                          onClick={() => void deleteList(list.id).catch(() => {})}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 hover:bg-rose-500/10 hover:text-rose-500 group-hover/item:opacity-100 focus:opacity-100"
+                          style={{ color: "var(--text-tertiary)" }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
               {addingList && (
-                <motion.form
-                  key="inline-list-form"
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={SPRING_SNAPPY}
+                <form
                   onSubmit={(e) => void handleCreateList(e)}
-                  className="overflow-hidden"
+                  className="space-y-2 border-t pt-2"
+                  style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <input
-                      type="text"
-                      autoFocus
-                      value={newListName}
-                      onChange={(e) => setNewListName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          setAddingList(false);
-                          setNewListName("");
-                        }
-                      }}
-                      placeholder="输入清单名称，按回车创建..."
-                      className="control-surface min-w-[160px] flex-1 px-2.5 py-1 text-xs"
-                    />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newListName}
+                    onChange={(e) => setNewListName(e.target.value)}
+                    placeholder="输入清单名称..."
+                    className="control-surface w-full px-2.5 py-1 text-xs"
+                  />
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
                       {LIST_COLORS.map((c) => (
                         <button
@@ -1113,97 +1003,225 @@ export function TaskListView() {
                     <button
                       type="submit"
                       disabled={!newListName.trim()}
-                      className="faro-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                      className="faro-transition rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
                       创建
                     </button>
-                    <button
-                      type="button"
-                      aria-label="取消新建清单"
-                      onClick={() => {
-                        setAddingList(false);
-                        setNewListName("");
-                      }}
-                      className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
-                      style={{ color: "var(--text-tertiary)" }}
-                    >
-                      <X size={12} />
-                    </button>
                   </div>
-                  {listError && (
-                    <p className="mt-1 text-[0.6875rem] text-rose-500">{listError}</p>
-                  )}
-                </motion.form>
+                  {listError && <p className="text-[11px] text-rose-500">{listError}</p>}
+                </form>
               )}
-            </AnimatePresence>
+            </SpringPopover>
+          </span>
 
-            {/* Tags classification strip */}
-            <div
-              className="flex flex-wrap items-center gap-1.5 pt-1"
-              style={{ borderTop: "1px solid var(--border-subtle)" }}
+          {/* Compact 标签 ▾ Popover */}
+          <span className="relative inline-flex">
+            <button
+              ref={tagBtnRef}
+              type="button"
+              aria-expanded={filterPopover === "tags"}
+              aria-haspopup="dialog"
+              onClick={() =>
+                setFilterPopover((prev) => (prev === "tags" ? null : "tags"))
+              }
+              className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium hover:brightness-95"
+              style={{
+                borderColor: isTagView ? "var(--accent)" : "var(--border-subtle)",
+                backgroundColor: isTagView ? "var(--accent-soft)" : "var(--bg-glass)",
+                color: isTagView ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              <TagIcon size={11} />
+              <span>{isTagView ? `#${scope.tag}` : "标签"}</span>
+              <ChevronDown size={11} />
+            </button>
+
+            <SpringPopover
+              open={filterPopover === "tags"}
+              onClose={closeFilterPopover}
+              anchorRef={tagBtnRef}
+              align="start"
+              role="dialog"
+              ariaLabel="按标签筛选"
+              className="w-60 space-y-1.5 p-2.5"
             >
               <span
-                className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold"
-                style={{ color: "var(--text-tertiary)" }}
+                className="block px-1 text-[11px] font-semibold"
+                style={{ color: "var(--text-secondary)" }}
               >
-                <TagIcon size={11} />
-                标签
+                按标签筛选
               </span>
-              {tags.length > 0 ? (
-                tags.map((tagItem) => {
-                  const active =
-                    activeView.key === "tag" && activeView.tag === tagItem.name;
-                  return (
-                    <button
-                      key={tagItem.name}
-                      type="button"
-                      onClick={() =>
-                        void setActiveView(
-                          active ? { key: "today" } : { key: "tag", tag: tagItem.name },
-                        )
-                      }
-                      className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
-                      style={{
-                        backgroundColor: active ? "var(--accent)" : "var(--accent-soft)",
-                        color: active ? "#ffffff" : "var(--accent)",
-                      }}
-                    >
-                      <span>#{tagItem.name}</span>
-                      <span className="opacity-75 tabular-nums">{tagItem.task_count}</span>
-                    </button>
-                  );
-                })
-              ) : (
-                <span className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+              {tags.length === 0 ? (
+                <p
+                  className="px-2 py-2 text-center text-[11px]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
                   添加任务时输入 #标签 即可自动归类
-                </span>
+                </p>
+              ) : (
+                <div className="flex max-h-52 flex-wrap gap-1.5 overflow-y-auto px-0.5 py-1">
+                  {tags.map((tagItem) => {
+                    const active = scope.kind === "tag" && scope.tag === tagItem.name;
+                    return (
+                      <button
+                        key={tagItem.name}
+                        type="button"
+                        onClick={() => {
+                          setFilterPopover(null);
+                          void setTodayScope(
+                            active ? { kind: "today" } : { kind: "tag", tag: tagItem.name },
+                          );
+                        }}
+                        className="faro-transition inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: active ? "var(--accent)" : "var(--accent-soft)",
+                          color: active ? "#ffffff" : "var(--accent)",
+                        }}
+                      >
+                        <span>#{tagItem.name}</span>
+                        <span className="opacity-75 tabular-nums">{tagItem.task_count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </div>
+            </SpringPopover>
+          </span>
+
+          {(isTagView || isListView) && (
+            <button
+              type="button"
+              onClick={() => void setTodayScope({ kind: "today" })}
+              className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
+              style={{
+                backgroundColor: "var(--bg-glass)",
+                border: "1px solid var(--glass-border-rim)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <X size={12} />
+              清除筛选
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Inline 列表 ⇄ 四象限 segmented toggle */}
+          <div
+            role="group"
+            aria-label="显示方式"
+            className="inline-flex items-center gap-0.5 rounded-full p-0.5"
+            style={{
+              backgroundColor: "var(--bg-hover)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <button
+              type="button"
+              aria-pressed={displayMode === "list"}
+              onClick={() => void setTodayDisplayMode("list")}
+              className="faro-transition inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+              style={{
+                backgroundColor: displayMode === "list" ? "var(--bg-elevated)" : "transparent",
+                color: displayMode === "list" ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              <ListIcon size={12} />
+              列表
+            </button>
+            <button
+              type="button"
+              aria-pressed={displayMode === "matrix"}
+              onClick={() => void setTodayDisplayMode("matrix")}
+              className="faro-transition inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+              style={{
+                backgroundColor: displayMode === "matrix" ? "var(--bg-elevated)" : "transparent",
+                color: displayMode === "matrix" ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              <Grid2x2 size={12} />
+              四象限
+            </button>
           </div>
-        )}
 
-        {/* Cloudy desk calendar card on Today view */}
-        {activeView.key === "today" && (
-          <DeskCalendarCard
-            todayDate={todayDate}
-            completedCount={completedTodayCount}
-            totalCount={totalTodayCount}
-            onOpenCalendar={
-              visibleModules.calendar
-                ? (dateStr, mode) =>
-                    void setActiveView({
-                      key: "calendar",
-                      initialDate: dateStr,
-                      initialMode: mode,
-                    })
-                : undefined
-            }
-          />
-        )}
+          <button
+            type="button"
+            data-testid="wish-status-pill"
+            onClick={() => void setActiveView({ key: "focus", tab: "rewards" })}
+            className={`faro-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold hover:brightness-95 ${
+              wishPillShimmering ? "wish-charge-shimmer" : ""
+            }`}
+            style={{ color: "var(--accent)" }}
+            title="前往专注·奖励查看双轨进度"
+          >
+            <Gift size={11} />
+            <span className="tabular-nums">
+              消费池 {economySummary?.spend_balance ?? 0} · T3{" "}
+              {economySummary?.t3_progress_pct ?? 0}%
+            </span>
+            {(economySummary?.pending_hold_balance ?? 0) > 0 && (
+              <span
+                className="inline-flex items-center gap-0.5 rounded-full px-1.5 text-[10px]"
+                style={{
+                  backgroundColor: "rgba(245, 158, 11, 0.18)",
+                  color: "#d97706",
+                }}
+              >
+                <Package size={9} />
+                +{economySummary?.pending_hold_balance}
+              </span>
+            )}
+          </button>
 
-        {/* Progressive full-detail task composer */}
-        {canQuickAdd && (
+          <button
+            type="button"
+            data-testid="open-brain-dump-btn"
+            aria-label="打开倾倒盒"
+            onClick={() => setBrainDumpOpen(true)}
+            className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-95"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <Inbox size={11} style={{ color: "var(--accent)" }} />
+            <span>倾倒盒</span>
+          </button>
+
+          <span
+            className="liquid-glass rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {tasks.length} 项
+          </span>
+        </div>
+      </header>
+
+      {displayMode === "matrix" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <EisenhowerView />
+        </div>
+      ) : (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Cloudy desk calendar card on Today scope */}
+          {scope.kind === "today" && (
+            <DeskCalendarCard
+              todayDate={todayDate}
+              completedCount={completedTodayCount}
+              totalCount={totalTodayCount}
+              onOpenCalendar={(dateStr, mode) =>
+                void setActiveView({
+                  key: "calendar",
+                  initialDate: dateStr,
+                  initialMode: mode,
+                })
+              }
+            />
+          )}
+
+          {/* Progressive full-detail task composer */}
           <TaskComposerCard
             activeView={activeView}
             viewTitle={viewHeader.title}
@@ -1213,92 +1231,83 @@ export function TaskListView() {
             timezone={timezone}
             onCreateTask={createTask}
           />
-        )}
 
-        {/* Task tree */}
-        <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto pr-0.5">
-          {loading && tasks.length === 0 ? (
-            <div
-              className="flex h-36 items-center justify-center text-sm"
-              style={{ color: "var(--text-tertiary)" }}
-            >
-              正在加载...
-            </div>
-          ) : tree.length === 0 ? (
-            <div className="glass-card flex h-40 flex-col items-center justify-center gap-1.5 text-center">
-              <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
-                {isTrash
-                  ? "回收站是空的"
-                  : isCompleted
-                    ? "还没有已完成的任务"
-                    : "这里暂时没有待办任务"}
-              </p>
-              {canQuickAdd && (
+          {/* Task tree */}
+          <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto pr-0.5">
+            {loading && tasks.length === 0 ? (
+              <div
+                className="flex h-36 items-center justify-center text-sm"
+                style={{ color: "var(--text-tertiary)" }}
+              >
+                正在加载...
+              </div>
+            ) : tree.length === 0 ? (
+              <div className="glass-card flex h-40 flex-col items-center justify-center gap-1.5 text-center">
+                <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
+                  这里暂时没有待办任务
+                </p>
                 <p className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                   在上方输入框快速创建一条（输入 #标签 自动分类）
                 </p>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                {groupedTree.primaryNodes.map((node) => renderNode(node, 0))}
-              </AnimatePresence>
+              </div>
+            ) : (
+              <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {groupedTree.primaryNodes.map((node) => renderNode(node, 0))}
+                </AnimatePresence>
 
-              {groupedTree.overdueNodes.length > 0 && (
-                <CollapsibleSection
-                  sectionId="task-list-overdue"
-                  title="已逾期"
-                  badge={groupedTree.overdueNodes.length}
-                  className="pt-1"
-                  bodyClassName="pt-1.5"
-                >
-                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
-                    <AnimatePresence mode="popLayout" initial={false}>
-                      {groupedTree.overdueNodes.map((node) => renderNode(node, 0))}
-                    </AnimatePresence>
-                  </div>
-                </CollapsibleSection>
-              )}
+                {groupedTree.overdueNodes.length > 0 && (
+                  <CollapsibleSection
+                    sectionId="task-list-overdue"
+                    title="已逾期"
+                    badge={groupedTree.overdueNodes.length}
+                    className="pt-1"
+                    bodyClassName="pt-1.5"
+                  >
+                    <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        {groupedTree.overdueNodes.map((node) => renderNode(node, 0))}
+                      </AnimatePresence>
+                    </div>
+                  </CollapsibleSection>
+                )}
 
-              {groupedTree.laterNodes.length > 0 && (
-                <CollapsibleSection
-                  sectionId="task-list-later"
-                  title="稍后"
-                  badge={groupedTree.laterNodes.length}
-                  className="pt-1"
-                  bodyClassName="pt-1.5"
-                >
-                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
-                    <AnimatePresence mode="popLayout" initial={false}>
-                      {groupedTree.laterNodes.map((node) => renderNode(node, 0))}
-                    </AnimatePresence>
-                  </div>
-                </CollapsibleSection>
-              )}
+                {groupedTree.laterNodes.length > 0 && (
+                  <CollapsibleSection
+                    sectionId="task-list-later"
+                    title="稍后"
+                    badge={groupedTree.laterNodes.length}
+                    className="pt-1"
+                    bodyClassName="pt-1.5"
+                  >
+                    <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        {groupedTree.laterNodes.map((node) => renderNode(node, 0))}
+                      </AnimatePresence>
+                    </div>
+                  </CollapsibleSection>
+                )}
 
-              {groupedTree.completedNodes.length > 0 && (
-                <CollapsibleSection
-                  sectionId="task-list-completed"
-                  title="已完成"
-                  badge={groupedTree.completedNodes.length}
-                  className="pt-1"
-                  bodyClassName="pt-1.5"
-                >
-                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
-                    <AnimatePresence mode="popLayout" initial={false}>
-                      {groupedTree.completedNodes.map((node) => renderNode(node, 0))}
-                    </AnimatePresence>
-                  </div>
-                </CollapsibleSection>
-              )}
-            </div>
-          )}
+                {groupedTree.completedNodes.length > 0 && (
+                  <CollapsibleSection
+                    sectionId="task-list-completed"
+                    title="已完成"
+                    badge={groupedTree.completedNodes.length}
+                    className="pt-1"
+                    bodyClassName="pt-1.5"
+                  >
+                    <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        {groupedTree.completedNodes.map((node) => renderNode(node, 0))}
+                      </AnimatePresence>
+                    </div>
+                  </CollapsibleSection>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
-
-      {/* Right Dedicated Habits Column (Merged into Task Page, strictly separate from task rows!) */}
-      {showHabitColumn && <HabitPanel refreshSignal={dataVersion} />}
+      )}
 
       <SingleStepTunnelModal
         task={tunnelTask}

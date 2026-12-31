@@ -86,7 +86,7 @@ import { CollapsibleSection } from "../CollapsibleSection";
 import { StrongAlertWindow } from "../../widgets/StrongAlertWindow";
 import { TaskComposerCard } from "../TaskComposerCard";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
-import { UndoHistoryDrawer } from "../UndoHistoryDrawer";
+import { HistoryDrawer } from "../HistoryDrawer";
 import { QuickCaptureBar } from "../../widgets/QuickCaptureBar";
 
 function createFakeAudioContext() {
@@ -245,7 +245,8 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayDate: "2026-12-25",
@@ -692,7 +693,7 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
     expect(screen.getByDisplayValue("先打开文件")).toBeTruthy();
   });
 
-  it("QuickCaptureBar stays slim by default and UndoHistoryDrawer collapses older entries beyond top 3", async () => {
+  it("QuickCaptureBar stays slim by default and HistoryDrawer collapses older undo entries beyond top 3", async () => {
     const entries = [1, 2, 3, 4, 5].map((i) => ({
       batch_id: `batch-${i}`,
       source: i % 2 === 0 ? "cli" : "gui",
@@ -702,11 +703,15 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
       updated_at: 1735100000000 - i * 1000,
     }));
 
-    useAppStore.setState({ undoDrawerOpen: true, undoHistory: entries });
+    useAppStore.setState({
+      historyDrawerOpen: true,
+      historyTab: "undo",
+      undoHistory: entries,
+    });
     render(
       <div>
         <QuickCaptureBar />
-        <UndoHistoryDrawer />
+        <HistoryDrawer />
       </div>,
     );
 
@@ -714,14 +719,14 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
     expect(qcToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByLabelText("快添所属清单")).toBeNull();
 
-    // UndoHistoryDrawer shows top 3 directly and hides 4..5 inside collapsed section
+    // HistoryDrawer shows top 3 directly and hides 4..5 inside collapsed section
     expect(screen.getByText("操作批次 1")).toBeTruthy();
     expect(screen.getByText("操作批次 2")).toBeTruthy();
     expect(screen.getByText("操作批次 3")).toBeTruthy();
     expect(screen.queryByText("操作批次 4")).toBeNull();
     expect(screen.queryByText("操作批次 5")).toBeNull();
 
-    const olderBtn = screen.getByRole("button", { name: /更早的操作/ });
+    const olderBtn = screen.getByRole("button", { name: /更早记录/ });
     expect(olderBtn.textContent).toContain("2");
     fireEvent.click(olderBtn);
     expect(await screen.findByText("操作批次 4")).toBeTruthy();
@@ -771,7 +776,7 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
 
     render(
       <TaskComposerCard
-        activeView={{ key: "inbox" }}
+        activeView={{ key: "today", scope: { kind: "inbox" } }}
         viewTitle="收集箱"
         lists={SAMPLE_LISTS}
         tags={[]}

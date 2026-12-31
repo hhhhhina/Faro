@@ -322,6 +322,942 @@ impl DeviceReminderSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsLevel {
+    Common,
+    Advanced,
+    AiTuned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsFieldKind {
+    Bool,
+    Enum,
+    Range,
+    Text,
+    StringList,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsCatalogOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsCatalogEntry {
+    pub key: String,
+    pub section: String,
+    pub label: String,
+    pub description: String,
+    pub group: String,
+    pub level: SettingsLevel,
+    pub kind: SettingsFieldKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<SettingsCatalogOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+}
+
+fn opt(value: &str, label: &str) -> SettingsCatalogOption {
+    SettingsCatalogOption {
+        value: value.to_string(),
+        label: label.to_string(),
+    }
+}
+
+fn sound_preset_options() -> Vec<SettingsCatalogOption> {
+    vec![
+        opt("chime_soft", "澄屿柔铃"),
+        opt("bell_crisp", "清脆风铃"),
+        opt("marimba", "木琴节拍"),
+        opt("zen_bowl", "静心颂钵"),
+        opt("alarm_pulse", "紧迫脉冲"),
+        opt("custom", "本地自定义音频"),
+        opt("silent", "静音"),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entry(
+    section: &str,
+    key: &str,
+    label: &str,
+    description: &str,
+    group: &str,
+    level: SettingsLevel,
+    kind: SettingsFieldKind,
+    options: Vec<SettingsCatalogOption>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    unit: Option<&str>,
+    platform: Option<&str>,
+) -> SettingsCatalogEntry {
+    SettingsCatalogEntry {
+        key: key.to_string(),
+        section: section.to_string(),
+        label: label.to_string(),
+        description: description.to_string(),
+        group: group.to_string(),
+        level,
+        kind,
+        options,
+        min,
+        max,
+        step,
+        unit: unit.map(str::to_string),
+        platform: platform.map(str::to_string),
+    }
+}
+
+pub fn settings_catalog() -> Vec<SettingsCatalogEntry> {
+    use SettingsFieldKind::*;
+    use SettingsLevel::*;
+
+    vec![
+        // ---- Appearance: theme ----
+        entry(
+            "theme",
+            "preset_id",
+            "主题预设",
+            "同步应用的基础色板与默认风格预设",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![
+                opt("mist-light", "晨雾白"),
+                opt("obsidian-dark", "黑曜玻璃"),
+                opt("sky-gray", "晴空浅灰"),
+                opt("warm-paper", "暖纸护眼"),
+                opt("sage-glass", "森绿通透"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "color_mode",
+            "明暗模式",
+            "切换浅色、深色或自动跟随系统外观",
+            "appearance",
+            Common,
+            Enum,
+            vec![
+                opt("system", "跟随系统"),
+                opt("light", "浅色"),
+                opt("dark", "深色"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "accent_color",
+            "强调色",
+            "主按钮、高亮标签与光学折射的主色调（#RRGGBB）",
+            "appearance",
+            Common,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "glass_style",
+            "玻璃质感",
+            "选择通透液态玻璃或柔和毛玻璃表面",
+            "appearance",
+            Common,
+            Enum,
+            vec![opt("liquid", "液态玻璃"), opt("frosted", "柔和毛玻璃")],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "ambient_mode",
+            "动态氛围背景",
+            "控制底层 GPU 光影氛围纹理模式",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![
+                opt("silk", "丝绸流光"),
+                opt("aurora", "极光纱幕"),
+                opt("dots", "静谧点阵"),
+                opt("minimal", "极简纯色"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "corner_radius",
+            "圆角风格",
+            "调整卡片与输入控件的圆角弧度",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![
+                opt("sharp", "利落"),
+                opt("standard", "标准"),
+                opt("rounded", "圆润"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "density",
+            "界面密度",
+            "切换紧凑信息密度或舒展留白间距",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![opt("compact", "紧凑"), opt("comfortable", "舒展")],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "theme",
+            "font_scale",
+            "内容字号缩放",
+            "仅缩放任务正文与阅读文字，保持按钮与框架稳定",
+            "appearance",
+            Advanced,
+            Range,
+            vec![],
+            Some(0.85),
+            Some(1.35),
+            Some(0.05),
+            Some("×"),
+            None,
+        ),
+        // ---- Appearance: local_appearance (device-local, never synced) ----
+        entry(
+            "local_appearance",
+            "background_image_path",
+            "本机壁纸路径",
+            "仅本机生效的背景图片路径或安全图片 Data URI",
+            "appearance",
+            Advanced,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "background_blur_px",
+            "背景模糊半径",
+            "调整玻璃面板后方的模糊强度",
+            "appearance",
+            Advanced,
+            Range,
+            vec![],
+            Some(0.0),
+            Some(100.0),
+            Some(1.0),
+            Some("px"),
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "background_dim_opacity",
+            "壁纸暗色遮罩",
+            "在壁纸上方叠加遮罩以提升前景文字可读性",
+            "appearance",
+            Advanced,
+            Range,
+            vec![],
+            Some(0.0),
+            Some(1.0),
+            Some(0.01),
+            None,
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "window_opacity",
+            "窗口不透明度",
+            "控制主窗口表层的整体通透度（仅本机）",
+            "appearance",
+            Advanced,
+            Range,
+            vec![],
+            Some(0.35),
+            Some(1.0),
+            Some(0.01),
+            None,
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "sidebar_mode",
+            "侧边栏形态",
+            "选择桌面端展开、贴边收缩或悬浮胶囊导航",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![
+                opt("expanded", "展开"),
+                opt("collapsed", "收缩"),
+                opt("capsule", "胶囊悬浮"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "home_layout",
+            "今天主页布局",
+            "切换驾驶舱列表或气泡画布布局（仅本机）",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![opt("cockpit", "驾驶舱"), opt("bubbles", "气泡画布")],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "local_appearance",
+            "home_bubble_order",
+            "气泡排列顺序",
+            "自定义气泡画布的项目顺序（逗号分隔，最多 20 项，仅本机）",
+            "appearance",
+            AiTuned,
+            StringList,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        // ---- Appearance: preferences ----
+        entry(
+            "preferences",
+            "animation_level",
+            "动效强度",
+            "调节页面切换、翻页与弹层的弹簧动效强度",
+            "appearance",
+            Common,
+            Enum,
+            vec![
+                opt("smooth", "丝滑流畅"),
+                opt("vivid", "炫酷景深"),
+                opt("minimal", "极简轻动效"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "desk_calendar_mode",
+            "台历卡默认形态",
+            "在今天视图台历卡片中默认展示单日大数字或月历",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![opt("day", "大数字（一页一天）"), opt("month", "小数字（一页一月）")],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "calendar_default_mode",
+            "日历默认视图",
+            "打开日历页时默认进入日、周或月视图",
+            "appearance",
+            Advanced,
+            Enum,
+            vec![opt("day", "日视图"), opt("week", "周视图"), opt("month", "月视图")],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "calendar_show_lunar",
+            "显示农历信息",
+            "在台历卡与日历网格中显示农历日期与节气",
+            "appearance",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        // ---- Reminders & defaults: preferences ----
+        entry(
+            "preferences",
+            "sound_effects_enabled",
+            "界面反馈音效",
+            "启用完成任务、奖励掉落等轻柔音效",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "reminder_snooze_presets",
+            "稍后提醒预设",
+            "自定义稍后菜单中的分钟选项（逗号分隔，1–6 项）",
+            "reminders",
+            Advanced,
+            StringList,
+            vec![],
+            None,
+            None,
+            None,
+            Some("分钟"),
+            None,
+        ),
+        entry(
+            "preferences",
+            "reminder_auto_escalate_on_snooze",
+            "推迟后自动升级强提醒",
+            "轻提醒被推迟后，下次到点自动升级为强提醒",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "reminder_title_template",
+            "提醒标题模板",
+            "支持 {{任务名}} {{时间}} {{日期}} {{清单}} {{优先级}} 等变量",
+            "reminders",
+            AiTuned,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "reminder_body_template",
+            "提醒正文模板",
+            "支持 {{自定义语}} {{第0步}} {{抗拒度}} {{日期}} {{时间}} 等变量",
+            "reminders",
+            AiTuned,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_focus_minutes",
+            "默认专注时长",
+            "发起番茄专注或从提醒开跑时的默认分钟数",
+            "reminders",
+            Advanced,
+            Range,
+            vec![],
+            Some(5.0),
+            Some(180.0),
+            Some(1.0),
+            Some("分钟"),
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_break_minutes",
+            "默认短休时长",
+            "每轮专注结束后的默认休息分钟数",
+            "reminders",
+            Advanced,
+            Range,
+            vec![],
+            Some(1.0),
+            Some(60.0),
+            Some(1.0),
+            Some("分钟"),
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_icebreaker_minutes",
+            "默认破冰时长",
+            "单步破冰隧道与“先试几分钟”按钮的默认时长",
+            "reminders",
+            Advanced,
+            Range,
+            vec![],
+            Some(1.0),
+            Some(30.0),
+            Some(1.0),
+            Some("分钟"),
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_task_priority",
+            "新任务默认优先级",
+            "未手动指定或未通过自然语言识别时采用的优先级",
+            "reminders",
+            Advanced,
+            Enum,
+            vec![
+                opt("none", "无"),
+                opt("low", "低"),
+                opt("medium", "中"),
+                opt("high", "高"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_task_resistance",
+            "新任务默认抗拒度",
+            "用于任务起步难度与奖励系数计算",
+            "reminders",
+            Advanced,
+            Enum,
+            vec![
+                opt("l1", "L1 顺手"),
+                opt("l2", "L2 精英"),
+                opt("l3", "L3 Boss"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_task_reminder_mode",
+            "新任务默认提醒模式",
+            "新增提醒时默认选用的强度等级",
+            "reminders",
+            Advanced,
+            Enum,
+            vec![
+                opt("soft", "轻提醒"),
+                opt("strong", "强提醒"),
+                opt("ongoing", "常驻"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_all_day_reminder_time",
+            "全天任务默认提醒时刻",
+            "24 小时制 HH:MM（例如 09:00）",
+            "reminders",
+            Advanced,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "default_task_list_id",
+            "新任务默认清单 ID",
+            "留空时默认归入收集箱（无清单）",
+            "reminders",
+            Advanced,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        // ---- Reminders: device-local reminder_settings ----
+        entry(
+            "reminder_settings",
+            "policy",
+            "本机提醒策略",
+            "控制本设备接收全部提醒、仅轻提醒或静音",
+            "reminders",
+            Common,
+            Enum,
+            vec![
+                opt("all", "全部提醒"),
+                opt("soft_only", "仅轻提醒"),
+                opt("silent", "静音"),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "sound_preset",
+            "轻提醒提示音",
+            "选择内置柔和音色、自定义音频或静音",
+            "reminders",
+            Common,
+            Enum,
+            sound_preset_options(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "sound_volume",
+            "提示音音量",
+            "控制本机提醒与试听音量（0%–100%）",
+            "reminders",
+            Common,
+            Range,
+            vec![],
+            Some(0.0),
+            Some(1.0),
+            Some(0.05),
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "strong_sound_preset",
+            "强提醒提示音",
+            "强提醒与升级闹钟使用的提示音",
+            "reminders",
+            Advanced,
+            Enum,
+            sound_preset_options(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "custom_sound_file",
+            "自定义音频文件名",
+            "由本机音频导入管理的单段文件名",
+            "reminders",
+            AiTuned,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "custom_sound_name",
+            "自定义音频显示名",
+            "界面中展示的自定义提示音名称",
+            "reminders",
+            AiTuned,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "reminder_settings",
+            "windows_popup_enabled",
+            "桌面右下角卡片总开关",
+            "开启后允许弹出 Faro 玻璃提醒卡片",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_popup_for_soft",
+            "轻提醒使用卡片",
+            "轻提醒到点时弹出右下角玻璃卡片",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_popup_for_strong",
+            "强提醒使用卡片",
+            "强提醒到点时弹出右下角玻璃卡片",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_system_toast_enabled",
+            "Windows 系统通知总开关",
+            "开启后允许发送系统通知中心横幅",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_system_toast_for_soft",
+            "轻提醒发送系统通知",
+            "轻提醒到点时写入 Windows 通知中心",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_system_toast_for_strong",
+            "强提醒发送系统通知",
+            "强提醒到点时同时写入 Windows 通知中心",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_popup_steal_focus",
+            "弹窗自动抢占焦点",
+            "默认关闭以免打断当前键盘输入",
+            "reminders",
+            AiTuned,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "windows_soft_popup_auto_close_sec",
+            "轻提醒自动关闭秒数",
+            "设为 0 表示不自动关闭；否则为 5–300 秒",
+            "reminders",
+            AiTuned,
+            Range,
+            vec![],
+            Some(0.0),
+            Some(300.0),
+            Some(5.0),
+            Some("秒"),
+            Some("windows"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_local_alarm_enabled",
+            "Android 本地精确闹钟",
+            "使用应用本地闹钟与锁屏全屏提醒卡片",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("android"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_calendar_sync_enabled",
+            "同步到系统日历",
+            "将任务镜像写入手机系统日历以接管提醒",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("android"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_calendar_id",
+            "目标系统日历 ID",
+            "留空自动选择手机主日历",
+            "reminders",
+            Advanced,
+            Text,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("android"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_calendar_reminder_minutes",
+            "系统日历提前提醒",
+            "写入系统日历事件时默认提前多少分钟提醒",
+            "reminders",
+            Advanced,
+            Range,
+            vec![],
+            Some(0.0),
+            Some(1440.0),
+            Some(5.0),
+            Some("分钟"),
+            Some("android"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_calendar_sync_all_day",
+            "系统日历同步全天任务",
+            "开启后将全天日程也写入所选系统日历",
+            "reminders",
+            Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            Some("android"),
+        ),
+        entry(
+            "reminder_settings",
+            "android_calendar_sync_horizon_days",
+            "系统日历同步跨度",
+            "向前同步多少天内的日程到系统日历",
+            "reminders",
+            Advanced,
+            Range,
+            vec![],
+            Some(7.0),
+            Some(90.0),
+            Some(1.0),
+            Some("天"),
+            Some("android"),
+        ),
+    ]
+}
+
 pub struct SettingsRepo;
 
 impl SettingsRepo {
@@ -1047,5 +1983,134 @@ mod tests {
         };
         let (_, fb2) = render_reminder_text(&AppPreferences::default(), &bare_ctx);
         assert_eq!(fb2, "点击开始专注或推迟");
+    }
+
+    #[test]
+    fn settings_catalog_covers_all_configurable_fields_with_valid_metadata() {
+        let catalog = settings_catalog();
+        assert!(!catalog.is_empty());
+
+        let mut seen = HashSet::new();
+        for entry in &catalog {
+            assert!(!entry.key.trim().is_empty(), "catalog key must be non-empty");
+            assert!(
+                seen.insert((entry.section.as_str(), entry.key.as_str())),
+                "duplicate catalog entry {}.{}",
+                entry.section,
+                entry.key
+            );
+            assert!(
+                matches!(
+                    entry.section.as_str(),
+                    "theme" | "local_appearance" | "preferences" | "reminder_settings"
+                ),
+                "unexpected section {}",
+                entry.section
+            );
+            assert!(
+                matches!(entry.group.as_str(), "appearance" | "reminders"),
+                "unexpected group {} for {}.{}",
+                entry.group,
+                entry.section,
+                entry.key
+            );
+            assert!(!entry.label.trim().is_empty(), "empty label for {}", entry.key);
+            assert!(
+                !entry.description.trim().is_empty(),
+                "empty description for {}",
+                entry.key
+            );
+            assert!(
+                matches!(
+                    entry.platform.as_deref(),
+                    None | Some("windows") | Some("android")
+                ),
+                "unexpected platform {:?} for {}",
+                entry.platform,
+                entry.key
+            );
+            match entry.kind {
+                SettingsFieldKind::Enum => {
+                    assert!(
+                        entry.options.len() >= 2,
+                        "enum {}.{} must have >= 2 options",
+                        entry.section,
+                        entry.key
+                    );
+                    for opt in &entry.options {
+                        assert!(!opt.value.trim().is_empty());
+                        assert!(!opt.label.trim().is_empty());
+                    }
+                }
+                SettingsFieldKind::Range => {
+                    let min = entry.min.expect("range must define min");
+                    let max = entry.max.expect("range must define max");
+                    let step = entry.step.expect("range must define step");
+                    assert!(min < max, "range {}.{} min < max", entry.section, entry.key);
+                    assert!(step > 0.0, "range {}.{} step > 0", entry.section, entry.key);
+                }
+                SettingsFieldKind::Bool | SettingsFieldKind::Text | SettingsFieldKind::StringList => {}
+            }
+        }
+
+        // Governance cap: <= 5 Common entries per group.
+        for group in ["appearance", "reminders"] {
+            let common_count = catalog
+                .iter()
+                .filter(|e| e.group == group && e.level == SettingsLevel::Common)
+                .count();
+            assert!(
+                common_count <= 5,
+                "group {group} has {common_count} common entries (must be <= 5)"
+            );
+        }
+
+        // Ensure complete coverage of all non-secret configurable fields.
+        let theme_val = serde_json::to_value(crate::theme::ThemeConfig::default()).unwrap();
+        for key in theme_val.as_object().unwrap().keys() {
+            if key == "visible_modules" {
+                assert!(
+                    !seen.contains(&("theme", key.as_str())),
+                    "visible_modules must be excluded from UI catalog"
+                );
+                continue;
+            }
+            assert!(
+                seen.contains(&("theme", key.as_str())),
+                "missing theme field '{key}' in settings_catalog"
+            );
+        }
+
+        let local_val =
+            serde_json::to_value(crate::theme::LocalAppearanceConfig::default()).unwrap();
+        for key in local_val.as_object().unwrap().keys() {
+            if key == "widget_styles" {
+                assert!(
+                    !seen.contains(&("local_appearance", key.as_str())),
+                    "widget_styles must be excluded from settings_catalog"
+                );
+                continue;
+            }
+            assert!(
+                seen.contains(&("local_appearance", key.as_str())),
+                "missing local_appearance field '{key}' in settings_catalog"
+            );
+        }
+
+        let prefs_val = serde_json::to_value(AppPreferences::default()).unwrap();
+        for key in prefs_val.as_object().unwrap().keys() {
+            assert!(
+                seen.contains(&("preferences", key.as_str())),
+                "missing preferences field '{key}' in settings_catalog"
+            );
+        }
+
+        let rem_val = serde_json::to_value(DeviceReminderSettings::default()).unwrap();
+        for key in rem_val.as_object().unwrap().keys() {
+            assert!(
+                seen.contains(&("reminder_settings", key.as_str())),
+                "missing reminder_settings field '{key}' in settings_catalog"
+            );
+        }
     }
 }

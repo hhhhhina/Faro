@@ -17,7 +17,7 @@ use crate::repo::{
     CreateHabitInput, FocusRepo, HabitFrequency, HabitRepo, HabitSection, ListRepo, TaskRepo,
     UpdateHabitInput,
 };
-use crate::settings::{AppPreferences, DeviceReminderSettings, SettingsRepo};
+use crate::settings::{settings_catalog, AppPreferences, DeviceReminderSettings, SettingsRepo};
 use crate::theme::{LocalAppearanceConfig, ThemeConfig, ThemeRepo, VisibleModules, WidgetStyle};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -1151,6 +1151,19 @@ fn handle_get_settings(db: &FaroDb, args: &Value, host: &dyn McpHostOps) -> Resu
             _ => unreachable!(),
         }
     }
+    if let Some(val) = args.get("include_catalog") {
+        match val {
+            Value::Null | Value::Bool(false) => {}
+            Value::Bool(true) => {
+                result.insert("catalog".into(), to_val(settings_catalog())?);
+            }
+            _ => {
+                return Err(FaroError::Validation(
+                    "include_catalog must be a boolean".into(),
+                ));
+            }
+        }
+    }
     Ok(ToolOutcome::read(Value::Object(result)))
 }
 
@@ -2088,6 +2101,10 @@ fn mcp_tool_definitions() -> Vec<Value> {
                             "type": "string",
                             "enum": ["theme", "local_appearance", "preferences", "reminder_settings", "ai_provider_public", "autostart"]
                         }
+                    },
+                    "include_catalog": {
+                        "type": "boolean",
+                        "description": "When true, include the single-source-of-truth settings catalog metadata array."
                     }
                 }
             }
@@ -3861,5 +3878,93 @@ mod tests {
                 .unwrap()
                 .is_archived
         );
+    }
+
+    #[test]
+    fn mcp_get_settings_include_catalog_returns_catalog_and_update_settings_persists_home_layout() {
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+
+        // Default get_settings omits catalog.
+        let without_cat = handle_mcp_request_with_meta(
+            &db,
+            McpScope::Read,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "get_settings", "arguments": {} }
+            }),
+            &host,
+        );
+        let sc_without = without_cat.response.unwrap()["result"]["structuredContent"].clone();
+        assert!(sc_without.get("catalog").is_none());
+
+        // include_catalog: true returns full catalog matching settings_catalog().
+        let with_cat = handle_mcp_request_with_meta(
+            &db,
+            McpScope::Read,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "get_settings", "arguments": { "include_catalog": true } }
+            }),
+            &host,
+        );
+        let sc_with = with_cat.response.unwrap()["result"]["structuredContent"].clone();
+        let catalog_arr = sc_with["catalog"].as_array().expect("catalog must be array");
+        assert_eq!(catalog_arr.len(), crate::settings::settings_catalog().len());
+
+        // Total MCP tool count stays at 39.
+        let tools_list = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {} }),
+            &host,
+        );
+        assert_eq!(
+            tools_list.response.unwrap()["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            39
+        );
+
+        // update_settings persists local_appearance.home_layout and home_bubble_order without sync_ops.
+        let hlc_before = db.current_hlc();
+        let updated = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_settings",
+                    "arguments": {
+                        "local_appearance": {
+                            "home_layout": "bubbles",
+                            "home_bubble_order": [" task-b ", "task-a", "task-b", ""]
+                        }
+                    }
+                }
+            }),
+            &host,
+        );
+        assert!(updated.mutated);
+        assert!(updated.appearance_changed);
+        let upd_resp = updated.response.unwrap();
+        assert_eq!(upd_resp["result"]["isError"], false, "{upd_resp}");
+        let local = ThemeRepo::load_local_appearance(&db).unwrap();
+        assert_eq!(local.home_layout, crate::theme::HomeLayout::Bubbles);
+        assert_eq!(local.home_bubble_order, vec!["task-b", "task-a"]);
+
+        let sync_ops: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops, 0);
+        assert_eq!(db.current_hlc(), hlc_before);
     }
 }

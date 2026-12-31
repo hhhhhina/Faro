@@ -105,7 +105,6 @@ import {
 import { BrainDumpModal } from "../BrainDumpModal";
 import { LootFeedbackOverlay } from "../LootFeedbackOverlay";
 import { SettingsAiMemoryTab } from "../SettingsAiMemoryTab";
-import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
 import { SingleStepTunnelModal } from "../SingleStepTunnelModal";
 import { TaskListView } from "../TaskListView";
 import { WishPoolView } from "../WishPoolView";
@@ -212,7 +211,8 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -442,10 +442,13 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
       expect(mockApi.taskDiagnose).toHaveBeenCalledWith("task-stuck-1", "swap_2min");
     });
 
-    // Click wish pill navigates to wishes view
+    // Click wish pill navigates to focus rewards tab
     fireEvent.click(wishPill);
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "wishes" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "focus",
+        tab: "rewards",
+      });
     });
   });
 
@@ -615,11 +618,7 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
       has_api_key: true,
     });
 
-    // Also verify it renders inside SettingsAppearanceModal as the 4th tab
-    useAppStore.setState({ settingsDrawerOpen: true });
-    render(<SettingsAppearanceModal />);
-
-    fireEvent.click(screen.getByRole("tab", { name: /AI 与记忆/ }));
+    render(<SettingsAiMemoryTab />);
     expect(await screen.findByTestId("settings-ai-memory-tab")).toBeTruthy();
     expect(screen.getByTestId("focus-brief-box").textContent).toContain("近 7 天累计专注 240 分钟");
     expect(screen.getByText("#周报 (3)")).toBeTruthy();

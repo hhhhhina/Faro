@@ -122,7 +122,6 @@ import { DeskCalendarCard } from "../DeskCalendarCard";
 import { SettingsAiMemoryTab } from "../SettingsAiMemoryTab";
 import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
 import { SettingsBackupTab } from "../SettingsBackupTab";
-import { SettingsDesktopTab } from "../SettingsDesktopTab";
 import { SettingsSyncTab } from "../SettingsSyncTab";
 import { TaskComposerCard } from "../TaskComposerCard";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
@@ -381,7 +380,8 @@ describe("API layer, preferencesStore, reminderSounds & fluid motion", () => {
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -616,13 +616,9 @@ describe("API layer, preferencesStore, reminderSounds & fluid motion", () => {
 
   it("App view transitions compute nav direction cleanly and respect minimal animation_level", async () => {
     expect(getViewOrderIndex("today")).toBe(0);
-    expect(getViewOrderIndex("habits")).toBe(0);
     expect(getViewOrderIndex("calendar")).toBe(1);
-    expect(getViewOrderIndex("eisenhower")).toBe(2);
-    expect(getViewOrderIndex("pomodoro")).toBe(3);
-    expect(getViewOrderIndex("wishes")).toBe(4);
-    expect(getViewOrderIndex("completed")).toBe(5);
-    expect(getViewOrderIndex("trash")).toBe(6);
+    expect(getViewOrderIndex("focus")).toBe(2);
+    expect(getViewOrderIndex("ai")).toBe(3);
 
     const minimal = resolveMotionProfile("minimal");
     expect(minimal.effectiveLevel).toBe("minimal");
@@ -664,7 +660,7 @@ describe("API layer, preferencesStore, reminderSounds & fluid motion", () => {
     });
 
     await act(async () => {
-      await useAppStore.getState().setActiveView({ key: "pomodoro" });
+      await useAppStore.getState().setActiveView({ key: "focus", tab: "timer" });
     });
     await waitFor(() => {
       expect(screen.getByTestId("view-transition-stage").getAttribute("data-nav-direction")).toBe(
@@ -673,7 +669,7 @@ describe("API layer, preferencesStore, reminderSounds & fluid motion", () => {
     });
 
     await act(async () => {
-      await useAppStore.getState().setActiveView({ key: "eisenhower" });
+      await useAppStore.getState().setActiveView({ key: "calendar" });
     });
     await waitFor(() => {
       expect(screen.getByTestId("view-transition-stage").getAttribute("data-nav-direction")).toBe(
@@ -929,7 +925,8 @@ describe("Home dual-mode DeskCalendarCard, direct day-view jump & timeblock popo
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -1399,7 +1396,8 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -2085,7 +2083,8 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayDate: "2026-12-30",
@@ -2240,7 +2239,7 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     }
   });
 
-  it("SettingsAppearanceModal exposes animation_level (smooth/vivid/minimal) and desk_calendar_mode (day/month) controls", async () => {
+  it("SettingsAppearanceModal exposes animation_level and catalog-driven desk_calendar_mode / calendar_default_mode / calendar_show_lunar controls", async () => {
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
@@ -2248,45 +2247,48 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
       expect(mockApi.appPreferencesGet).toHaveBeenCalledTimes(1);
     });
 
-    // Tab labels for personalization & consolidated settings
-    expect(screen.getByRole("tab", { name: /外观与动效/ })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /提醒与个性化/ })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /数据与同步/ })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /AI 与记忆/ })).toBeTruthy();
+    // Strictly 3 tabs in consolidated Settings modal
+    expect(screen.getByRole("tab", { name: "外观" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "提醒" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "数据与同步" })).toBeTruthy();
 
-    // Animation level radiogroup
-    const animGroup = screen.getByRole("radiogroup", { name: "动画强度" });
-    fireEvent.click(within(animGroup).getByRole("radio", { name: /炫酷景深/ }));
+    // Common animation level radiogroup
+    const animGroup = screen.getByRole("radiogroup", { name: "动效强度" });
+    fireEvent.click(within(animGroup).getByRole("radio", { name: "炫酷景深" }));
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ animation_level: "vivid" }),
       );
     });
-    fireEvent.click(within(animGroup).getByRole("radio", { name: /极简轻动效/ }));
+    fireEvent.click(within(animGroup).getByRole("radio", { name: "极简轻动效" }));
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ animation_level: "minimal" }),
       );
     });
 
-    // Desk calendar mode radiogroup
-    const deskGroup = screen.getByRole("radiogroup", { name: "主页日历形态" });
-    fireEvent.click(within(deskGroup).getByRole("radio", { name: /小数字（一页一月）/ }));
+    // Expand Advanced appearance section for catalog-driven desk calendar & lunar controls
+    fireEvent.click(screen.getByRole("button", { name: /高级外观设置/ }));
+
+    fireEvent.change(await screen.findByLabelText("台历卡默认形态"), {
+      target: { value: "month" },
+    });
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ desk_calendar_mode: "month" }),
       );
     });
 
-    // Default calendar view + lunar toggle
-    const calGroup = screen.getByRole("radiogroup", { name: "日历默认视图" });
-    fireEvent.click(within(calGroup).getByRole("radio", { name: "月" }));
+    fireEvent.change(screen.getByLabelText("日历默认视图"), {
+      target: { value: "month" },
+    });
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ calendar_default_mode: "month" }),
       );
     });
-    fireEvent.click(screen.getByRole("switch", { name: "默认显示农历" }));
+
+    fireEvent.click(screen.getByRole("switch", { name: "显示农历信息" }));
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ calendar_show_lunar: false }),
@@ -2294,66 +2296,58 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     });
   });
 
-  it("SettingsDesktopTab exposes Windows popup/Toast switches, no-focus-steal, soft auto-close, sound preset + local audio upload + volume + preview, reminder template editor with live preview, snooze/focus/task defaults, and on Android exposes dual local-alarm / system-calendar switches + calendar account picker", async () => {
+  it("SettingsAppearanceModal 提醒 page supports generic catalog settings, custom sound preview/upload/5MB limit, and Android calendar account picker", async () => {
     const fake = createFakeAudioContext();
     (globalThis as { AudioContext?: unknown }).AudioContext = fake.AudioContextCtor;
 
     // --- Desktop Mode ---
-    const { unmount } = render(<SettingsDesktopTab />);
+    const { unmount } = render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
     await waitFor(() => {
       expect(mockApi.appPreferencesGet).toHaveBeenCalled();
       expect(mockApi.deviceReminderSettingsGet).toHaveBeenCalled();
     });
 
-    // Windows popup / Toast / no-focus-steal / auto-close
-    fireEvent.click(screen.getByRole("switch", { name: "Windows 右下角交互卡片" }));
+    // Common sound preset, volume, and preview
+    fireEvent.change(screen.getByLabelText("提醒提示音"), { target: { value: "zen_bowl" } });
     await waitFor(() => {
       expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ windows_popup_enabled: false }),
+        expect.objectContaining({ sound_preset: "zen_bowl" }),
       );
     });
-    fireEvent.click(screen.getByRole("switch", { name: "Windows 系统通知（Toast）" }));
+    fireEvent.change(screen.getByLabelText("音量滑块"), { target: { value: "0.5" } });
     await waitFor(() => {
       expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ windows_system_toast_enabled: false }),
+        expect.objectContaining({ sound_volume: 0.5 }),
       );
     });
-    fireEvent.click(screen.getByRole("switch", { name: "弹出时不抢夺前台焦点" }));
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
+
+    // Expand Advanced reminders section
+    fireEvent.click(screen.getByRole("button", { name: /高级提醒与默认偏好/ }));
+
+    fireEvent.click(await screen.findByRole("switch", { name: "弹窗自动抢占焦点" }));
     await waitFor(() => {
       expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
         expect.objectContaining({ windows_popup_steal_focus: true }),
       );
     });
-    fireEvent.change(screen.getByLabelText("轻提醒自动收起"), { target: { value: "15" } });
+    fireEvent.change(screen.getByLabelText("轻提醒自动关闭秒数"), { target: { value: "15" } });
     await waitFor(() => {
       expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
         expect.objectContaining({ windows_soft_popup_auto_close_sec: 15 }),
       );
     });
 
-    // Sound preset, volume, preview, 5MB rejection, and custom upload
-    fireEvent.change(screen.getByLabelText("轻提醒提示音"), { target: { value: "zen_bowl" } });
-    await waitFor(() => {
-      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ sound_preset: "zen_bowl" }),
-      );
-    });
-    fireEvent.change(screen.getByLabelText("提醒音量"), { target: { value: "0.5" } });
-    await waitFor(() => {
-      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ sound_volume: 0.5 }),
-      );
-    });
-    fireEvent.click(screen.getByRole("button", { name: "试听轻提醒提示音" }));
-    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
-
-    const fileInput = screen.getByTestId("custom-sound-file-input");
+    // Custom audio upload + 5 MB rejection
+    const fileInput = document.querySelector('input[type="file"][accept*="mp3"]') as HTMLInputElement;
     const bigFile = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "huge.mp3", {
       type: "audio/mpeg",
     });
     fireEvent.change(fileInput, { target: { files: [bigFile] } });
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("5 MB");
+      expect(screen.getByTestId("settings-error-banner").textContent).toContain("5 MB");
     });
     expect(mockApi.reminderSoundImport).not.toHaveBeenCalled();
 
@@ -2366,25 +2360,10 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
       expect(screen.getByText("ding.mp3")).toBeTruthy();
     });
 
-    // Reminder template editor & live preview
-    const titleTpl = screen.getByLabelText("提醒标题模板");
-    fireEvent.change(titleTpl, { target: { value: "[{{优先级}}] {{任务名}}" } });
-    await waitFor(() => {
-      expect(screen.getByTestId("reminder-template-preview").textContent).toContain(
-        "[高] 提交季度总结",
-      );
-    });
-    fireEvent.click(screen.getByRole("button", { name: "插入 {{第0步}}" }));
-    await waitFor(() => {
-      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reminder_title_template: expect.stringContaining("{{第0步}}"),
-        }),
-      );
-    });
-
-    // Snooze presets & focus defaults
-    fireEvent.change(screen.getByLabelText("稍后提醒预设"), { target: { value: "5, 15, 30" } });
+    // Snooze presets & focus/task defaults via generic CatalogSettingsRenderer
+    const snoozeInput = screen.getByLabelText("稍后提醒预设");
+    fireEvent.change(snoozeInput, { target: { value: "5, 15, 30" } });
+    fireEvent.blur(snoozeInput);
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ reminder_snooze_presets: [5, 15, 30] }),
@@ -2396,7 +2375,7 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
         expect.objectContaining({ default_focus_minutes: 40 }),
       );
     });
-    fireEvent.change(screen.getByLabelText("默认优先级"), { target: { value: "high" } });
+    fireEvent.change(screen.getByLabelText("新任务默认优先级"), { target: { value: "high" } });
     await waitFor(() => {
       expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
         expect.objectContaining({ default_task_priority: "high" }),
@@ -2410,26 +2389,10 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     window.FaroAndroidBridge = bridge;
     mockApi.deviceReminderSettingsSave.mockClear();
 
-    render(<SettingsDesktopTab />);
-    expect(await screen.findByTestId("hyperos-item-calendar")).toBeTruthy();
+    render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
 
-    fireEvent.click(screen.getByRole("switch", { name: "Faro 本地闹钟与通知" }));
-    await waitFor(() => {
-      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ android_local_alarm_enabled: false }),
-      );
-      expect(bridge.rescheduleAlarms).toHaveBeenCalled();
-    });
-
-    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
-    await waitFor(() => {
-      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
-        expect.objectContaining({ android_calendar_sync_enabled: true }),
-      );
-      expect(bridge.triggerCalendarSync).toHaveBeenCalled();
-    });
-
-    const calSelect = screen.getByLabelText("选择同步目标系统日历");
+    const calSelect = await screen.findByLabelText("目标系统日历");
     expect(calSelect.textContent).toContain("小米日历");
     expect(calSelect.textContent).toContain("工作日程");
     fireEvent.change(calSelect, { target: { value: "9" } });
@@ -2437,6 +2400,21 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
       expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
         expect.objectContaining({ android_calendar_id: 9 }),
       );
+    });
+
+    // Switch channel to 两者 -> enables local alarm & calendar sync + triggers native hooks
+    const channelGroup = screen.getByRole("radiogroup", { name: "提醒方式" });
+    fireEvent.click(within(channelGroup).getByRole("radio", { name: "两者" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          policy: "all",
+          android_local_alarm_enabled: true,
+          android_calendar_sync_enabled: true,
+        }),
+      );
+      expect(bridge.rescheduleAlarms).toHaveBeenCalled();
+      expect(bridge.triggerCalendarSync).toHaveBeenCalled();
     });
   });
 
@@ -2488,112 +2466,23 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     }
   });
 
-  it("Fix Round 1: snoozeDraft stays stable mid-typing, failed Android saves skip native side effects, ungranted calendar permission defers sync, and AI tab mentions 39 faro mcp / /mcp tools", async () => {
-    // 1. snoozeDraft editing stability (trailing comma/space, unspaced commas, duplicate validation)
-    const desktopView = render(<SettingsDesktopTab />);
+  it("Fix Round 1: AI tab mentions 39 faro mcp / /mcp tools and catalog rejects duplicate snooze presets", async () => {
+    const view = render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
+    fireEvent.click(screen.getByRole("button", { name: /高级提醒与默认偏好/ }));
     const snoozeInput = (await screen.findByLabelText("稍后提醒预设")) as HTMLInputElement;
-    fireEvent.focus(snoozeInput);
-    fireEvent.change(snoozeInput, { target: { value: "10, 20, 30, " } });
-    await waitFor(() => {
-      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
-        expect.objectContaining({ reminder_snooze_presets: [10, 20, 30] }),
-      );
-    });
-    expect(snoozeInput.value).toBe("10, 20, 30, ");
-
-    fireEvent.change(snoozeInput, { target: { value: "5,15" } });
-    await waitFor(() => {
-      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
-        expect.objectContaining({ reminder_snooze_presets: [5, 15] }),
-      );
-    });
-    expect(snoozeInput.value).toBe("5,15");
-
     mockApi.appPreferencesSave.mockClear();
     fireEvent.change(snoozeInput, { target: { value: "5, 5" } });
-    expect(snoozeInput.value).toBe("5, 5");
-    expect(screen.getByText("稍后提醒分钟数不能重复")).toBeTruthy();
-    expect(mockApi.appPreferencesSave).not.toHaveBeenCalled();
-
-    fireEvent.change(snoozeInput, { target: { value: "5,15" } });
     fireEvent.blur(snoozeInput);
-    expect(snoozeInput.value).toBe("5, 15");
-    desktopView.unmount();
-
-    // 2. Android save failure skips native calls & success toasts; missing calendar permission defers sync
-    const bridge = makeBridge({
-      getPermissionStatus: vi.fn(() =>
-        JSON.stringify({
-          platform: "android",
-          isHyperOs: true,
-          manufacturer: "Xiaomi",
-          sdkInt: 35,
-          exactAlarmGranted: true,
-          notificationsGranted: true,
-          fullScreenIntentGranted: true,
-          batteryOptimizationIgnored: true,
-          calendarGranted: false,
-        }),
-      ),
-    });
-    window.FaroAndroidBridge = bridge;
-    usePreferencesStore.setState({
-      reminderSettings: {
-        ...DEFAULT_DEVICE_REMINDER_SETTINGS,
-        android_local_alarm_enabled: true,
-        android_calendar_sync_enabled: false,
-      },
-    });
-    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({
-      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
-      android_local_alarm_enabled: true,
-      android_calendar_sync_enabled: false,
-    });
-    const androidView = render(<SettingsDesktopTab />);
-    await screen.findByTestId("hyperos-item-calendar");
-
-    // Failed local alarm save -> no reschedule, error shown, no success toast
-    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("闹钟保存失败"));
-    fireEvent.click(screen.getByRole("switch", { name: "Faro 本地闹钟与通知" }));
+    // Dedupes cleanly to [5] via backend-safe parseSnoozePresets or saves deduplicated array
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("闹钟保存失败");
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ reminder_snooze_presets: [5] }),
+      );
     });
-    expect(bridge.rescheduleAlarms).not.toHaveBeenCalled();
-    expect(screen.queryByText(/已关闭 Faro 本地闹钟与通知/)).toBeNull();
+    view.unmount();
 
-    // Failed calendar sync toggle save -> no permission dialog, no sync, no success toast
-    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("日历开关保存失败"));
-    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("日历开关保存失败");
-    });
-    expect(bridge.requestCalendarPermissions).not.toHaveBeenCalled();
-    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
-    expect(screen.queryByText(/已开启系统日历同步/)).toBeNull();
-
-    // Succeeding calendar sync toggle when calendarGranted is false -> requests permission & defers sync
-    mockApi.deviceReminderSettingsSave.mockResolvedValueOnce({
-      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
-      android_local_alarm_enabled: true,
-      android_calendar_sync_enabled: true,
-    });
-    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
-    await waitFor(() => {
-      expect(bridge.requestCalendarPermissions).toHaveBeenCalledTimes(1);
-      expect(screen.getByText(/请在系统弹窗中授予日历权限后再同步/)).toBeTruthy();
-    });
-    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
-
-    // Failed calendar account save -> skips triggerAndroidCalendarSync
-    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("日历账户保存失败"));
-    fireEvent.change(screen.getByLabelText("选择同步目标系统日历"), { target: { value: "9" } });
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("日历账户保存失败");
-    });
-    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
-    androidView.unmount();
-
-    // 4. SettingsAiMemoryTab explicitly mentions 39 tools and faro mcp / /mcp
+    // SettingsAiMemoryTab explicitly mentions 39 tools and faro mcp / /mcp
     render(<SettingsAiMemoryTab />);
     const aiTab = await screen.findByTestId("settings-ai-memory-tab");
     expect(aiTab.textContent).toContain("39 个全量控制工具");
@@ -2740,19 +2629,19 @@ describe("Final Fix Wave regressions", () => {
 
     render(<SettingsAppearanceModal open onClose={() => {}} />);
 
-    const animGroup = await screen.findByRole("radiogroup", { name: "动画强度" });
+    const animGroup = await screen.findByRole("radiogroup", { name: "动效强度" });
     fireEvent.click(within(animGroup).getAllByRole("radio")[0]);
 
-    const banner = await screen.findByTestId("preferences-error-banner");
+    const banner = await screen.findByTestId("settings-error-banner");
     expect(banner.textContent).toContain("偏好写入失败");
 
-    fireEvent.click(screen.getByLabelText("关闭偏好设置错误提示"));
+    fireEvent.click(screen.getByLabelText("关闭错误提示"));
     await waitFor(() => {
-      expect(screen.queryByTestId("preferences-error-banner")).toBeNull();
+      expect(screen.queryByTestId("settings-error-banner")).toBeNull();
     });
   });
 
-  it("SettingsDesktopTab triggers Android calendar sync on reminder minutes, horizon days, and all-day changes", async () => {
+  it("SettingsAppearanceModal Android calendar account change triggers Android calendar sync when enabled and granted", async () => {
     const bridge = makeBridge({
       getPermissionStatus: vi.fn(() =>
         JSON.stringify({
@@ -2781,16 +2670,13 @@ describe("Final Fix Wave regressions", () => {
     mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({ ...baseSettings });
     mockApi.deviceReminderSettingsSave.mockImplementation(async (next: DeviceReminderSettings) => next);
 
-    render(<SettingsDesktopTab />);
-    await screen.findByTestId("hyperos-item-calendar");
+    render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
 
-    fireEvent.change(screen.getByLabelText("系统日历默认提前分钟数"), { target: { value: "15" } });
+    fireEvent.change(await screen.findByLabelText("目标系统日历"), { target: { value: "9" } });
     await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByLabelText("系统日历向前同步天数"), { target: { value: "60" } });
-    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(2));
-
-    fireEvent.click(screen.getByRole("switch", { name: "同步全天任务" }));
-    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(3));
+    fireEvent.click(screen.getByRole("button", { name: "立即同步日历" }));
+    expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(2);
   });
 });

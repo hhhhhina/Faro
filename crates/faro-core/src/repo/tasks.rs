@@ -774,6 +774,47 @@ impl TaskRepo {
         Ok(task)
     }
 
+    pub fn uncomplete(db: &FaroDb, id: &str) -> Result<Task> {
+        db.with_immediate_tx(|tx| Self::uncomplete_in_tx(tx, db.device_id(), || db.next_hlc(), id))
+    }
+
+    pub(crate) fn uncomplete_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        alloc_hlc: impl FnOnce() -> i64,
+        id: &str,
+    ) -> Result<Task> {
+        let now = Utc::now().timestamp_millis();
+
+        let mut task = fetch_task_row(tx, id)?;
+        if task.deleted_at.is_some() {
+            return Err(FaroError::Validation(format!(
+                "cannot reopen deleted task {id}"
+            )));
+        }
+        if task.status != TaskStatus::Todo {
+            let hlc = alloc_hlc();
+            task.status = TaskStatus::Todo;
+            task.completed_at = None;
+            task.updated_at = now;
+            tx.execute(
+                "UPDATE tasks SET status = 'todo', completed_at = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+            let patch = json!({
+                "status": TaskStatus::Todo.as_str(),
+                "completed_at": serde_json::Value::Null,
+                "updated_at": now,
+            })
+            .to_string();
+            FaroDb::record_sync_op(tx, device_id, hlc, "task", id, &patch)?;
+        }
+
+        task.tags = load_tags_for_task(tx, id)?;
+        task.reminders = load_reminders_for_task(tx, id)?;
+        Ok(task)
+    }
+
     pub fn soft_delete(db: &FaroDb, id: &str) -> Result<()> {
         db.with_immediate_tx(|tx| {
             Self::soft_delete_in_tx(tx, db.device_id(), || db.next_hlc(), id)?;

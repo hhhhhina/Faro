@@ -35,7 +35,7 @@ import {
   type TaskReminderInput,
 } from "../lib/api";
 import { useBackHandler } from "../hooks/useBackHandler";
-import type { ActiveView } from "../stores/appStore";
+import { resolveTodayScope, type ActiveView } from "../stores/appStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { SmoothCollapse, SpringPopover } from "./MotionPrimitives";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PRIORITY_OPTIONS } from "./PriorityPicker";
@@ -147,7 +147,8 @@ function getNextMonday(todayDate: string): string {
 }
 
 function getDefaultDateForView(activeView: ActiveView, todayDate: string): string {
-  return activeView.key === "today" || activeView.key === "next7"
+  const scope = resolveTodayScope(activeView);
+  return activeView.key === "today" && (scope.kind === "today" || scope.kind === "next7")
     ? todayDate
     : "";
 }
@@ -277,16 +278,21 @@ export function TaskComposerCard({
   }, [aiToastTask]);
 
   // Keep view-scoped default date synced when switching views if user hasn't manually changed date
-  const activeViewKey = activeView.key;
+  const scope = resolveTodayScope(activeView);
+  const scopeKind = scope.kind;
+  const scopeListId = scope.kind === "list" ? scope.listId : "";
+  const scopeTag = scope.kind === "tag" ? scope.tag : "";
   useEffect(() => {
     if (manualDirtyRef.current.has("date") || nlpAppliedRef.current.date) {
       return;
     }
     const nextDefault =
-      activeViewKey === "today" || activeViewKey === "next7" ? todayDate : "";
+      activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
+        ? todayDate
+        : "";
     setStartDate(nextDefault);
     setEndDate(nextDefault);
-  }, [activeViewKey, todayDate]);
+  }, [activeView.key, scopeKind, todayDate]);
 
   // Sync preference defaults when input is empty and field is untouched
   useEffect(() => {
@@ -327,7 +333,7 @@ export function TaskComposerCard({
       const dirty = manualDirtyRef.current;
       if (nlpAppliedRef.current.date && !dirty.has("date")) {
         const nextDefault =
-          activeViewKey === "today" || activeViewKey === "next7"
+          activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
             ? todayDate
             : "";
         setStartDate(nextDefault);
@@ -385,7 +391,7 @@ export function TaskComposerCard({
               setDateChipActive(true);
             } else if (nlpAppliedRef.current.date) {
               const nextDefault =
-                activeViewKey === "today" || activeViewKey === "next7"
+                activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
                   ? todayDate
                   : "";
               setStartDate(nextDefault);
@@ -445,7 +451,7 @@ export function TaskComposerCard({
     }, NLP_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [rawTitle, timezone, activeViewKey, todayDate, defaultTaskPriority]);
+  }, [rawTitle, timezone, activeView.key, scopeKind, todayDate, defaultTaskPriority]);
 
   function setManualDate(nextDate: string) {
     manualDirtyRef.current.add("date");
@@ -573,7 +579,7 @@ export function TaskComposerCard({
 
     const mergedTags = Array.from(
       new Set([
-        ...(activeView.key === "tag" ? [activeView.tag] : []),
+        ...(scopeTag ? [scopeTag] : []),
         ...selectedTags,
         ...(!manualDirtyRef.current.has("tags") && !hasFreshNlp
           ? inlineParsed.tags
@@ -581,10 +587,7 @@ export function TaskComposerCard({
       ]),
     );
 
-    const resolvedListId =
-      activeView.key === "list"
-        ? activeView.listId
-        : listId.trim() || null;
+    const resolvedListId = scopeListId || listId.trim() || null;
 
     const hasDate = startDate.trim().length > 0;
     const effectiveEndDate = hasDate ? endDate.trim() || startDate.trim() : null;
@@ -698,8 +701,7 @@ export function TaskComposerCard({
   const showPriorityChip =
     priority !== defaultTaskPriority ||
     (priority !== "none" && priorityNlpActive);
-  const showListChip =
-    activeView.key !== "list" && listId !== defaultListId && listId !== "";
+  const showListChip = !scopeListId && listId !== defaultListId && listId !== "";
   const selectedListName = useMemo(
     () => lists.find((l) => l.id === listId)?.name ?? "清单",
     [lists, listId],
@@ -731,7 +733,7 @@ export function TaskComposerCard({
         {/* Row 1 — Single slim NLP input + submit + quiet ＋ 细节 toggle */}
         <div className="flex items-center gap-2">
           <Plus size={15} className="shrink-0" style={{ color: "var(--text-tertiary)" }} />
-          {activeView.key === "tag" && (
+          {scopeTag && (
             <span
               className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
               style={{
@@ -739,7 +741,7 @@ export function TaskComposerCard({
                 color: "var(--accent)",
               }}
             >
-              #{activeView.tag}
+              #{scopeTag}
             </span>
           )}
           <input
@@ -978,7 +980,7 @@ export function TaskComposerCard({
                 onChange={setRecurrenceRule}
               />
 
-              {activeView.key !== "list" && lists.length > 0 && (
+              {!scopeListId && lists.length > 0 && (
                 <select
                   aria-label="选择任务所属清单"
                   value={listId}

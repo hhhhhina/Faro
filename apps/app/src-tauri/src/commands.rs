@@ -21,7 +21,7 @@ use faro_core::{
     ListTree, LocalAppearanceConfig, LootDropResult, McpPublicConfig, MemoryRepo,
     OccurrenceCompletionResult, PairedDevice, PairingSessionPublic, PlanningEngine, Priority,
     Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode, ReminderScheduler,
-    ReminderSoundPreset, ResistanceLevel, SettingsRepo, TagWithCount, Task, TaskFilter,
+    ReminderSoundPreset, ResistanceLevel, SettingsCatalogEntry, SettingsRepo, TagWithCount, Task, TaskFilter,
     TaskReminderInput, TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput,
     UpdateListInput, UpdateTaskInput, UpdateWishInput, VaultCrypto, VaultKey, WebDavConfigRepo,
     WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary, Wish, WishRedeemResult,
@@ -336,6 +336,17 @@ pub fn task_complete(
     let task = TaskRepo::complete(&state.db, &id).map_err(err_to_string)?;
     clear_active_alert_for_task(&state, &id, None);
     reminders::prune_ongoing_for_task(&app, &state, &id, None);
+    emit_data_changed(&app);
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn task_uncomplete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Task, String> {
+    let task = TaskRepo::uncomplete(&state.db, &id).map_err(err_to_string)?;
     emit_data_changed(&app);
     Ok(task)
 }
@@ -2445,6 +2456,11 @@ fn emit_local_reminder_settings_changed(app: &AppHandle) {
     let _ = app.emit("faro://widget-style-changed", ());
     let _ = app.emit("faro://data-changed", ());
     reminders::notify_worker(app);
+}
+
+#[tauri::command]
+pub fn settings_catalog_get() -> Vec<SettingsCatalogEntry> {
+    faro_core::settings_catalog()
 }
 
 #[tauri::command]

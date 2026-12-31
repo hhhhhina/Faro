@@ -20,25 +20,47 @@ import { useNavigationStore } from "./navigationStore";
 
 export type CalendarMode = "day" | "week" | "month";
 
-export type AppViewKey =
-  | "inbox"
-  | "today"
-  | "next7"
-  | "calendar"
-  | "eisenhower"
-  | "habits"
-  | "pomodoro"
-  | "wishes"
-  | "completed"
-  | "trash"
-  | "list"
-  | "tag";
+export type AppViewKey = "today" | "calendar" | "focus" | "ai";
+
+export type TodayScope =
+  | { kind: "today" }
+  | { kind: "inbox" }
+  | { kind: "next7" }
+  | { kind: "list"; listId: string }
+  | { kind: "tag"; tag: string };
+
+export type TodayDisplayMode = "list" | "matrix";
+
+export type FocusTab = "timer" | "habits" | "rewards";
+
+export type HistoryTab = "completed" | "trash" | "undo" | "ai_activity";
 
 export type ActiveView =
-  | { key: Exclude<AppViewKey, "list" | "tag" | "calendar"> }
+  | { key: "today"; scope?: TodayScope; displayMode?: TodayDisplayMode }
   | { key: "calendar"; initialDate?: string; initialMode?: CalendarMode }
-  | { key: "list"; listId: string }
-  | { key: "tag"; tag: string };
+  | { key: "focus"; tab?: FocusTab }
+  | { key: "ai" };
+
+export function resolveTodayScope(view: ActiveView): TodayScope {
+  if (view.key === "today" && view.scope) {
+    return view.scope;
+  }
+  return { kind: "today" };
+}
+
+export function resolveTodayDisplayMode(view: ActiveView): TodayDisplayMode {
+  if (view.key === "today" && view.displayMode === "matrix") {
+    return "matrix";
+  }
+  return "list";
+}
+
+export function resolveFocusTab(view: ActiveView): FocusTab {
+  if (view.key === "focus" && view.tab) {
+    return view.tab;
+  }
+  return "timer";
+}
 
 export function getLocalDateString(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -60,36 +82,27 @@ export function getTaskFilterForView(
   todayDate: string,
   timezone: string,
 ): TaskFilter {
-  switch (view.key) {
-    case "inbox":
-      return createTaskFilter.inbox(timezone);
-    case "today":
-      return createTaskFilter.today(todayDate, timezone);
-    case "next7":
-      return createTaskFilter.next7Days(todayDate, timezone);
-    case "list":
-      return createTaskFilter.list(view.listId, timezone);
-    case "tag":
-      return createTaskFilter.tag(view.tag, timezone);
-    case "completed":
-      return createTaskFilter.completed(timezone);
-    case "trash":
-      return createTaskFilter.trash(timezone);
-    default:
-      return createTaskFilter.today(todayDate, timezone);
+  if (view.key === "today") {
+    const scope = resolveTodayScope(view);
+    switch (scope.kind) {
+      case "inbox":
+        return createTaskFilter.inbox(timezone);
+      case "next7":
+        return createTaskFilter.next7Days(todayDate, timezone);
+      case "list":
+        return createTaskFilter.list(scope.listId, timezone);
+      case "tag":
+        return createTaskFilter.tag(scope.tag, timezone);
+      case "today":
+      default:
+        return createTaskFilter.today(todayDate, timezone);
+    }
   }
+  return createTaskFilter.today(todayDate, timezone);
 }
 
 export function isTaskListView(view: ActiveView): boolean {
-  return (
-    view.key === "inbox" ||
-    view.key === "today" ||
-    view.key === "next7" ||
-    view.key === "list" ||
-    view.key === "tag" ||
-    view.key === "completed" ||
-    view.key === "trash"
-  );
+  return view.key === "today";
 }
 
 let refreshSeq = 0;
@@ -146,7 +159,8 @@ export interface AppStoreState {
   selectedTaskId: string | null;
   selectedTaskFallback: Task | null;
   selectedTaskSubtasks: Task[];
-  undoDrawerOpen: boolean;
+  historyDrawerOpen: boolean;
+  historyTab: HistoryTab;
   settingsDrawerOpen: boolean;
   dataVersion: number;
   todayCompletedCount: number;
@@ -159,8 +173,13 @@ export interface AppStoreState {
     view: ActiveView,
     options?: { recordHistory?: boolean },
   ) => Promise<void>;
+  setTodayScope: (scope: TodayScope) => Promise<void>;
+  setTodayDisplayMode: (mode: TodayDisplayMode) => Promise<void>;
+  setFocusTab: (tab: FocusTab) => Promise<void>;
   selectTask: (id: string | null, fallbackTask?: Task | null) => void;
-  setUndoDrawerOpen: (open: boolean) => void;
+  openHistoryDrawer: (tab?: HistoryTab) => void;
+  closeHistoryDrawer: () => void;
+  setHistoryTab: (tab: HistoryTab) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
   bumpDataVersion: () => void;
   syncTaskInStore: (updated: Task) => void;
@@ -191,7 +210,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectedTaskId: null,
   selectedTaskFallback: null,
   selectedTaskSubtasks: [],
-  undoDrawerOpen: false,
+  historyDrawerOpen: false,
+  historyTab: "completed",
   settingsDrawerOpen: false,
   dataVersion: 0,
   todayCompletedCount: 0,
@@ -206,6 +226,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     set({ activeView: view, error: null });
     await get().refreshAll();
+  },
+
+  setTodayScope: async (scope) => {
+    const current = get().activeView;
+    const displayMode =
+      current.key === "today" ? (current.displayMode ?? "list") : "list";
+    await get().setActiveView({ key: "today", scope, displayMode });
+  },
+
+  setTodayDisplayMode: async (displayMode) => {
+    const current = get().activeView;
+    const scope =
+      current.key === "today" ? (current.scope ?? { kind: "today" }) : { kind: "today" as const };
+    await get().setActiveView({ key: "today", scope, displayMode });
+  },
+
+  setFocusTab: async (tab) => {
+    await get().setActiveView({ key: "focus", tab });
   },
 
   selectTask: (id, fallbackTask = null) => {
@@ -229,9 +267,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     void get().refreshSelectedSubtasks(id, isTaskDeleted(knownTask));
   },
 
-  setUndoDrawerOpen: (open) => {
-    set({ undoDrawerOpen: open });
-    if (open) {
+  openHistoryDrawer: (tab) => {
+    const nextTab = tab ?? get().historyTab;
+    set({ historyDrawerOpen: true, historyTab: nextTab });
+    void get().refreshUndoHistory();
+  },
+  closeHistoryDrawer: () => set({ historyDrawerOpen: false }),
+  setHistoryTab: (tab) => {
+    set({ historyTab: tab });
+    if (tab === "undo" || tab === "ai_activity") {
       void get().refreshUndoHistory();
     }
   },
@@ -259,6 +303,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ loading: true, error: null, todayDate });
     try {
       const listFilter = getTaskFilterForView(activeView, todayDate, timezone);
+      const isMatrix =
+        activeView.key === "today" && activeView.displayMode === "matrix";
+      const isTodayScope =
+        activeView.key === "today" && resolveTodayScope(activeView).kind === "today";
       const selectedKnown =
         selectedTaskId
           ? prevTasks.find((t) => t.id === selectedTaskId) ??
@@ -278,7 +326,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         api.tagsList(),
         api.tasksList(listFilter),
         api.undoHistory(30),
-        activeView.key === "eisenhower"
+        isMatrix
           ? api.eisenhowerList(null, timezone)
           : Promise.resolve(get().eisenhowerItems),
         selectedTaskId
@@ -289,17 +337,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               timezone,
             })
           : Promise.resolve([]),
-        activeView.key === "today"
+        isTodayScope
           ? api.tasksList(createTaskFilter.completed(timezone)).catch(() => null)
           : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return;
-      const nextTodayCompletedCount =
-        activeView.key === "completed"
-          ? countCompletedToday(tasks, todayDate)
-          : Array.isArray(completedForToday)
-            ? countCompletedToday(completedForToday, todayDate)
-            : get().todayCompletedCount;
+      const nextTodayCompletedCount = Array.isArray(completedForToday)
+        ? countCompletedToday(completedForToday, todayDate)
+        : get().todayCompletedCount;
       const stillSelectedId = get().selectedTaskId;
       let nextSelectedTaskId = stillSelectedId;
       let refreshedFallback = get().selectedTaskFallback;
@@ -318,11 +363,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         } else {
           const fetched = await api.taskGet(stillSelectedId);
           if (seq !== refreshSeq || get().selectedTaskId !== stillSelectedId) return;
+          const viewingTrash = get().historyDrawerOpen && get().historyTab === "trash";
           const keepFetched =
             fetched !== null &&
-            (activeView.key === "trash"
-              ? isTaskDeleted(fetched)
-              : !isTaskDeleted(fetched));
+            (viewingTrash ? isTaskDeleted(fetched) : !isTaskDeleted(fetched));
           if (keepFetched) {
             refreshedFallback = fetched;
           } else {
@@ -414,8 +458,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       await api.listDelete(id);
       const { activeView } = get();
-      if (activeView.key === "list" && activeView.listId === id) {
-        set({ activeView: { key: "inbox" } });
+      if (
+        activeView.key === "today" &&
+        activeView.scope?.kind === "list" &&
+        activeView.scope.listId === id
+      ) {
+        set({
+          activeView: {
+            key: "today",
+            scope: { kind: "inbox" },
+            displayMode: activeView.displayMode ?? "list",
+          },
+        });
       }
       get().bumpDataVersion();
       await get().refreshAll();
@@ -553,7 +607,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   restoreTask: async (id) => {
     try {
       await api.taskRestore(id);
-      if (get().activeView.key === "trash" && get().selectedTaskId === id) {
+      if (get().historyDrawerOpen && get().historyTab === "trash" && get().selectedTaskId === id) {
         subtaskSeq += 1;
         set({ selectedTaskId: null, selectedTaskFallback: null, selectedTaskSubtasks: [] });
       }
