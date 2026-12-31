@@ -450,7 +450,7 @@ export function StrongAlertWindow() {
               void closeWindow();
             }
           }}
-          className="dida-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+          className="faro-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: "var(--text-secondary)" }}
         >
           <X size={15} />
@@ -483,7 +483,7 @@ export function StrongAlertWindow() {
             type="button"
             disabled={!alert || busy}
             onClick={() => void handleStartFocus()}
-            className="dida-transition flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-[12px] font-semibold text-white disabled:opacity-40"
+            className="faro-transition flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-[12px] font-semibold text-white disabled:opacity-40"
             style={{ backgroundColor: "var(--accent)" }}
           >
             <Play size={13} className="shrink-0 translate-x-[0.5px]" />
@@ -493,7 +493,7 @@ export function StrongAlertWindow() {
             type="button"
             disabled={!alert || busy}
             onClick={() => void handleStartIcebreaker()}
-            className="dida-transition flex w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2.5 text-[12px] font-semibold hover:brightness-95 disabled:opacity-40"
+            className="faro-transition flex w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2.5 text-[12px] font-semibold hover:brightness-95 disabled:opacity-40"
             style={{
               borderColor: "rgba(245, 158, 11, 0.45)",
               backgroundColor: "rgba(245, 158, 11, 0.14)",
@@ -529,7 +529,7 @@ export function StrongAlertWindow() {
                 type="button"
                 disabled={!alert || busy}
                 onClick={() => void handleSnooze(minutes)}
-                className="dida-transition rounded-lg border px-1.5 py-1.5 text-[11px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+                className="faro-transition rounded-lg border px-1.5 py-1.5 text-[11px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
                 style={{
                   borderColor: "var(--border-strong)",
                   backgroundColor: "var(--bg-elevated)",
@@ -547,7 +547,7 @@ export function StrongAlertWindow() {
             type="button"
             disabled={!alert || busy}
             onClick={() => void handleComplete()}
-            className="dida-transition inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40"
+            className="faro-transition inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40"
             style={{ backgroundColor: "#10b981" }}
           >
             <Check size={14} />
@@ -557,7 +557,7 @@ export function StrongAlertWindow() {
             type="button"
             disabled={!alert || busy}
             onClick={() => void handleDismiss()}
-            className="dida-transition rounded-xl border px-3 py-2 text-[12px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+            className="faro-transition rounded-xl border px-3 py-2 text-[12px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
             style={{
               borderColor: isStrong ? "rgba(239, 68, 68, 0.35)" : "var(--border-subtle)",
               backgroundColor: isStrong ? "rgba(239, 68, 68, 0.08)" : "var(--bg-elevated)",

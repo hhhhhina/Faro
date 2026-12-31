@@ -91,7 +91,7 @@ export function UndoHistoryDrawer() {
             type="button"
             aria-label="关闭撤销历史"
             onClick={() => setUndoDrawerOpen(false)}
-            className="dida-transition flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+            className="faro-transition flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: "var(--text-secondary)" }}
           >
             <X size={16} />
@@ -193,7 +193,7 @@ export function UndoHistoryDrawer() {
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleUndo(entry.batch_id)}
-                          className="dida-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                          className="faro-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                           style={{ backgroundColor: "var(--accent)" }}
                         >
                           <RotateCcw size={12} />

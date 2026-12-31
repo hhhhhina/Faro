@@ -141,7 +141,7 @@ export function PomodoroCapsule() {
           aria-label={mode === "countdown" ? "切换到心流" : "切换到倒计时"}
           title={mode === "countdown" ? "切换到心流" : "切换到倒计时"}
           onClick={() => void switchMode(mode === "countdown" ? "countup" : "countdown")}
-          className="dida-transition inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+          className="faro-transition inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
           style={{
             borderColor: "var(--border-subtle)",
             color: mode === "countup" ? "#10b981" : "var(--text-secondary)",
@@ -157,7 +157,7 @@ export function PomodoroCapsule() {
           type="button"
           aria-label="结束休息"
           onClick={() => endBreak(breakElapsedSec >= breakTargetSec)}
-          className="dida-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white"
+          className="faro-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white"
           style={{ backgroundColor: "#10b981" }}
         >
           <Square size={11} />
@@ -169,7 +169,7 @@ export function PomodoroCapsule() {
           aria-label="完成"
           title="完成并记录专注"
           onClick={() => void finishFocus(DEFAULT_MIN_PERSIST_SEC)}
-          className="dida-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
+          className="faro-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
           style={{ backgroundColor: "var(--accent)" }}
         >
           <Square size={11} />
@@ -181,7 +181,7 @@ export function PomodoroCapsule() {
           aria-label="开始"
           title="开始专注"
           onClick={() => void startFocus(effectiveTitle)}
-          className="dida-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
+          className="faro-transition flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
           style={{ backgroundColor: "var(--accent)" }}
         >
           <Play size={11} className="translate-x-[0.5px]" />
@@ -193,7 +193,7 @@ export function PomodoroCapsule() {
         aria-label="关闭"
         title="关闭番茄胶囊"
         onClick={() => void handleClose()}
-        className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+        className="faro-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
         style={{ color: "var(--text-tertiary)" }}
       >
         <X size={12} />

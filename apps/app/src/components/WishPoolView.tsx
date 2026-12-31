@@ -238,7 +238,7 @@ export function WishPoolView() {
           type="button"
           aria-label={soundEnabled ? "关闭战利品音效" : "开启战利品音效"}
           onClick={() => setSoundEnabled(!soundEnabled)}
-          className="dida-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium"
+          className="faro-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium"
           style={{
             color: soundEnabled ? "var(--accent)" : "var(--text-tertiary)",
           }}
@@ -348,7 +348,7 @@ export function WishPoolView() {
                     type="button"
                     disabled={busyWishId === lockedT3.id}
                     onClick={() => void handleRedeem(lockedT3.id)}
-                    className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-40"
+                    className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-40"
                     style={{
                       background: "linear-gradient(135deg, #8b5cf6, #ec4899)",
                     }}
@@ -482,7 +482,7 @@ export function WishPoolView() {
         <button
           type="submit"
           disabled={submitting || !titleDraft.trim()}
-          className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+          className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
           style={{ backgroundColor: "var(--accent)" }}
         >
           <Plus size={13} />
@@ -564,7 +564,7 @@ export function WishPoolView() {
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
-                                  className={`dida-content-text font-semibold ${
+                                  className={`faro-content-text font-semibold ${
                                     isRedeemed ? "line-through opacity-60" : ""
                                   }`}
                                   style={{ color: "var(--text-primary)" }}
@@ -624,7 +624,7 @@ export function WishPoolView() {
                               aria-label={`删除心愿 ${wish.title}`}
                               disabled={isBusy}
                               onClick={() => void handleDelete(wish.id)}
-                              className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
+                              className="faro-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
                               style={{ color: "var(--text-tertiary)" }}
                             >
                               <Trash2 size={12} />
@@ -638,7 +638,7 @@ export function WishPoolView() {
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => void handleLockT3(wish.id)}
-                                  className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium hover:brightness-95 disabled:opacity-40"
+                                  className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium hover:brightness-95 disabled:opacity-40"
                                   style={{
                                     borderColor: "rgba(139, 92, 246, 0.4)",
                                     backgroundColor: "rgba(139, 92, 246, 0.1)",
@@ -661,7 +661,7 @@ export function WishPoolView() {
                                       : `消费池还差 ${wish.cost - available} 分`
                                 }
                                 onClick={() => void handleRedeem(wish.id)}
-                                className="dida-transition cloudy-press ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+                                className="faro-transition cloudy-press ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
                                 style={{ backgroundColor: meta.accent }}
                               >
                                 <Sparkles size={10} />

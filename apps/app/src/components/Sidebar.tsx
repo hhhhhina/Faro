@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import faroIcon from "../assets/faro-icon.png";
+import faroIcon from "../assets/faro-icon.webp";
 import { windowControls, type SidebarMode } from "../lib/api";
 import { isAndroidNative } from "../lib/androidBridge";
 import { useAppStore, type ActiveView } from "../stores/appStore";
@@ -196,7 +196,7 @@ export function Sidebar({
             aria-label={item.label}
             aria-current={active ? "page" : undefined}
             onClick={() => handleSelectView(item.view, isMobile)}
-            className={`dida-transition cloudy-press relative z-0 flex items-center ${
+            className={`faro-transition cloudy-press relative z-0 flex items-center ${
               compact
                 ? capsule
                   ? "mx-auto h-10 w-10 justify-center rounded-full"
@@ -287,7 +287,7 @@ export function Sidebar({
                   aria-label="切换胶囊侧边栏"
                   title="切换为悬浮胶囊侧边栏"
                   onClick={toggleCapsule}
-                  className="dida-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Pill size={13} />
@@ -297,7 +297,7 @@ export function Sidebar({
                   aria-label="收缩侧边栏"
                   title="收缩侧边栏"
                   onClick={cycleCollapse}
-                  className="dida-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <PanelLeftClose size={14} />
@@ -377,7 +377,7 @@ export function Sidebar({
                   aria-label={NEXT_MODE_LABEL[sidebarMode]}
                   title={isCapsule ? "展开侧边栏" : "展开侧边栏"}
                   onClick={() => setMode("expanded")}
-                  className={`dida-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
+                  className={`faro-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
                     isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
                   }`}
                   style={{ color: "var(--text-secondary)" }}
@@ -389,7 +389,7 @@ export function Sidebar({
                   aria-label={isCapsule ? "切换为收缩栏" : "切换胶囊侧边栏"}
                   title={isCapsule ? "切换为贴边收缩栏" : "切换为悬浮胶囊"}
                   onClick={() => setMode(isCapsule ? "collapsed" : "capsule")}
-                  className={`dida-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
+                  className={`faro-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
                     isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
                   }`}
                   style={{
@@ -407,7 +407,7 @@ export function Sidebar({
               aria-label="撤销历史"
               title="撤销历史"
               onClick={() => setUndoDrawerOpen(true)}
-              className={`dida-transition cloudy-press relative flex items-center justify-center gap-1.5 text-xs font-medium ${
+              className={`faro-transition cloudy-press relative flex items-center justify-center gap-1.5 text-xs font-medium ${
                 isCompact
                   ? isCapsule
                     ? "h-9 w-9 rounded-full"
@@ -439,7 +439,7 @@ export function Sidebar({
               aria-label="外观设置"
               title="设置中心"
               onClick={() => handleOpenSettings(false)}
-              className={`dida-transition cloudy-press-icon flex items-center justify-center ${
+              className={`faro-transition cloudy-press-icon flex items-center justify-center ${
                 isCompact
                   ? isCapsule
                     ? "h-9 w-9 rounded-full"
@@ -505,7 +505,7 @@ export function Sidebar({
                   type="button"
                   aria-label="关闭导航抽屉"
                   onClick={() => onCloseMobileDrawer?.()}
-                  className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <X size={15} />
@@ -544,7 +544,7 @@ export function Sidebar({
                     onCloseMobileDrawer?.();
                     setUndoDrawerOpen(true);
                   }}
-                  className="dida-transition flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium"
+                  className="faro-transition flex flex-1 items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium"
                   style={{
                     borderRadius: "var(--radius-control)",
                     color: "var(--text-secondary)",
@@ -558,7 +558,7 @@ export function Sidebar({
                   type="button"
                   aria-label="外观设置"
                   onClick={() => handleOpenSettings(true)}
-                  className="dida-transition flex h-8 w-8 items-center justify-center"
+                  className="faro-transition flex h-8 w-8 items-center justify-center"
                   style={{
                     borderRadius: "var(--radius-control)",
                     color: "var(--text-secondary)",
@@ -590,7 +590,7 @@ export function DesktopWindowTitleBar() {
           type="button"
           aria-label="最小化窗口"
           onClick={() => void windowControls.minimize()}
-          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          className="faro-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: "var(--text-secondary)" }}
         >
           <Minus size={11} />
@@ -599,7 +599,7 @@ export function DesktopWindowTitleBar() {
           type="button"
           aria-label="最大化或还原窗口"
           onClick={() => void windowControls.toggleMaximize()}
-          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          className="faro-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: "var(--text-secondary)" }}
         >
           <Square size={9} />
@@ -608,7 +608,7 @@ export function DesktopWindowTitleBar() {
           type="button"
           aria-label="关闭窗口"
           onClick={() => void windowControls.close()}
-          className="dida-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-rose-500/15 hover:text-rose-500"
+          className="faro-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-rose-500/15 hover:text-rose-500"
           style={{ color: "var(--text-secondary)" }}
         >
           <X size={11} />

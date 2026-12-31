@@ -313,7 +313,7 @@ export function PomodoroView({
                   setLoadError(err instanceof Error ? err.message : String(err));
                 });
               }}
-              className="dida-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
+              className="faro-transition inline-flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -339,7 +339,7 @@ export function PomodoroView({
             disabled={busy || isBreakPhase}
             aria-selected={!isBreakPhase && mode === "countdown"}
             onClick={() => void switchMode("countdown")}
-            className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="faro-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
               color:
                 !isBreakPhase && mode === "countdown" ? "#fff" : "var(--text-secondary)",
@@ -363,7 +363,7 @@ export function PomodoroView({
             disabled={busy || isBreakPhase}
             aria-selected={!isBreakPhase && mode === "countup"}
             onClick={() => void switchMode("countup")}
-            className="dida-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="faro-transition relative z-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
               color:
                 !isBreakPhase && mode === "countup" ? "#fff" : "var(--text-secondary)",
@@ -411,7 +411,7 @@ export function PomodoroView({
                   <button
                     type="button"
                     onClick={() => startBreak("short")}
-                    className="dida-transition rounded-lg px-2 py-1 text-xs font-medium text-white"
+                    className="faro-transition rounded-lg px-2 py-1 text-xs font-medium text-white"
                     style={{ backgroundColor: "#10b981" }}
                   >
                     开始短休 {shortBreakMinutes}m
@@ -419,7 +419,7 @@ export function PomodoroView({
                   <button
                     type="button"
                     onClick={() => startBreak("long")}
-                    className="dida-transition rounded-lg border px-2 py-1 text-xs font-medium"
+                    className="faro-transition rounded-lg border px-2 py-1 text-xs font-medium"
                     style={{
                       borderColor: "#10b981",
                       color: "#10b981",
@@ -618,7 +618,7 @@ export function PomodoroView({
                 <button
                   type="button"
                   onClick={() => endBreak(true)}
-                  className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                  className="faro-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
                   style={{ backgroundColor: "#10b981" }}
                 >
                   <Play size={12} />
@@ -649,7 +649,7 @@ export function PomodoroView({
                     type="button"
                     disabled={busy}
                     onClick={() => void switchMode("countup")}
-                    className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                    className="faro-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
                     style={{ backgroundColor: "#10b981" }}
                   >
                     <Sparkles size={12} />
@@ -659,7 +659,7 @@ export function PomodoroView({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleFinish()}
-                    className="dida-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                    className="faro-transition inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                     style={{
                       backgroundColor: "var(--bg-elevated)",
                       color: "var(--text-primary)",
@@ -686,7 +686,7 @@ export function PomodoroView({
                         key={preset.minutes}
                         type="button"
                         onClick={() => setTargetMinutes(preset.minutes)}
-                        className="dida-transition rounded-full border px-3 py-1 text-xs font-medium tabular-nums"
+                        className="faro-transition rounded-full border px-3 py-1 text-xs font-medium tabular-nums"
                         style={{
                           borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                           backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -748,7 +748,7 @@ export function PomodoroView({
                   <button
                     type="button"
                     onClick={() => startBreak("short")}
-                    className="dida-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
+                    className="faro-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
                     style={{
                       borderColor: "rgba(16, 185, 129, 0.35)",
                       color: "#10b981",
@@ -772,7 +772,7 @@ export function PomodoroView({
                   <button
                     type="button"
                     onClick={() => startBreak("long")}
-                    className="dida-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
+                    className="faro-transition rounded-full border px-2.5 py-0.5 text-[0.6875rem] font-medium"
                     style={{
                       borderColor: "rgba(16, 185, 129, 0.35)",
                       color: "#10b981",
@@ -803,7 +803,7 @@ export function PomodoroView({
               <button
                 type="button"
                 onClick={() => endBreak(isBreakDone)}
-                className="dida-transition inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white shadow-sm"
+                className="faro-transition inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white shadow-sm"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "#10b981",
@@ -817,7 +817,7 @@ export function PomodoroView({
                 type="button"
                 disabled={busy}
                 onClick={() => void startFocus(effectiveTitle)}
-                className="dida-transition inline-flex items-center gap-2 px-6 py-2.5 text-sm font-medium text-white shadow-sm disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-2 px-6 py-2.5 text-sm font-medium text-white shadow-sm disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",
@@ -831,7 +831,7 @@ export function PomodoroView({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleFinish()}
-                className="dida-transition inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white shadow-sm disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white shadow-sm disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",

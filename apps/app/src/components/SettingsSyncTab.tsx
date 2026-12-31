@@ -31,7 +31,7 @@ import { useAppStore } from "../stores/appStore";
 import { useThemeStore } from "../stores/themeStore";
 
 const JIANGUOYUN_WEBDAV_URL = "https://dav.jianguoyun.com/dav/";
-const DEFAULT_REMOTE_ROOT = "/DidaLike/sync";
+const DEFAULT_REMOTE_ROOT = "/Faro/sync";
 const DEFAULT_INTERVAL_SEC = 300;
 
 function parsePairingPayload(raw: string): {
@@ -42,9 +42,9 @@ function parsePairingPayload(raw: string): {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.startsWith("faro://") || trimmed.startsWith("didalike://")) {
+  if (trimmed.startsWith("faro://")) {
     try {
-      const normalized = trimmed.replace(/^(?:faro|didalike):\/\//i, "https://");
+      const normalized = trimmed.replace(/^faro:\/\//i, "https://");
       const url = new URL(normalized);
       const host = url.searchParams.get("host")?.trim();
       const port = url.searchParams.get("port")?.trim();
@@ -746,7 +746,7 @@ export function SettingsSyncTab() {
               aria-label="刷新同步状态"
               disabled={loading || busyKeys.has("status-refresh")}
               onClick={() => void handleRefreshStatus()}
-              className="dida-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
+              className="faro-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -801,7 +801,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={lanClientBusy}
                     onClick={() => void handleLanClientSyncNow()}
-                    className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    className="faro-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       backgroundColor: "var(--accent)",
@@ -817,7 +817,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={lanClientBusy}
                     onClick={() => void handleLanClientUnpair()}
-                    className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    className="faro-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       borderColor: "rgba(239, 68, 68, 0.35)",
@@ -897,7 +897,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={loading || lanClientBusy}
                     onClick={() => void handleLanPairWithHost()}
-                    className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    className="faro-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       backgroundColor: "var(--accent)",
@@ -939,7 +939,7 @@ export function SettingsSyncTab() {
               aria-label="刷新同步状态"
               disabled={loading || busyKeys.has("status-refresh")}
               onClick={() => void handleRefreshStatus()}
-              className="dida-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
+              className="faro-transition inline-flex items-center gap-1 border px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -1048,7 +1048,7 @@ export function SettingsSyncTab() {
                 type="button"
                 disabled={!lan?.running || loading || pairingBusy}
                 onClick={() => void handleStartPairing()}
-                className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",
@@ -1108,7 +1108,7 @@ export function SettingsSyncTab() {
                   <button
                     type="button"
                     onClick={() => void copyText(pairing.code_6, " 6 位配对码")}
-                    className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
+                    className="faro-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
                     style={{
                       borderRadius: "var(--radius-control)",
                       borderColor: "var(--border-subtle)",
@@ -1126,7 +1126,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={pairingBusy}
                     onClick={() => void handleStartPairing()}
-                    className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                    className="faro-transition inline-flex items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       borderColor: "var(--border-subtle)",
@@ -1141,7 +1141,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={pairingBusy}
                     onClick={() => void handleCancelPairing()}
-                    className="dida-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                    className="faro-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       borderColor: "rgba(239, 68, 68, 0.35)",
@@ -1257,7 +1257,7 @@ export function SettingsSyncTab() {
                     type="button"
                     disabled={busyKeys.has(`revoke:${device.device_id}`)}
                     onClick={() => void handleRevokeDevice(device.device_id)}
-                    className="dida-transition inline-flex shrink-0 items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                    className="faro-transition inline-flex shrink-0 items-center gap-1 border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                     style={{
                       borderRadius: "var(--radius-control)",
                       borderColor: "rgba(239, 68, 68, 0.3)",
@@ -1323,7 +1323,7 @@ export function SettingsSyncTab() {
                 type="button"
                 disabled={loading || recoveryBusy}
                 onClick={() => void handleRevealRecoveryCode()}
-                className="dida-transition inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   borderColor: "var(--border-subtle)",
@@ -1349,7 +1349,7 @@ export function SettingsSyncTab() {
                 <button
                   type="button"
                   onClick={() => void copyText(recoveryCode, "恢复码")}
-                  className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
+                  className="faro-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
                   style={{
                     borderRadius: "var(--radius-control)",
                     borderColor: "var(--border-subtle)",
@@ -1366,7 +1366,7 @@ export function SettingsSyncTab() {
                     recoverySeqRef.current += 1;
                     setRecoveryCode(null);
                   }}
-                  className="dida-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
+                  className="faro-transition inline-flex items-center gap-1 border px-2.5 py-1.5 text-xs font-medium"
                   style={{
                     borderRadius: "var(--radius-control)",
                     borderColor: "var(--border-subtle)",
@@ -1384,7 +1384,7 @@ export function SettingsSyncTab() {
               type="button"
               aria-expanded={showImportRecovery}
               onClick={() => setShowImportRecovery((prev) => !prev)}
-              className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium"
+              className="faro-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: showImportRecovery ? "var(--accent)" : "var(--border-subtle)",
@@ -1414,14 +1414,14 @@ export function SettingsSyncTab() {
                   aria-label="输入恢复码"
                   value={recoveryDraft}
                   onChange={(e) => setRecoveryDraft(e.target.value)}
-                  placeholder="DIDA1-XXXX-XXXX-..."
+                  placeholder="FARO1-XXXX-XXXX-..."
                   className="control-surface min-w-[200px] flex-1 px-3 py-1.5 font-mono text-xs"
                 />
                 <button
                   type="button"
                   disabled={recoveryBusy || !recoveryDraft.trim()}
                   onClick={() => void handleImportRecoveryCode()}
-                  className="dida-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                  className="faro-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                   style={{
                     borderRadius: "var(--radius-control)",
                     backgroundColor: "var(--accent)",
@@ -1461,7 +1461,7 @@ export function SettingsSyncTab() {
             aria-checked={webdavEnabled}
             aria-label="启用 WebDAV 同步"
             onClick={() => setWebdavEnabled((prev) => !prev)}
-            className="dida-transition flex h-5 w-9 shrink-0 items-center rounded-full p-0.5"
+            className="faro-transition flex h-5 w-9 shrink-0 items-center rounded-full p-0.5"
             style={{
               backgroundColor: webdavEnabled ? "var(--accent)" : "var(--border-strong)",
             }}
@@ -1490,7 +1490,7 @@ export function SettingsSyncTab() {
             <button
               type="button"
               onClick={handleApplyJianguoyunPreset}
-              className="dida-transition border px-2.5 py-1 text-[0.6875rem] font-medium"
+              className="faro-transition border px-2.5 py-1 text-[0.6875rem] font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -1597,7 +1597,7 @@ export function SettingsSyncTab() {
               type="button"
               disabled={loading || webdavBusy}
               onClick={() => void handleSaveWebdav()}
-              className="dida-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              className="faro-transition px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 backgroundColor: "var(--accent)",
@@ -1609,7 +1609,7 @@ export function SettingsSyncTab() {
               type="button"
               disabled={loading || webdavBusy}
               onClick={() => void handleTestWebdav()}
-              className="dida-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              className="faro-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -1623,7 +1623,7 @@ export function SettingsSyncTab() {
               type="button"
               disabled={loading || webdavBusy}
               onClick={() => void handleSyncNow()}
-              className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              className="faro-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--accent)",

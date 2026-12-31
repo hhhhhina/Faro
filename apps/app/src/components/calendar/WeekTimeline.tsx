@@ -528,7 +528,7 @@ export function WeekTimeline({
                         key={`${occ.task_id}-${occ.occurrence_key}`}
                         type="button"
                         onClick={() => onSelectTask(occ.task_id)}
-                        className={`dida-transition truncate rounded-md px-1.5 py-0.5 text-left text-[0.6875rem] font-medium ${
+                        className={`faro-transition truncate rounded-md px-1.5 py-0.5 text-left text-[0.6875rem] font-medium ${
                           isDone ? "line-through opacity-55" : ""
                         }`}
                         style={{
@@ -671,7 +671,7 @@ export function WeekTimeline({
                         onClick={() => {
                           if (block.taskId) onSelectTask(block.taskId);
                         }}
-                        className="dida-transition absolute z-10 overflow-hidden rounded-lg border px-1.5 py-1 text-left"
+                        className="faro-transition absolute z-10 overflow-hidden rounded-lg border px-1.5 py-1 text-left"
                         style={{
                           top: `${topPx}px`,
                           height: `${heightPx}px`,
@@ -711,7 +711,7 @@ export function WeekTimeline({
                       data-testid={`planned-block-${block.taskId}-${block.occurrenceKey}`}
                       data-block-kind="planned"
                       onPointerDown={(e) => startBlockDrag(e, "move", dateStr, block)}
-                      className={`dida-transition group absolute z-10 flex cursor-grab flex-col overflow-hidden rounded-lg border px-1.5 py-1 active:cursor-grabbing ${
+                      className={`faro-transition group absolute z-10 flex cursor-grab flex-col overflow-hidden rounded-lg border px-1.5 py-1 active:cursor-grabbing ${
                         isDraggingThis ? "opacity-40" : ""
                       }`}
                       style={{

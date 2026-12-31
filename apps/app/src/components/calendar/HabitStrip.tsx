@@ -29,7 +29,7 @@ export function HabitStrip({ date, items, onCheckin, loading = false }: HabitStr
     <aside
       data-testid="habit-strip"
       aria-label="习惯打卡条"
-      className="glass-card dida-transition flex shrink-0 flex-wrap items-center gap-2.5 px-3.5 py-2"
+      className="glass-card faro-transition flex shrink-0 flex-wrap items-center gap-2.5 px-3.5 py-2"
       style={{ borderRadius: "var(--radius-card)" }}
     >
       <div className="flex shrink-0 items-center gap-1.5 pr-1">
@@ -77,7 +77,7 @@ export function HabitStrip({ date, items, onCheckin, loading = false }: HabitStr
               <div
                 key={habit.id}
                 data-testid={`habit-strip-item-${habit.id}`}
-                className="dida-transition flex shrink-0 items-center gap-1 rounded-full border py-1 pl-2 pr-1.5"
+                className="faro-transition flex shrink-0 items-center gap-1 rounded-full border py-1 pl-2 pr-1.5"
                 style={{
                   backgroundColor: completed
                     ? "var(--accent-soft)"
@@ -90,7 +90,7 @@ export function HabitStrip({ date, items, onCheckin, loading = false }: HabitStr
                   disabled={isBusy}
                   aria-label={`${completed && habit.target_count === 1 ? "取消打卡" : "打卡"} ${habit.name}`}
                   onClick={() => void handleCheck(habit.id, tapDelta)}
-                  className="dida-transition flex items-center gap-1.5 text-left disabled:opacity-60"
+                  className="faro-transition flex items-center gap-1.5 text-left disabled:opacity-60"
                 >
                   <span
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.75px]"
@@ -139,7 +139,7 @@ export function HabitStrip({ date, items, onCheckin, loading = false }: HabitStr
                     disabled={isBusy}
                     aria-label={`减少打卡 ${habit.name}`}
                     onClick={() => void handleCheck(habit.id, -1)}
-                    className="dida-transition flex h-4 w-4 items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10"
+                    className="faro-transition flex h-4 w-4 items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10"
                     style={{ color: "var(--text-tertiary)" }}
                   >
                     <Minus size={10} />

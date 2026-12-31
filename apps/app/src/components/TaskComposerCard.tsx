@@ -676,7 +676,7 @@ export function TaskComposerCard({
           <button
             type="submit"
             disabled={submitting || !rawTitle.trim()}
-            className="dida-transition cloudy-press shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+            className="faro-transition cloudy-press shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
             style={{ backgroundColor: "var(--accent)" }}
           >
             添加
@@ -698,7 +698,7 @@ export function TaskComposerCard({
             onClick={() =>
               setOpenPopover((prev) => (prev === "date" ? null : "date"))
             }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+            className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
             style={{
               backgroundColor: startDate ? "var(--accent-soft)" : "var(--bg-hover)",
               color: startDate ? "var(--accent)" : "var(--text-secondary)",
@@ -730,7 +730,7 @@ export function TaskComposerCard({
                     key={preset.label}
                     type="button"
                     onClick={() => setManualDate(preset.value)}
-                    className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                    className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
                     style={{
                       backgroundColor:
                         startDate === preset.value
@@ -748,7 +748,7 @@ export function TaskComposerCard({
                 <button
                   type="button"
                   onClick={clearManualDate}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-rose-500/10 hover:text-rose-500"
+                  className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-rose-500/10 hover:text-rose-500"
                   style={{ color: "var(--text-tertiary)" }}
                 >
                   清除日期
@@ -857,7 +857,7 @@ export function TaskComposerCard({
             onClick={() =>
               setOpenPopover((prev) => (prev === "reminder" ? null : "reminder"))
             }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+            className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
             style={{
               backgroundColor:
                 reminders.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
@@ -893,7 +893,7 @@ export function TaskComposerCard({
                       type="button"
                       aria-pressed={active}
                       onClick={() => setReminderMode(opt.value)}
-                      className="dida-transition flex-1 rounded-lg py-1 text-[0.6875rem] font-medium"
+                      className="faro-transition flex-1 rounded-lg py-1 text-[0.6875rem] font-medium"
                       style={{
                         backgroundColor: active
                           ? opt.value === "strong"
@@ -917,7 +917,7 @@ export function TaskComposerCard({
                 <button
                   type="button"
                   onClick={() => setReminders([])}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
                   style={{
                     backgroundColor: "var(--bg-hover)",
                     color: "var(--text-secondary)",
@@ -936,7 +936,7 @@ export function TaskComposerCard({
                         mode: reminderMode,
                       })
                     }
-                    className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                    className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
                     style={{
                       backgroundColor: "var(--bg-hover)",
                       color: "var(--text-primary)",
@@ -965,7 +965,7 @@ export function TaskComposerCard({
                       mode: reminderMode,
                     });
                   }}
-                  className="dida-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
+                  className="faro-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   添加时刻
@@ -1047,7 +1047,7 @@ export function TaskComposerCard({
             data-testid="composer-resistance-btn"
             aria-label={`抗拒度：${resistanceMeta.label}`}
             onClick={cycleResistance}
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-semibold hover:brightness-95"
+            className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-semibold hover:brightness-95"
             style={{
               backgroundColor: resistanceMeta.bg,
               color: resistanceMeta.color,
@@ -1071,7 +1071,7 @@ export function TaskComposerCard({
             onClick={() =>
               setOpenPopover((prev) => (prev === "tag" ? null : "tag"))
             }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+            className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
             style={{
               backgroundColor:
                 selectedTags.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
@@ -1106,7 +1106,7 @@ export function TaskComposerCard({
                         type="button"
                         aria-pressed={active}
                         onClick={() => toggleTag(tagItem.name)}
-                        className="dida-transition rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                        className="faro-transition rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                         style={{
                           backgroundColor: active
                             ? "var(--accent)"
@@ -1140,7 +1140,7 @@ export function TaskComposerCard({
                   type="button"
                   disabled={!newTagDraft.trim()}
                   onClick={handleAddTagDraft}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium text-white disabled:opacity-40"
+                  className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium text-white disabled:opacity-40"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   添加
@@ -1176,7 +1176,7 @@ export function TaskComposerCard({
             data-testid="composer-more-toggle"
             aria-expanded={detailsOpen}
             onClick={() => setDetailsOpen((prev) => !prev)}
-            className="dida-transition ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+            className="faro-transition ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
             style={{
               backgroundColor: detailsOpen ? "var(--accent-soft)" : "var(--bg-hover)",
               color: detailsOpen ? "var(--accent)" : "var(--text-secondary)",
@@ -1186,7 +1186,7 @@ export function TaskComposerCard({
             <span>更多细节</span>
             <ChevronDown
               size={11}
-              className={`dida-transition ${detailsOpen ? "rotate-180" : ""}`}
+              className={`faro-transition ${detailsOpen ? "rotate-180" : ""}`}
             />
           </button>
         </div>
@@ -1279,7 +1279,7 @@ export function TaskComposerCard({
                   type="button"
                   disabled={!subtaskDraft.trim()}
                   onClick={handleAddSubtaskDraft}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:brightness-95 disabled:opacity-40"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:brightness-95 disabled:opacity-40"
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     color: "var(--accent)",
@@ -1310,7 +1310,7 @@ export function TaskComposerCard({
                         type="button"
                         aria-label={`移除子任务 ${sub}`}
                         onClick={() => handleRemoveSubtaskDraft(idx)}
-                        className="dida-transition flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
+                        className="faro-transition flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
                         style={{ color: "var(--text-tertiary)" }}
                       >
                         <X size={11} />

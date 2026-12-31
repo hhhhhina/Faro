@@ -65,9 +65,9 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
-import type { DidaAndroidBridgeNative } from "../../lib/androidBridge";
+import type { FaroAndroidBridgeNative } from "../../lib/androidBridge";
 
-function createMockBridge(overrides: Partial<DidaAndroidBridgeNative> = {}): DidaAndroidBridgeNative {
+function createMockBridge(overrides: Partial<FaroAndroidBridgeNative> = {}): FaroAndroidBridgeNative {
   return {
     getPermissionStatus: vi.fn(() =>
       JSON.stringify({
@@ -93,7 +93,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   beforeEach(() => {
     vi.clearAllMocks();
     dataChangedCallbacks.listeners = [];
-    delete window.DidaAndroidBridge;
+    delete window.FaroAndroidBridge;
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
     mockApi.tagsList.mockResolvedValue([]);
@@ -132,7 +132,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
         running: false,
         port: 0,
         host_addresses: [],
-        mdns_service: "_didalike._tcp.local.",
+        mdns_service: "_faro._tcp.local.",
         mdns_active: false,
         connected_ws_devices: [],
         active_pairing: null,
@@ -143,7 +143,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
         base_url: "",
         username: "",
         has_password: false,
-        remote_root: "/DidaLike/sync",
+        remote_root: "/Faro/sync",
         auto_sync_interval_sec: 300,
         last_sync_at: null,
         last_error: null,
@@ -204,13 +204,13 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   });
 
   afterEach(() => {
-    delete window.DidaAndroidBridge;
+    delete window.FaroAndroidBridge;
     cleanup();
   });
 
-  it("SettingsDesktopTab renders HyperOS 4 permission checklist in Android mode and routes actions to DidaAndroidBridge", async () => {
+  it("SettingsDesktopTab renders HyperOS 4 permission checklist in Android mode and routes actions to FaroAndroidBridge", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<SettingsDesktopTab />);
 
@@ -285,16 +285,16 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     expect(mockApi.autostartGet).toHaveBeenCalled();
   });
 
-  it("App switches activeView to pomodoro when receiving dida:open-view CustomEvent", async () => {
+  it("App switches activeView to pomodoro when receiving faro:open-view CustomEvent", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<App />);
     expect(useAppStore.getState().activeView.key).toBe("today");
 
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("dida:open-view", { detail: { view: "pomodoro" } }),
+        new CustomEvent("faro:open-view", { detail: { view: "pomodoro" } }),
       );
     });
 
@@ -307,7 +307,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     const bridge = createMockBridge({
       consumePendingView: vi.fn(() => "pomodoro"),
     });
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<App />);
 
@@ -339,7 +339,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
 
   it("SettingsSyncTab renders Android LAN client pairing card, parses QR payload, pairs, syncs, unpairs, and calls rescheduleAlarms", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<SettingsSyncTab />);
 
@@ -391,7 +391,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   });
 
   it("hides desktop window controls in Sidebar and floating capsule button in PomodoroView on Android", () => {
-    window.DidaAndroidBridge = createMockBridge();
+    window.FaroAndroidBridge = createMockBridge();
 
     const { unmount } = render(<Sidebar />);
     expect(screen.queryByRole("button", { name: "最小化窗口" })).toBeNull();
@@ -403,8 +403,8 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     expect(screen.queryByRole("button", { name: /悬浮胶囊/ })).toBeNull();
   });
 
-  it("App refreshes store and appearance when receiving dida:android-resume event", async () => {
-    window.DidaAndroidBridge = createMockBridge();
+  it("App refreshes store and appearance when receiving faro:android-resume event", async () => {
+    window.FaroAndroidBridge = createMockBridge();
     render(<App />);
 
     await waitFor(() => {
@@ -415,7 +415,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     mockApi.themeGet.mockClear();
 
     await act(async () => {
-      window.dispatchEvent(new CustomEvent("dida:android-resume"));
+      window.dispatchEvent(new CustomEvent("faro:android-resume"));
     });
 
     await waitFor(() => {

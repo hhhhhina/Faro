@@ -28,7 +28,7 @@ export interface HyperOsPermissionStatus {
   calendarGranted: boolean;
 }
 
-export interface DidaAndroidBridgeNative {
+export interface FaroAndroidBridgeNative {
   getPermissionStatus(): string;
   openHyperOsSetting(kind: HyperOsSettingKind): boolean;
   rescheduleAlarms(): boolean;
@@ -41,13 +41,13 @@ export interface DidaAndroidBridgeNative {
 
 declare global {
   interface Window {
-    DidaAndroidBridge?: DidaAndroidBridgeNative;
+    FaroAndroidBridge?: FaroAndroidBridgeNative;
   }
 }
 
-function getBridge(): DidaAndroidBridgeNative | null {
+function getBridge(): FaroAndroidBridgeNative | null {
   if (typeof window === "undefined") return null;
-  return window.DidaAndroidBridge ?? null;
+  return window.FaroAndroidBridge ?? null;
 }
 
 export function isAndroidNative(): boolean {

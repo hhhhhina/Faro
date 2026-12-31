@@ -5,7 +5,7 @@ description: Use when reading schedules, checking free time slots, managing sett
 
 # Faro · 澄屿 Agent CLI & MCP (`faro`)
 
-Use the native `faro` binary to inspect and control the user's local **Faro · 澄屿** workspace. Commands probe the running desktop host (`FaroApp.exe`) over localhost IPC (`127.0.0.1` + Bearer token from `%APPDATA%/DidaLike/ipc.json`, or `DIDA_IPC_FILE`) so UI views, window backdrops, reminders, and LAN sync update live, and fall back transparently to direct SQLite WAL when the desktop host is closed.
+Use the native `faro` binary to inspect and control the user's local **Faro · 澄屿** workspace. Commands probe the running desktop host (`FaroApp.exe`) over localhost IPC (`127.0.0.1` + Bearer token from `%APPDATA%/Faro/ipc.json`, or `FARO_IPC_FILE`) so UI views, window backdrops, reminders, and LAN sync update live, and fall back transparently to direct SQLite WAL when the desktop host is closed.
 
 Always pass `--json` for machine-readable output.
 
@@ -24,9 +24,9 @@ Faro exposes a JSON-RPC 2.0 MCP server (`serverInfo.name = "faro-mcp"`, protocol
    ```powershell
    faro mcp
    # Or target an isolated SQLite DB:
-   faro --db D:\path\to\dida.db mcp
+   faro --db D:\path\to\faro.db mcp
    ```
-   - **Live host proxy & hot-reload:** For each incoming JSON-RPC request line, `faro mcp` first probes `ipc.json` + `GET /health` (accepting `"app": "faro"` and legacy `"app": "didalike"`). When the desktop host is running (and `--db`/`DIDA_DB_PATH` isn't isolating away from IPC without `DIDA_IPC_FILE`), `faro mcp` forwards the request to `POST http://127.0.0.1:<port>/mcp` with the local Bearer token — opening SQLite lazily only on fallback, so live UI state, backdrops, and reminders hot-reload immediately with zero competing DB handle.
+   - **Live host proxy & hot-reload:** For each incoming JSON-RPC request line, `faro mcp` first probes `ipc.json` + `GET /health` (accepting `"app": "faro"`). When the desktop host is running (and `--db`/`FARO_DB_PATH` isn't isolating away from IPC without `FARO_IPC_FILE`), `faro mcp` forwards the request to `POST http://127.0.0.1:<port>/mcp` with the local Bearer token — opening SQLite lazily only on fallback, so live UI state, backdrops, and reminders hot-reload immediately with zero competing DB handle.
    - **Offline fallback:** When the host is closed, `faro mcp` opens SQLite WAL directly with `ReadWrite` scope and standalone `CliMcpHostOps` (Windows `Faro` Run-key autostart and custom sound import into `<db_dir>/sounds/custom.<ext>`).
    - Reads newline-delimited JSON-RPC 2.0 requests from `stdin` and writes responses to `stdout`. Notifications (such as `notifications/initialized`, or HTTP `202 Accepted`) emit zero output; logs never pollute `stdout`.
 
@@ -65,13 +65,13 @@ Template placeholders supported by `reminder_title_template` / `reminder_body_te
 ## Global Flags, Environment & Exit Codes
 
 - `--json` — Emit a single UTF-8 JSON envelope to stdout.
-- `--db <PATH>` — Override the SQLite database path (also honors `DIDA_DB_PATH`). When explicitly set without `DIDA_IPC_FILE`, default `ipc.json` is skipped so isolated runs never hit a live desktop DB.
-- `--tz <IANA_TZ>` — Timezone for parsing and display (default: `DIDA_TZ` or `Asia/Shanghai`).
+- `--db <PATH>` — Override the SQLite database path (also honors `FARO_DB_PATH`). When explicitly set without `FARO_IPC_FILE`, default `ipc.json` is skipped so isolated runs never hit a live desktop DB.
+- `--tz <IANA_TZ>` — Timezone for parsing and display (default: `FARO_TZ` or `Asia/Shanghai`).
 
 Environment variables:
-- `DIDA_DB_PATH` — Default database path override.
-- `DIDA_IPC_FILE` — Explicit `ipc.json` path override (checked with a 100 ms `/health` probe; falls back cleanly to SQLite WAL if stale or closed).
-- `DIDA_TZ` — Default timezone override.
+- `FARO_DB_PATH` — Default database path override.
+- `FARO_IPC_FILE` — Explicit `ipc.json` path override (checked with a 100 ms `/health` probe; falls back cleanly to SQLite WAL if stale or closed).
+- `FARO_TZ` — Default timezone override.
 
 Exit codes:
 - `0` — Success (`ok: true`, including `--dry-run` previews with conflicts).

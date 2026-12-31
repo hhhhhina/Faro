@@ -986,7 +986,7 @@ export async function onDataChanged(callback: () => void): Promise<() => void> {
   if (!hasTauriRuntime()) {
     return () => {};
   }
-  const unlisten: UnlistenFn = await listen("dida://data-changed", () => {
+  const unlisten: UnlistenFn = await listen("faro://data-changed", () => {
     callback();
   });
   return () => {
@@ -1001,7 +1001,7 @@ export async function onFocusSync(
     return () => {};
   }
   const unlisten: UnlistenFn = await listen<FocusRuntimeSnapshot>(
-    "dida://focus-sync",
+    "faro://focus-sync",
     (event) => {
       callback(event.payload);
     },
@@ -1018,7 +1018,7 @@ export async function onStrongAlert(
     return () => {};
   }
   const unlisten: UnlistenFn = await listen<DueReminder>(
-    "dida://strong-alert",
+    "faro://strong-alert",
     (event) => {
       callback(event.payload);
     },
@@ -1035,7 +1035,7 @@ export async function onWidgetStyleChanged(
     return () => {};
   }
   const unlisten: UnlistenFn = await listen<string>(
-    "dida://widget-style-changed",
+    "faro://widget-style-changed",
     (event) => {
       callback(event.payload);
     },
@@ -1483,7 +1483,7 @@ export const api = {
   syncLanSyncNow: (): Promise<LanClientSyncResult> =>
     invoke<LanClientSyncResult>("sync_lan_sync_now"),
 
-  // M5 Economy, Wish Pool, Icebreaker & Diagnosis
+  // Economy, Wish Pool, Icebreaker & Diagnosis
   economySummary: (todayDate: string): Promise<EconomySummary> =>
     invoke<EconomySummary>("economy_summary", { todayDate }),
   economyLedgerList: (limit?: number): Promise<LedgerEntry[]> =>
@@ -1558,7 +1558,7 @@ export const api = {
       title,
     }),
 
-  // M6 Memory, Brain Dump, BYOA MCP & Optional Single-Shot AI
+  // Memory, Brain Dump, BYOA MCP & Optional Single-Shot AI
   memoryFocusBrief: (todayDate: string): Promise<FocusBrief> =>
     invoke<FocusBrief>("memory_focus_brief", { todayDate }),
   memoryList: (includeMuted?: boolean): Promise<AgentMemory[]> =>
@@ -1615,7 +1615,7 @@ export const api = {
   ): Promise<AiDumpCandidate[]> =>
     invoke<AiDumpCandidate[]>("ai_organize_brain_dump", { dumpId, todayDate }),
 
-  // M7 App Preferences, Device Reminder Settings & Custom Sound Storage
+  // App Preferences, Device Reminder Settings & Custom Sound Storage
   appPreferencesGet: async (): Promise<AppPreferences> => {
     if (!hasTauriRuntime()) return readFallbackPreferences();
     return invoke<AppPreferences>("app_preferences_get");

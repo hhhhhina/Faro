@@ -253,7 +253,7 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
                 type="button"
                 aria-label="关闭倾倒盒"
                 onClick={onClose}
-                className="dida-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <X size={16} />
@@ -297,7 +297,7 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
                   <button
                     type="submit"
                     disabled={submitting || !rawInput.trim()}
-                    className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                    className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     <Plus size={13} />
@@ -426,7 +426,7 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
                       type="button"
                       disabled={resolving}
                       onClick={() => void handleResolve()}
-                      className="dida-transition cloudy-press inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                      className="faro-transition cloudy-press inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
                       style={{ backgroundColor: "#10b981" }}
                     >
                       <CheckCircle2 size={13} />
@@ -489,7 +489,7 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
                             type="button"
                             disabled={organizingId === item.id}
                             onClick={() => void handleOrganize(item.id)}
-                            className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-45"
+                            className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-45"
                             style={{ backgroundColor: "var(--accent)" }}
                           >
                             <Wand2 size={11} />
@@ -499,7 +499,7 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
                             type="button"
                             aria-label={`丢弃倾倒记录 ${item.id}`}
                             onClick={() => void handleDismiss(item.id)}
-                            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-rose-500/10 hover:text-rose-500"
+                            className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] hover:bg-rose-500/10 hover:text-rose-500"
                             style={{ color: "var(--text-tertiary)" }}
                           >
                             <Trash2 size={11} />

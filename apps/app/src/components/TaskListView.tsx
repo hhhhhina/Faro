@@ -114,7 +114,7 @@ function TaskDiagnosePill({
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+        className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
         style={{
           backgroundColor: "rgba(245, 158, 11, 0.14)",
           color: "#d97706",
@@ -147,7 +147,7 @@ function TaskDiagnosePill({
               role="menuitem"
               disabled={busy}
               onClick={() => void handleChoose(choice.action)}
-              className="dida-transition flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+              className="faro-transition flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
             >
               <span
                 className="text-xs font-semibold"
@@ -442,7 +442,7 @@ export function TaskListView() {
       >
         <div
           data-testid={`task-row-${task.id}`}
-          className="dida-transition liquid-glass group relative flex items-start gap-2.5 px-3 focus-within:z-30"
+          className="faro-transition liquid-glass group relative flex items-start gap-2.5 px-3 focus-within:z-30"
           style={{
             marginLeft: `${Math.min(depth, 6) * 22}px`,
             paddingTop: "var(--density-row-py)",
@@ -461,7 +461,7 @@ export function TaskListView() {
                 type="button"
                 aria-label={isCollapsed ? `展开子任务 ${task.title}` : `收起子任务 ${task.title}`}
                 onClick={() => toggleCollapse(task.id)}
-                className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-tertiary)" }}
               >
                 {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
@@ -495,7 +495,7 @@ export function TaskListView() {
                   e.stopPropagation();
                   selectTask(task.id);
                 }}
-                className={`dida-content-text text-left leading-snug font-medium ${
+                className={`faro-content-text text-left leading-snug font-medium ${
                   task.status === "done" ? "line-through opacity-55" : ""
                 }`}
                 style={{ color: "var(--text-primary)" }}
@@ -561,7 +561,7 @@ export function TaskListView() {
                       e.stopPropagation();
                       void setActiveView({ key: "list", listId: taskList.id });
                     }}
-                    className="dida-transition inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium hover:brightness-95"
+                    className="faro-transition inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium hover:brightness-95"
                     style={{
                       backgroundColor: "var(--bg-hover)",
                       color: "var(--text-primary)",
@@ -622,7 +622,7 @@ export function TaskListView() {
                       e.stopPropagation();
                       void setActiveView({ key: "tag", tag });
                     }}
-                    className="dida-transition rounded-full px-1.5 py-0.5 hover:brightness-95"
+                    className="faro-transition rounded-full px-1.5 py-0.5 hover:brightness-95"
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       color: "var(--accent)",
@@ -651,7 +651,7 @@ export function TaskListView() {
                     e.stopPropagation();
                     setTunnelTask(task);
                   }}
-                  className="dida-transition cloudy-press inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-semibold hover:brightness-95"
+                  className="faro-transition cloudy-press inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-semibold hover:brightness-95"
                   style={{
                     backgroundColor:
                       task.resistance_level === "l3"
@@ -677,7 +677,7 @@ export function TaskListView() {
                     prev === task.id ? null : task.id,
                   );
                 }}
-                className={`dida-transition inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-[0.6875rem] hover:bg-black/5 dark:hover:bg-white/10 ${
+                className={`faro-transition inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-[0.6875rem] hover:bg-black/5 dark:hover:bg-white/10 ${
                   isComposerOpen
                     ? "opacity-100"
                     : "opacity-0 group-hover:opacity-100 focus:opacity-100"
@@ -707,7 +707,7 @@ export function TaskListView() {
                 type="button"
                 aria-label={`恢复任务 ${task.title}`}
                 onClick={() => void restoreTask(task.id).catch(() => {})}
-                className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
                 style={{
                   backgroundColor: "var(--accent-soft)",
                   color: "var(--accent)",
@@ -721,7 +721,7 @@ export function TaskListView() {
                 type="button"
                 aria-label={`删除任务 ${task.title}`}
                 onClick={() => void deleteTask(task.id).catch(() => {})}
-                className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
+                className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
                 style={{ color: "var(--text-tertiary)" }}
               >
                 <Trash2 size={13} />
@@ -764,7 +764,7 @@ export function TaskListView() {
               <button
                 type="submit"
                 disabled={inlineSubtaskSubmitting || !inlineSubtaskTitle.trim()}
-                className="dida-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white disabled:opacity-40"
+                className="faro-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium text-white disabled:opacity-40"
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 添加
@@ -773,7 +773,7 @@ export function TaskListView() {
                 type="button"
                 aria-label="取消添加子任务"
                 onClick={closeInlineSubtaskComposer}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-6 w-6 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-tertiary)" }}
               >
                 <X size={12} />
@@ -843,7 +843,7 @@ export function TaskListView() {
                       role="tab"
                       aria-selected={active}
                       onClick={() => void setActiveView(target)}
-                      className="dida-transition cloudy-press relative z-0 rounded-full px-3 py-1 text-xs font-medium"
+                      className="faro-transition cloudy-press relative z-0 rounded-full px-3 py-1 text-xs font-medium"
                       style={{
                         color: active ? "var(--accent)" : "var(--text-secondary)",
                       }}
@@ -867,7 +867,7 @@ export function TaskListView() {
               <button
                 type="button"
                 onClick={() => void setActiveView({ key: "today" })}
-                className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
+                className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:brightness-95"
                 style={{
                   backgroundColor: "var(--bg-glass)",
                   border: "1px solid var(--glass-border-rim)",
@@ -924,7 +924,7 @@ export function TaskListView() {
                           active ? { key: "today" } : { key: "list", listId: list.id },
                         )
                       }
-                      className="dida-transition inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium"
+                      className="faro-transition inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium"
                       style={{
                         color: active ? "var(--accent)" : "var(--text-primary)",
                       }}
@@ -956,7 +956,7 @@ export function TaskListView() {
                 type="button"
                 aria-label="新建清单"
                 onClick={() => setAddingList((prev) => !prev)}
-                className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
                 style={{
                   borderColor: addingList ? "var(--accent)" : "var(--border-strong)",
                   color: addingList ? "var(--accent)" : "var(--text-secondary)",
@@ -966,13 +966,13 @@ export function TaskListView() {
                 <span>新建清单</span>
               </button>
 
-              {/* M5 Wish Status Pill + M6 Brain Dump Trigger */}
+              {/* Wish Status Pill + Brain Dump Trigger */}
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="wish-status-pill"
                   onClick={() => void setActiveView({ key: "wishes" })}
-                  className={`dida-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold hover:brightness-95 ${
+                  className={`faro-transition cloudy-press liquid-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold hover:brightness-95 ${
                     wishPillShimmering ? "wish-charge-shimmer" : ""
                   }`}
                   style={{ color: "var(--accent)" }}
@@ -1014,7 +1014,7 @@ export function TaskListView() {
                   data-testid="open-brain-dump-btn"
                   aria-label="打开倾倒盒"
                   onClick={() => setBrainDumpOpen(true)}
-                  className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:brightness-95"
+                  className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:brightness-95"
                   style={{
                     borderColor: "var(--border-subtle)",
                     backgroundColor: "var(--bg-elevated)",
@@ -1074,7 +1074,7 @@ export function TaskListView() {
                     <button
                       type="submit"
                       disabled={!newListName.trim()}
-                      className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                      className="faro-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
                       style={{ backgroundColor: "var(--accent)" }}
                     >
                       创建
@@ -1124,7 +1124,7 @@ export function TaskListView() {
                           active ? { key: "today" } : { key: "tag", tag: tagItem.name },
                         )
                       }
-                      className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                      className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                       style={{
                         backgroundColor: active ? "var(--accent)" : "var(--accent-soft)",
                         color: active ? "#ffffff" : "var(--accent)",

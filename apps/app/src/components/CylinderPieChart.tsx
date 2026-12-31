@@ -510,7 +510,7 @@ export function CylinderPieChart({
               onFocus={() => setHoveredId(slice.id)}
               onBlur={() => setHoveredId((cur) => (cur === slice.id ? null : cur))}
               onClick={() => toggleSelected(slice.id)}
-              className="dida-transition flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left"
+              className="faro-transition flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left"
               style={{
                 backgroundColor: isActive ? "var(--accent-soft)" : "var(--bg-elevated)",
                 borderColor: isActive ? slice.color : "var(--border-subtle)",

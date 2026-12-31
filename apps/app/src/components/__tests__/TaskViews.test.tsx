@@ -196,7 +196,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
   it("renders nested subtasks under their parent with independent due-date badges and invokes taskComplete on check", async () => {
     const parent = makeTask({
       id: "parent-1",
-      title: "发布 M1 版本",
+      title: "发布 v1 版本",
       start_date: "2026-12-28",
       priority: "high",
     });
@@ -232,7 +232,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     const childNode = screen.getByTestId("task-row-child-1");
     const grandchildNode = screen.getByTestId("task-row-grandchild-1");
 
-    expect(parentNode.textContent).toContain("发布 M1 版本");
+    expect(parentNode.textContent).toContain("发布 v1 版本");
     expect(parentNode.textContent).toContain("2026-12-28");
     expect(childNode.textContent).toContain("准备发布说明");
     expect(childNode.textContent).toContain("2026-12-26");

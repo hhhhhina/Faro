@@ -651,7 +651,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
   });
 
-  it("App wires dida://data-changed live refresh and switches between all main views cleanly", async () => {
+  it("App wires faro://data-changed live refresh and switches between all main views cleanly", async () => {
     mockApi.habitsStatus.mockResolvedValue([makeHabitStatus("h-1", "晨跑", "morning")]);
     mockApi.tasksList.mockResolvedValue([makeTask("t-1", "周报复盘")]);
 
@@ -673,7 +673,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     const beforeCalls = mockApi.habitsStatus.mock.calls.length;
     const beforeTasksCalls = mockApi.tasksList.mock.calls.length;
 
-    // Emit dida://data-changed -> refreshes both appStore and mounted HabitPanel
+    // Emit faro://data-changed -> refreshes both appStore and mounted HabitPanel
     act(() => {
       for (const cb of dataChangedListeners) cb();
     });

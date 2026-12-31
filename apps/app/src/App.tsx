@@ -9,7 +9,7 @@ import {
   Timer,
   X,
 } from "lucide-react";
-import faroIcon from "./assets/faro-icon.png";
+import faroIcon from "./assets/faro-icon.webp";
 import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
 import {
   consumeAndroidPendingView,
@@ -165,8 +165,8 @@ export function App() {
           .catch(() => {});
       }
     };
-    window.addEventListener("dida:open-view", handleOpenViewEvent);
-    window.addEventListener("dida:android-resume", handleAndroidResume);
+    window.addEventListener("faro:open-view", handleOpenViewEvent);
+    window.addEventListener("faro:android-resume", handleAndroidResume);
 
     void onDataChanged(() => {
       if (!active) return;
@@ -204,8 +204,8 @@ export function App() {
 
     return () => {
       active = false;
-      window.removeEventListener("dida:open-view", handleOpenViewEvent);
-      window.removeEventListener("dida:android-resume", handleAndroidResume);
+      window.removeEventListener("faro:open-view", handleOpenViewEvent);
+      window.removeEventListener("faro:android-resume", handleAndroidResume);
       if (rescheduleTimer !== undefined) {
         window.clearTimeout(rescheduleTimer);
       }
@@ -369,7 +369,7 @@ export function App() {
                 type="button"
                 aria-label="打开导航抽屉"
                 onClick={() => setMobileDrawerOpen(true)}
-                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-primary)" }}
               >
                 <Menu size={18} />
@@ -392,7 +392,7 @@ export function App() {
                 type="button"
                 aria-label="打开设置"
                 onClick={() => setSettingsDrawerOpen(true)}
-                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <SlidersHorizontal size={16} />
@@ -454,7 +454,7 @@ export function App() {
                     type="button"
                     aria-label={tab.label}
                     onClick={tab.onClick}
-                    className="dida-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
+                    className="faro-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
                     style={{
                       color: tab.active ? "var(--accent)" : "var(--text-secondary)",
                     }}

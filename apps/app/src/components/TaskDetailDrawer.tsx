@@ -815,7 +815,7 @@ export function TaskDetailDrawer() {
                   setError(err instanceof Error ? err.message : String(err)),
                 )
               }
-              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
+              className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
               style={{ color: "var(--text-secondary)" }}
             >
               <Trash2 size={14} />
@@ -825,7 +825,7 @@ export function TaskDetailDrawer() {
             type="button"
             aria-label="关闭详情面板"
             onClick={() => selectTask(null)}
-            className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+            className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: "var(--text-secondary)" }}
           >
             <X size={15} />
@@ -927,7 +927,7 @@ export function TaskDetailDrawer() {
           </div>
         </section>
 
-        {/* M5 Anti-Procrastination & Icebreaker Section */}
+        {/* Anti-Procrastination & Icebreaker Section */}
         <section
           data-testid="drawer-m5-section"
           className="space-y-2.5 pt-4"
@@ -952,7 +952,7 @@ export function TaskDetailDrawer() {
                   type="button"
                   disabled={scouting}
                   onClick={() => void handleDrawerScout()}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold text-white disabled:opacity-45"
+                  className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold text-white disabled:opacity-45"
                   style={{
                     background: "linear-gradient(135deg, var(--accent), #8b5cf6)",
                   }}
@@ -963,7 +963,7 @@ export function TaskDetailDrawer() {
                 <button
                   type="button"
                   onClick={() => setTunnelOpen(true)}
-                  className="dida-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     borderColor: "var(--border-subtle)",
                     backgroundColor: "var(--bg-elevated)",
@@ -986,7 +986,7 @@ export function TaskDetailDrawer() {
                   disabled={isDeleted}
                   aria-pressed={active}
                   onClick={() => void patchTask({ resistance_level: opt.value })}
-                  className="dida-transition rounded-lg border py-1 text-[11px] font-semibold disabled:opacity-45"
+                  className="faro-transition rounded-lg border py-1 text-[11px] font-semibold disabled:opacity-45"
                   style={{
                     borderColor: active ? opt.color : "var(--border-subtle)",
                     backgroundColor: active ? opt.bg : "var(--bg-elevated)",
@@ -1050,7 +1050,7 @@ export function TaskDetailDrawer() {
                     type="button"
                     disabled={diagnosing}
                     onClick={() => void handleDrawerDiagnose(item.action)}
-                    className="dida-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+                    className="faro-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
                     style={{
                       borderColor: "var(--border-subtle)",
                       backgroundColor: "var(--bg-elevated)",
@@ -1457,7 +1457,7 @@ export function TaskDetailDrawer() {
                 <button
                   type="button"
                   onClick={() => subtaskInputRef.current?.focus()}
-                  className="dida-transition inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                  className="faro-transition inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     color: "var(--accent)",
@@ -1473,7 +1473,7 @@ export function TaskDetailDrawer() {
                 <button
                   type="button"
                   onClick={() => setNotesMode("edit")}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     backgroundColor:
                       notesMode === "edit" ? "var(--bg-elevated)" : "transparent",
@@ -1494,7 +1494,7 @@ export function TaskDetailDrawer() {
                     }
                     setNotesMode("preview");
                   }}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     backgroundColor:
                       notesMode === "preview" ? "var(--bg-elevated)" : "transparent",
@@ -1524,7 +1524,7 @@ export function TaskDetailDrawer() {
               {directSubtasks.map((sub) => (
                 <div
                   key={sub.id}
-                  className="dida-transition flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/5"
+                  className="faro-transition flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <AnimatedCheckbox
                     size="sm"
@@ -1598,7 +1598,7 @@ export function TaskDetailDrawer() {
                         type="button"
                         disabled={promotingTodos}
                         onClick={() => void handlePromoteMarkdownTodos()}
-                        className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95 disabled:opacity-50"
+                        className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95 disabled:opacity-50"
                         style={{
                           backgroundColor: "var(--accent-soft)",
                           color: "var(--accent)",

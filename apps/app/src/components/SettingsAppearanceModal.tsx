@@ -449,7 +449,7 @@ export function SettingsAppearanceModal({
                     type="button"
                     aria-label="关闭设置"
                     onClick={handleClose}
-                    className="dida-transition cloudy-press-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 sm:hidden dark:hover:bg-white/10"
+                    className="faro-transition cloudy-press-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 sm:hidden dark:hover:bg-white/10"
                     style={{ color: "var(--text-secondary)" }}
                   >
                     <X size={15} />
@@ -471,7 +471,7 @@ export function SettingsAppearanceModal({
                         role="tab"
                         aria-selected={active}
                         onClick={() => setActiveTab(tab.id)}
-                        className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-left sm:flex-none sm:justify-start sm:px-3 sm:py-2.5"
+                        className="faro-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-left sm:flex-none sm:justify-start sm:px-3 sm:py-2.5"
                         style={{
                           color: active ? "var(--accent)" : "var(--text-primary)",
                         }}
@@ -531,7 +531,7 @@ export function SettingsAppearanceModal({
                   type="button"
                   aria-label="关闭外观设置"
                   onClick={handleClose}
-                  className="dida-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <X size={16} />
@@ -610,7 +610,7 @@ export function SettingsAppearanceModal({
                             <button
                               type="button"
                               onClick={() => void handleExport()}
-                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                              className="faro-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
                               style={{
                                 borderColor: "var(--border-subtle)",
                                 backgroundColor: "var(--bg-elevated)",
@@ -626,7 +626,7 @@ export function SettingsAppearanceModal({
                                 setThemeJsonOpen(true);
                                 void handleImport();
                               }}
-                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white"
+                              className="faro-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white"
                               style={{ backgroundColor: "var(--accent)" }}
                             >
                               <Upload size={12} />
@@ -636,7 +636,7 @@ export function SettingsAppearanceModal({
                               <button
                                 type="button"
                                 onClick={handleDownload}
-                                className="dida-transition inline-flex h-[30px] items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                                className="faro-transition inline-flex h-[30px] items-center rounded-lg border px-2.5 text-[12px] font-medium"
                                 style={{
                                   borderColor: "var(--border-subtle)",
                                   backgroundColor: "var(--bg-hover)",
@@ -647,7 +647,7 @@ export function SettingsAppearanceModal({
                               </button>
                             )}
                             <label
-                              className="dida-transition inline-flex h-[30px] cursor-pointer items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                              className="faro-transition inline-flex h-[30px] cursor-pointer items-center rounded-lg border px-2.5 text-[12px] font-medium"
                               style={{
                                 borderColor: "var(--border-subtle)",
                                 backgroundColor: "var(--bg-hover)",
@@ -765,7 +765,7 @@ export function SettingsAppearanceModal({
                         <div className="glass-card relative z-10 flex items-center justify-between gap-3 px-4 py-3">
                           <div className="min-w-0">
                             <p
-                              className="dida-content-text truncate font-semibold leading-snug"
+                              className="faro-content-text truncate font-semibold leading-snug"
                               style={{ color: "var(--text-primary)" }}
                             >
                               {(theme.glass_style ?? "liquid") === "liquid"
@@ -823,7 +823,7 @@ export function SettingsAppearanceModal({
                                     type="button"
                                     aria-pressed={active}
                                     onClick={(e) => handleColorModeSelect(m.value, e)}
-                                    className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full text-[12px] font-medium"
+                                    className="faro-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full text-[12px] font-medium"
                                     style={{
                                       color: active
                                         ? "var(--accent)"
@@ -929,7 +929,7 @@ export function SettingsAppearanceModal({
                                       () => {},
                                     )
                                   }
-                                  className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
+                                  className="faro-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
                                   style={{
                                     color: active
                                       ? "var(--accent)"
@@ -971,7 +971,7 @@ export function SettingsAppearanceModal({
                                       () => {},
                                     )
                                   }
-                                  className="dida-transition cloudy-press relative z-0 flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
+                                  className="faro-transition cloudy-press relative z-0 flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
                                   style={{
                                     borderColor: active
                                       ? "var(--accent)"
@@ -1038,7 +1038,7 @@ export function SettingsAppearanceModal({
                                   setWallpaperDraft("");
                                   commitWallpaper("");
                                 }}
-                                className="dida-transition h-[34px] rounded-lg px-3 text-[12px]"
+                                className="faro-transition h-[34px] rounded-lg px-3 text-[12px]"
                                 style={{
                                   backgroundColor: "var(--bg-hover)",
                                   color: "var(--text-secondary)",
@@ -1175,7 +1175,7 @@ export function SettingsAppearanceModal({
                                         sidebar_mode: opt.value,
                                       }).catch(() => {})
                                     }
-                                    className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
+                                    className="faro-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
                                     style={{
                                       color: active
                                         ? "var(--accent)"
@@ -1253,7 +1253,7 @@ export function SettingsAppearanceModal({
                                         () => {},
                                       )
                                     }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                    className="faro-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
                                     style={{
                                       borderColor: active
                                         ? "var(--accent)"
@@ -1293,7 +1293,7 @@ export function SettingsAppearanceModal({
                                         () => {},
                                       )
                                     }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                    className="faro-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
                                     style={{
                                       borderColor: active
                                         ? "var(--accent)"
@@ -1350,7 +1350,7 @@ export function SettingsAppearanceModal({
                                       () => {},
                                     )
                                   }
-                                  className="dida-transition cloudy-press flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
+                                  className="faro-transition cloudy-press flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
                                   style={{
                                     borderColor: active
                                       ? "var(--accent)"
@@ -1408,7 +1408,7 @@ export function SettingsAppearanceModal({
                                         desk_calendar_mode: opt.value,
                                       }).catch(() => {})
                                     }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border px-2 text-[11px] font-medium"
+                                    className="faro-transition cloudy-press h-[34px] flex-1 rounded-lg border px-2 text-[11px] font-medium"
                                     style={{
                                       borderColor: active
                                         ? "var(--accent)"
@@ -1454,7 +1454,7 @@ export function SettingsAppearanceModal({
                                           calendar_default_mode: opt.value,
                                         }).catch(() => {})
                                       }
-                                      className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                      className="faro-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
                                       style={{
                                         borderColor: active
                                           ? "var(--accent)"
@@ -1482,7 +1482,7 @@ export function SettingsAppearanceModal({
                                     calendar_show_lunar: !preferences.calendar_show_lunar,
                                   }).catch(() => {})
                                 }
-                                className="dida-transition flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium"
+                                className="faro-transition flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium"
                                 style={{
                                   borderColor: preferences.calendar_show_lunar
                                     ? "var(--accent)"
@@ -1539,7 +1539,7 @@ export function SettingsAppearanceModal({
                                 aria-checked={enabled}
                                 aria-label={`显示${item.label}`}
                                 onClick={() => void handleToggleModule(item.key, item.viewKey)}
-                                className="dida-transition cloudy-press flex h-[56px] items-center justify-between gap-2 rounded-xl border px-3 text-left"
+                                className="faro-transition cloudy-press flex h-[56px] items-center justify-between gap-2 rounded-xl border px-3 text-left"
                                 style={{
                                   borderColor: enabled
                                     ? "var(--accent)"

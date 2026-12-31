@@ -369,7 +369,7 @@ export function QuickCaptureBar() {
           aria-label="提交任务"
           disabled={submitting || !raw.trim()}
           onClick={() => void handleSubmit()}
-          className="dida-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-35"
+          className="faro-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-35"
           style={{ backgroundColor: "var(--accent)" }}
         >
           <CornerDownLeft size={12} />
@@ -396,7 +396,7 @@ export function QuickCaptureBar() {
                 aria-label="切换快添日期"
                 title={dateChipTitle}
                 onClick={cycleDateOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
                 style={{
                   backgroundColor: hasDateActive
                     ? "var(--accent-soft)"
@@ -428,7 +428,7 @@ export function QuickCaptureBar() {
                 type="button"
                 aria-label="切换快添优先级"
                 onClick={cyclePriorityOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
                   color:
@@ -454,7 +454,7 @@ export function QuickCaptureBar() {
                 type="button"
                 aria-label="切换快添提醒"
                 onClick={cycleReminderOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
                 style={{
                   backgroundColor:
                     reminderOverride === "strong"

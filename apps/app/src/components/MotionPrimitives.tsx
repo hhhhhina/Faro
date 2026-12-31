@@ -471,7 +471,7 @@ export function AnimatedCheckbox({
       }}
       whileTap={disabled ? undefined : { scale: 0.84 }}
       transition={SPRING_SNAPPY}
-      className={`dida-transition relative flex shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40 ${dimensionClass} ${className}`}
+      className={`faro-transition relative flex shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40 ${dimensionClass} ${className}`}
       style={{
         borderColor: checked ? accentColor : color,
         backgroundColor: checked ? accentColor : "transparent",

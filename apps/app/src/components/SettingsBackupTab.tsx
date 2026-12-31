@@ -369,7 +369,7 @@ export function SettingsBackupTab() {
           </div>
           <div className="flex items-center gap-2">
             <label
-              className="dida-transition cursor-pointer border px-2.5 py-1 text-xs font-medium"
+              className="faro-transition cursor-pointer border px-2.5 py-1 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -390,7 +390,7 @@ export function SettingsBackupTab() {
               type="button"
               disabled={busyKey === "csv-preview" || !csvText.trim()}
               onClick={() => void runCsvPreview(csvText)}
-              className="dida-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+              className="faro-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -442,7 +442,7 @@ export function SettingsBackupTab() {
                 type="button"
                 disabled={busyKey === "csv-import"}
                 onClick={() => void handleCsvImport()}
-                className="dida-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",
@@ -512,7 +512,7 @@ export function SettingsBackupTab() {
               ))}
             </select>
             <label
-              className="dida-transition cursor-pointer border px-2.5 py-1 text-xs font-medium"
+              className="faro-transition cursor-pointer border px-2.5 py-1 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -533,7 +533,7 @@ export function SettingsBackupTab() {
               type="button"
               disabled={busyKey === "ics-preview" || !icsText.trim()}
               onClick={() => void runIcsPreview(icsText, icsTargetListId)}
-              className="dida-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+              className="faro-transition border px-2.5 py-1 text-xs font-medium disabled:opacity-50"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: "var(--border-subtle)",
@@ -585,7 +585,7 @@ export function SettingsBackupTab() {
                 type="button"
                 disabled={busyKey === "ics-import"}
                 onClick={() => void handleIcsImport()}
-                className="dida-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                className="faro-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",
@@ -639,7 +639,7 @@ export function SettingsBackupTab() {
             type="button"
             disabled={busyKey === "backup-export"}
             onClick={() => void handleExportBackup()}
-            className="dida-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="faro-transition inline-flex items-center gap-1 border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
               borderRadius: "var(--radius-control)",
               borderColor: "var(--border-subtle)",
@@ -654,7 +654,7 @@ export function SettingsBackupTab() {
 
         <div className="flex flex-wrap items-center gap-2">
           <label
-            className="dida-transition cursor-pointer border px-2.5 py-1.5 text-xs font-medium"
+            className="faro-transition cursor-pointer border px-2.5 py-1.5 text-xs font-medium"
             style={{
               borderRadius: "var(--radius-control)",
               borderColor: "var(--border-subtle)",
@@ -676,7 +676,7 @@ export function SettingsBackupTab() {
             type="button"
             disabled={!backupText.trim() || busyKey === "backup-merge" || busyKey === "backup-replace"}
             onClick={() => void handleRestoreBackup("merge")}
-            className="dida-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+            className="faro-transition inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
             style={{
               borderRadius: "var(--radius-control)",
               backgroundColor: "var(--accent)",
@@ -690,7 +690,7 @@ export function SettingsBackupTab() {
             type="button"
             disabled={!backupText.trim() || busyKey === "backup-merge" || busyKey === "backup-replace"}
             onClick={() => setConfirmReplace(true)}
-            className="dida-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="faro-transition border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             style={{
               borderRadius: "var(--radius-control)",
               borderColor: "rgba(239, 68, 68, 0.35)",
@@ -727,7 +727,7 @@ export function SettingsBackupTab() {
               <button
                 type="button"
                 onClick={() => setConfirmReplace(false)}
-                className="dida-transition rounded-lg border px-2.5 py-1 text-xs font-medium"
+                className="faro-transition rounded-lg border px-2.5 py-1 text-xs font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -740,7 +740,7 @@ export function SettingsBackupTab() {
                 type="button"
                 disabled={busyKey === "backup-replace"}
                 onClick={() => void handleRestoreBackup("replace")}
-                className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
+                className="faro-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: "#ef4444" }}
               >
                 确认覆盖恢复

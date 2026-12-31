@@ -1,11 +1,11 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
-    <style name="Theme.dida_app" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.faro_app" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- Customize your theme here. -->
     </style>
 
     <!-- Cloudy Liquid Glass lock-screen strong reminder overlay theme. -->
-    <style name="Theme.DidaAlarm" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.FaroAlarm" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

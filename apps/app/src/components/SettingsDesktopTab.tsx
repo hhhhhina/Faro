@@ -246,7 +246,7 @@ function SwitchRow({
       aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className={`dida-transition flex w-full items-center justify-between gap-2 rounded-xl border text-left disabled:opacity-45 ${
+      className={`faro-transition flex w-full items-center justify-between gap-2 rounded-xl border text-left disabled:opacity-45 ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       }`}
       style={{
@@ -876,7 +876,7 @@ export function SettingsDesktopTab() {
               <button
                 type="button"
                 onClick={handleRefreshPermissions}
-                className="dida-transition inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                className="faro-transition inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -917,7 +917,7 @@ export function SettingsDesktopTab() {
                   <button
                     type="button"
                     onClick={() => handleOpenHyperOsSetting("autostart", "自启动管理")}
-                    className="dida-transition rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                    className="faro-transition rounded-lg border px-2.5 py-1 text-[11px] font-medium"
                     style={{
                       borderColor: "var(--border-subtle)",
                       backgroundColor: "var(--bg-hover)",
@@ -929,7 +929,7 @@ export function SettingsDesktopTab() {
                   <button
                     type="button"
                     onClick={() => handleOpenHyperOsSetting("popup", "后台弹出界面")}
-                    className="dida-transition rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                    className="faro-transition rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     后台弹出
@@ -969,7 +969,7 @@ export function SettingsDesktopTab() {
                 <button
                   type="button"
                   onClick={() => handleOpenHyperOsSetting("exact_alarm", "精确闹钟权限")}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   {permStatus?.exactAlarmGranted ? "查看设置" : "去开启"}
@@ -1010,7 +1010,7 @@ export function SettingsDesktopTab() {
                     <button
                       type="button"
                       onClick={() => handleOpenHyperOsSetting("notifications", "通知权限")}
-                      className="dida-transition rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                      className="faro-transition rounded-lg border px-2.5 py-1 text-[11px] font-medium"
                       style={{
                         borderColor: "var(--border-subtle)",
                         backgroundColor: "var(--bg-hover)",
@@ -1023,7 +1023,7 @@ export function SettingsDesktopTab() {
                   <button
                     type="button"
                     onClick={() => handleOpenHyperOsSetting("fullscreen", "全屏提醒权限")}
-                    className="dida-transition rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                    className="faro-transition rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     全屏提醒
@@ -1063,7 +1063,7 @@ export function SettingsDesktopTab() {
                 <button
                   type="button"
                   onClick={() => handleOpenHyperOsSetting("battery", "省电策略")}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   {permStatus?.batteryOptimizationIgnored ? "查看设置" : "去开启"}
@@ -1102,7 +1102,7 @@ export function SettingsDesktopTab() {
                 <button
                   type="button"
                   onClick={handleRequestCalendarPermission}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   {permStatus?.calendarGranted ? "刷新权限" : "申请权限"}
@@ -1132,7 +1132,7 @@ export function SettingsDesktopTab() {
                   const ok = triggerAndroidCalendarSync();
                   setStatusMessage(ok ? "已触发系统日历立即同步" : "当前环境不支持触发日历同步");
                 }}
-                className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--accent)",
                   backgroundColor: "var(--accent-soft)",
@@ -1321,7 +1321,7 @@ export function SettingsDesktopTab() {
                         aria-label={`开关${item.label}`}
                         disabled={loading || openBusy}
                         onClick={() => void handleToggleWidget(item)}
-                        className="dida-transition flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-0.5 disabled:opacity-50"
+                        className="faro-transition flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-0.5 disabled:opacity-50"
                         style={{
                           backgroundColor: info.open ? "var(--accent)" : "var(--border-strong)",
                         }}
@@ -1353,7 +1353,7 @@ export function SettingsDesktopTab() {
                         aria-label={`锁定${item.label}位置`}
                         disabled={loading || lockBusy}
                         onClick={() => void handleToggleLock(item)}
-                        className="dida-transition rounded-md border px-2 py-0.5 text-[11px] font-medium disabled:opacity-50"
+                        className="faro-transition rounded-md border px-2 py-0.5 text-[11px] font-medium disabled:opacity-50"
                         style={{
                           borderColor: info.locked ? "var(--accent)" : "var(--border-subtle)",
                           backgroundColor: info.locked ? "var(--bg-elevated)" : "var(--bg-hover)",
@@ -1399,7 +1399,7 @@ export function SettingsDesktopTab() {
                   type="button"
                   disabled={busyKeys.has("quick-capture")}
                   onClick={() => void handleQuickCapture()}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-50"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-50"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   全局快添 (Ctrl+Alt+Space)
@@ -1413,7 +1413,7 @@ export function SettingsDesktopTab() {
                 aria-label="开机自动启动"
                 disabled={loading || busyKeys.has("autostart")}
                 onClick={() => void handleToggleAutostart()}
-                className="dida-transition flex items-center justify-between gap-2 rounded-xl border p-3 text-left disabled:opacity-50"
+                className="faro-transition flex items-center justify-between gap-2 rounded-xl border p-3 text-left disabled:opacity-50"
                 style={{
                   borderColor: autostartEnabled ? "var(--accent)" : "var(--border-subtle)",
                   backgroundColor: autostartEnabled ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -1609,7 +1609,7 @@ export function SettingsDesktopTab() {
                 aria-checked={active}
                 disabled={loading || busyKeys.has("policy")}
                 onClick={() => void handleSelectPolicy(opt.value, opt.label)}
-                className="dida-transition flex flex-col items-start gap-1 rounded-xl border p-3 text-left disabled:opacity-50"
+                className="faro-transition flex flex-col items-start gap-1 rounded-xl border p-3 text-left disabled:opacity-50"
                 style={{
                   borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                   backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -1688,7 +1688,7 @@ export function SettingsDesktopTab() {
                 type="button"
                 aria-label="试听轻提醒提示音"
                 onClick={() => void handlePreviewSound(reminderSettings.sound_preset)}
-                className="dida-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                className="faro-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -1724,7 +1724,7 @@ export function SettingsDesktopTab() {
                 type="button"
                 aria-label="试听强提醒提示音"
                 onClick={() => void handlePreviewSound(reminderSettings.strong_sound_preset)}
-                className="dida-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                className="faro-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -1792,7 +1792,7 @@ export function SettingsDesktopTab() {
               type="button"
               disabled={busyKeys.has("sound-import")}
               onClick={() => soundFileInputRef.current?.click()}
-              className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
+              className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
               style={{
                 borderColor: "var(--border-subtle)",
                 backgroundColor: "var(--bg-hover)",
@@ -1807,7 +1807,7 @@ export function SettingsDesktopTab() {
                 <button
                   type="button"
                   onClick={() => void handlePreviewSound("custom")}
-                  className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                  className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                   style={{
                     borderColor: "var(--accent)",
                     backgroundColor: "var(--accent-soft)",
@@ -1821,7 +1821,7 @@ export function SettingsDesktopTab() {
                   type="button"
                   disabled={busyKeys.has("sound-clear")}
                   onClick={() => void handleClearCustomSound()}
-                  className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
+                  className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
                   style={{
                     borderColor: "rgba(239, 68, 68, 0.35)",
                     backgroundColor: "rgba(239, 68, 68, 0.08)",
@@ -1887,7 +1887,7 @@ export function SettingsDesktopTab() {
               type="button"
               aria-label={`插入 ${token}`}
               onClick={() => handleInsertTemplateToken(token)}
-              className="dida-transition rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-95"
+              className="faro-transition rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-95"
               style={{
                 borderColor: "var(--border-subtle)",
                 backgroundColor: "var(--bg-elevated)",
@@ -2112,7 +2112,7 @@ export function SettingsDesktopTab() {
             type="button"
             disabled={busyKeys.has("reset-prefs")}
             onClick={() => void handleResetPreferences()}
-            className="dida-transition inline-flex h-[32px] items-center gap-1 rounded-lg border px-3 text-[11px] font-medium disabled:opacity-50"
+            className="faro-transition inline-flex h-[32px] items-center gap-1 rounded-lg border px-3 text-[11px] font-medium disabled:opacity-50"
             style={{
               borderColor: "var(--border-subtle)",
               backgroundColor: "var(--bg-elevated)",
@@ -2126,7 +2126,7 @@ export function SettingsDesktopTab() {
             type="button"
             disabled={busyKeys.has("reset-reminder")}
             onClick={() => void handleResetReminderSettings()}
-            className="dida-transition inline-flex h-[32px] items-center gap-1 rounded-lg border px-3 text-[11px] font-medium disabled:opacity-50"
+            className="faro-transition inline-flex h-[32px] items-center gap-1 rounded-lg border px-3 text-[11px] font-medium disabled:opacity-50"
             style={{
               borderColor: "var(--border-subtle)",
               backgroundColor: "var(--bg-elevated)",
@@ -2159,7 +2159,7 @@ export function SettingsDesktopTab() {
               type="button"
               disabled={busyKeys.has("remind:soft")}
               onClick={() => void handleTestReminder("soft")}
-              className="dida-transition rounded-lg border px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
+              className="faro-transition rounded-lg border px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
               style={{
                 borderColor: "var(--border-subtle)",
                 backgroundColor: "var(--bg-elevated)",
@@ -2172,7 +2172,7 @@ export function SettingsDesktopTab() {
               type="button"
               disabled={busyKeys.has("remind:strong")}
               onClick={() => void handleTestReminder("strong")}
-              className="dida-transition rounded-lg px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
+              className="faro-transition rounded-lg px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
               style={{ backgroundColor: "#ef4444" }}
             >
               测试强提醒

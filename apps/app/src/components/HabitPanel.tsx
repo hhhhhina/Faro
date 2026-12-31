@@ -256,7 +256,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
             aria-label="新建习惯"
             title="新建习惯"
             onClick={openCreate}
-            className="dida-transition cloudy-press inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium text-white"
+            className="faro-transition cloudy-press inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium text-white"
             style={{ backgroundColor: "var(--accent)" }}
           >
             <Plus size={12} />
@@ -266,7 +266,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
             type="button"
             aria-label={collapsed ? "展开习惯栏" : "收起习惯栏"}
             onClick={() => setCollapsed((prev) => !prev)}
-            className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 lg:hidden dark:hover:bg-white/10"
+            className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 lg:hidden dark:hover:bg-white/10"
             style={{ color: "var(--text-tertiary)" }}
           >
             <motion.span
@@ -416,7 +416,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
                   <button
                     type="submit"
                     disabled={saving || !form.name.trim()}
-                    className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                    className="faro-transition rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {form.editingId ? "保存" : "创建"}
@@ -442,7 +442,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
               <button
                 type="button"
                 onClick={openCreate}
-                className="dida-transition cloudy-press mt-1 inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
+                className="faro-transition cloudy-press mt-1 inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
                 style={{
                   backgroundColor: "var(--accent-soft)",
                   color: "var(--accent)",
@@ -468,7 +468,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
                       exit={{ opacity: 0, scale: 0.96 }}
                       transition={SPRING_SNAPPY}
                       data-testid={`habit-panel-row-${item.habit.id}`}
-                      className="dida-transition group flex items-center gap-2.5 rounded-xl border px-2.5 py-2"
+                      className="faro-transition group flex items-center gap-2.5 rounded-xl border px-2.5 py-2"
                       style={{
                         borderColor: item.completed
                           ? "var(--border-subtle)"
@@ -511,7 +511,7 @@ export function HabitPanel({ refreshSignal }: HabitPanelProps) {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span
-                            className={`dida-content-text truncate font-medium ${
+                            className={`faro-content-text truncate font-medium ${
                               item.completed ? "line-through opacity-60" : ""
                             }`}
                             style={{ color: "var(--text-primary)" }}

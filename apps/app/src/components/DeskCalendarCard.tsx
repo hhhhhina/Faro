@@ -344,7 +344,7 @@ export function DeskCalendarCard({
                   aria-selected={active}
                   data-testid={opt.testId}
                   onClick={() => handleModeSwitch(opt.mode)}
-                  className="dida-transition relative z-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition relative z-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     color: active ? "#fff" : "var(--text-secondary)",
                   }}
@@ -371,7 +371,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="回今天"
                   onClick={handleResetToday}
-                  className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                  className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     color: "var(--accent)",
@@ -385,7 +385,7 @@ export function DeskCalendarCard({
                 type="button"
                 aria-label="翻到前一天"
                 onClick={() => handleFlip(-1)}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ChevronLeft size={13} />
@@ -394,7 +394,7 @@ export function DeskCalendarCard({
                 type="button"
                 aria-label="翻到后一天"
                 onClick={() => handleFlip(1)}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ChevronRight size={13} />
@@ -502,7 +502,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="查看日程"
                   onClick={() => onOpenCalendar(viewDate, "day")}
-                  className="dida-transition hidden items-center gap-1 rounded-full border px-2.5 py-1.5 text-[0.6875rem] font-medium hover:brightness-95 sm:inline-flex"
+                  className="faro-transition hidden items-center gap-1 rounded-full border px-2.5 py-1.5 text-[0.6875rem] font-medium hover:brightness-95 sm:inline-flex"
                   style={{
                     borderColor: "var(--border-subtle)",
                     backgroundColor: "var(--bg-elevated)",
@@ -547,7 +547,7 @@ export function DeskCalendarCard({
                     type="button"
                     aria-label="回今天"
                     onClick={handleMonthResetToday}
-                    className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                    className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       color: "var(--accent)",
@@ -561,7 +561,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="上个月"
                   onClick={() => handleMonthFlip(-1)}
-                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <ChevronLeft size={13} />
@@ -570,7 +570,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="下个月"
                   onClick={() => handleMonthFlip(1)}
-                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <ChevronRight size={13} />
@@ -614,7 +614,7 @@ export function DeskCalendarCard({
                       data-testid={`desk-month-cell-${dateStr}`}
                       aria-label={`${dateStr} 查看当天任务`}
                       onClick={() => onOpenCalendar?.(dateStr, "day")}
-                      className={`dida-transition flex min-h-[2.35rem] flex-col items-center justify-start gap-0.5 rounded-xl px-0.5 py-1 hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10 ${
+                      className={`faro-transition flex min-h-[2.35rem] flex-col items-center justify-start gap-0.5 rounded-xl px-0.5 py-1 hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10 ${
                         isInMonth ? "" : "opacity-45"
                       }`}
                     >
