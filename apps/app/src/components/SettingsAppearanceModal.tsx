@@ -189,6 +189,8 @@ export function SettingsAppearanceModal({
   const localAppearance = useThemeStore((s) => s.localAppearance);
   const preferences = usePreferencesStore((s) => s.preferences);
   const updatePreferences = usePreferencesStore((s) => s.updatePreferences);
+  const prefsError = usePreferencesStore((s) => s.error);
+  const clearPrefsError = usePreferencesStore((s) => s.clearError);
   const themeError = useThemeStore((s) => s.error);
   const clearThemeError = useThemeStore((s) => s.clearError);
   const updateTheme = useThemeStore((s) => s.updateTheme);
@@ -720,6 +722,29 @@ export function SettingsAppearanceModal({
                             type="button"
                             aria-label="关闭外观错误提示"
                             onClick={clearThemeError}
+                            className="rounded p-0.5 hover:bg-black/10"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      )}
+
+                      {prefsError && (
+                        <div
+                          role="alert"
+                          data-testid="preferences-error-banner"
+                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                          style={{
+                            borderColor: "rgba(239, 68, 68, 0.35)",
+                            backgroundColor: "rgba(239, 68, 68, 0.12)",
+                            color: "#ef4444",
+                          }}
+                        >
+                          <span>偏好设置保存失败：{prefsError}</span>
+                          <button
+                            type="button"
+                            aria-label="关闭偏好设置错误提示"
+                            onClick={clearPrefsError}
                             className="rounded p-0.5 hover:bg-black/10"
                           >
                             <X size={13} />

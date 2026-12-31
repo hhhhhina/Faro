@@ -44,6 +44,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                         if (!isTest) {
                             AlarmScheduler.rescheduleAll(appCtx)
+                            CalendarSyncManager.syncNow(appCtx)
                             WidgetRefresh.refreshAll(appCtx)
                         }
                     }

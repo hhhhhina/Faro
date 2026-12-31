@@ -2425,9 +2425,6 @@ pub fn clear_custom_sound(
     sounds_dir: &Path,
     db: &DidaDb,
 ) -> Result<DeviceReminderSettings, String> {
-    if sounds_dir.exists() {
-        remove_custom_sound_files(sounds_dir, None);
-    }
     let mut settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
     settings.custom_sound_file = None;
     settings.custom_sound_name = None;
@@ -2437,7 +2434,11 @@ pub fn clear_custom_sound(
     if settings.strong_sound_preset == ReminderSoundPreset::Custom {
         settings.strong_sound_preset = ReminderSoundPreset::AlarmPulse;
     }
-    SettingsRepo::save_device_reminder_settings(db, &settings).map_err(err_to_string)
+    let saved = SettingsRepo::save_device_reminder_settings(db, &settings).map_err(err_to_string)?;
+    if sounds_dir.exists() {
+        remove_custom_sound_files(sounds_dir, None);
+    }
+    Ok(saved)
 }
 
 fn emit_local_reminder_settings_changed(app: &AppHandle) {

@@ -205,6 +205,7 @@ class AlarmReceiver : BroadcastReceiver() {
                             .setPriority(NotificationCompat.PRIORITY_MAX)
                             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                             .setOngoing(true)
+                            .setSilent(strongSoundPreset == "silent")
                             .setAutoCancel(false)
                             .setContentIntent(fullScreenPending)
                             .setFullScreenIntent(fullScreenPending, true)

@@ -178,7 +178,7 @@ class SyncForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, AlarmScheduler.CHANNEL_SYNC_ONGOING)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("DidaLike")
+            .setContentTitle("Faro · 澄屿")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)

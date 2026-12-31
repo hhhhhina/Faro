@@ -412,12 +412,23 @@ pub mod api {
             let zone = parse_tz(tz)?;
             let db = open_cached_db(db_path)?;
             let settings = SettingsRepo::load_device_reminder_settings(&db)?;
-            let prefs = SettingsRepo::load_preferences(&db)?;
             let effective_horizon: u32 = if horizon_days <= 0 {
-                settings.android_calendar_sync_horizon_days.clamp(1, 90)
+                settings.android_calendar_sync_horizon_days.clamp(7, 90)
             } else {
-                u32::try_from(horizon_days.clamp(1, 90)).unwrap_or(90)
+                u32::try_from(horizon_days.clamp(7, 90)).unwrap_or(90)
             };
+
+            if !settings.android_calendar_sync_enabled {
+                return Ok(json!({
+                    "enabled": false,
+                    "calendar_id": settings.android_calendar_id,
+                    "sync_all_day": settings.android_calendar_sync_all_day,
+                    "horizon_days": effective_horizon,
+                    "events": [],
+                }));
+            }
+
+            let prefs = SettingsRepo::load_preferences(&db)?;
 
             let today = Utc::now().with_timezone(&zone).date_naive();
             let to_date = today + Duration::days(i64::from(effective_horizon));
@@ -2739,15 +2750,30 @@ mod tests {
         assert_eq!(ev_all_day["end_ms"], expected_utc_end);
         assert_eq!(ev_all_day["reminder_offsets_minutes"], serde_json::json!([12]));
 
-        // Toggle android_calendar_sync_all_day = false and override horizon_days = 5.
+        // Toggle android_calendar_sync_all_day = false and pass horizon_days = 5 (clamps to 7).
         let mut no_all_day = settings.clone();
         no_all_day.android_calendar_sync_all_day = false;
         SettingsRepo::save_device_reminder_settings(&db, &no_all_day).unwrap();
         let payload2 = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 5, tz));
         assert_eq!(payload2["sync_all_day"], false);
-        assert_eq!(payload2["horizon_days"], 5);
+        assert_eq!(payload2["horizon_days"], 7);
         let events2 = payload2["events"].as_array().unwrap();
         assert_eq!(events2.len(), 3);
         assert!(!events2.iter().any(|e| e["is_all_day"] == true));
+
+        // Upper clamp to 90.
+        let payload_hi = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 120, tz));
+        assert_eq!(payload_hi["horizon_days"], 90);
+
+        // Short-circuit to empty events when android_calendar_sync_enabled is false.
+        let mut disabled = no_all_day;
+        disabled.android_calendar_sync_enabled = false;
+        SettingsRepo::save_device_reminder_settings(&db, &disabled).unwrap();
+        let payload_off = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 0, tz));
+        assert_eq!(payload_off["enabled"], false);
+        assert_eq!(payload_off["calendar_id"], 42);
+        assert_eq!(payload_off["sync_all_day"], false);
+        assert_eq!(payload_off["horizon_days"], 14);
+        assert_eq!(payload_off["events"].as_array().unwrap().len(), 0);
     }
 }

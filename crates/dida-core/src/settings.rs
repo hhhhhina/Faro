@@ -561,7 +561,7 @@ pub fn render_reminder_text(
         .filter(|s| !s.is_empty());
 
     let mut body = if let Some(msg) = custom_msg {
-        if !prefs.reminder_body_template.contains("{{自定义语}}") {
+        if !template_has_placeholder(&prefs.reminder_body_template, "自定义语") {
             msg.to_string()
         } else {
             cleanup_rendered_line(&substitute_template(&prefs.reminder_body_template, ctx))
@@ -621,6 +621,22 @@ fn resistance_label(level: ResistanceLevel) -> &'static str {
         ResistanceLevel::L2 => "L2",
         ResistanceLevel::L3 => "L3",
     }
+}
+
+fn template_has_placeholder(template: &str, name: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let after_open = &rest[start + 2..];
+        if let Some(end) = after_open.find("}}") {
+            if after_open[..end].trim() == name {
+                return true;
+            }
+            rest = &after_open[end + 2..];
+        } else {
+            break;
+        }
+    }
+    false
 }
 
 fn substitute_template(template: &str, ctx: &ReminderTemplateContext<'_>) -> String {
@@ -1007,6 +1023,16 @@ mod tests {
         };
         let (_, fb1) = render_reminder_text(&AppPreferences::default(), &empty_ctx);
         assert_eq!(fb1, "14:00 · 拿起杯子");
+
+        // Spaced placeholder "{{ 自定义语 }}" matches trimmed lookup just like substitute_template.
+        let spaced_prefs = AppPreferences {
+            reminder_title_template: "提醒：{{ 任务名 }}".into(),
+            reminder_body_template: "备注：{{ 自定义语 }}".into(),
+            ..AppPreferences::default()
+        };
+        let (spaced_title, spaced_body) = render_reminder_text(&spaced_prefs, &ctx);
+        assert_eq!(spaced_title, "提醒：写周报");
+        assert_eq!(spaced_body, "备注：别忘了附截图");
 
         // Fully empty fallback.
         let bare_ctx = ReminderTemplateContext {

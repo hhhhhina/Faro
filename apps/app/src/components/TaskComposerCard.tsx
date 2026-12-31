@@ -244,6 +244,7 @@ export function TaskComposerCard({
   const nlpTagsRef = useRef<Set<string>>(new Set());
   const nlpAppliedRef = useRef({ date: false, time: false, priority: false });
   const submittingRef = useRef(false);
+  const createdParentRef = useRef<{ id: string; list_id: string | null } | null>(null);
   const reminderIdSeqRef = useRef(0);
 
   const dateAnchorRef = useRef<HTMLButtonElement>(null);
@@ -466,6 +467,7 @@ export function TaskComposerCard({
     nlpSourceRawRef.current = "";
     nlpTagsRef.current = new Set();
     nlpAppliedRef.current = { date: false, time: false, priority: false };
+    createdParentRef.current = null;
 
     const nextDefaultDate = getDefaultDateForView(activeView, todayDate);
     setRawTitle("");
@@ -567,15 +569,34 @@ export function TaskComposerCard({
     };
 
     try {
-      const created = await onCreateTask(payload);
-      for (const subTitle of draftSubtasks) {
-        await onCreateTask({
-          title: subTitle,
-          parent_task_id: created.id,
-          list_id: created.list_id,
-          is_all_day: true,
-        });
+      let parent = createdParentRef.current;
+      if (!parent) {
+        const created = await onCreateTask(payload);
+        parent = { id: created.id, list_id: created.list_id };
+        if (draftSubtasks.length > 0) {
+          createdParentRef.current = parent;
+        }
       }
+
+      let remaining = [...draftSubtasks];
+      while (remaining.length > 0) {
+        const subTitle = remaining[0];
+        try {
+          await onCreateTask({
+            title: subTitle,
+            parent_task_id: parent.id,
+            list_id: parent.list_id,
+            is_all_day: true,
+          });
+          remaining = remaining.slice(1);
+          setDraftSubtasks(remaining);
+        } catch (subErr) {
+          setDraftSubtasks(remaining);
+          throw subErr;
+        }
+      }
+
+      createdParentRef.current = null;
       resetComposer();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
@@ -641,7 +662,12 @@ export function TaskComposerCard({
             type="text"
             disabled={submitting}
             value={rawTitle}
-            onChange={(e) => setRawTitle(e.target.value)}
+            onChange={(e) => {
+              if (createdParentRef.current && e.target.value !== rawTitle) {
+                createdParentRef.current = null;
+              }
+              setRawTitle(e.target.value);
+            }}
             onKeyDown={handleTitleKeyDown}
             placeholder={`添加任务到「${viewTitle}」，支持自然语言与 #标签，按 Enter 保存...`}
             className="min-w-[140px] flex-1 bg-transparent text-sm outline-none"

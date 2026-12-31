@@ -167,21 +167,22 @@
 - **调度与文件副作用安全**：修复 `TaskDiagnose`/`DumpResolve` 的 `reminders_changed` 标记，将旧自定义音频清理延后至数据库提交成功之后（`68cca8c`）；防护 `QuickCaptureBar` 过期 NLP 草稿与跨午夜日期漂移（`7b1530c`）。
 - **动效与设置页稳定性**：修复 `AnimatePresence` 方向反转时子组件 `custom` 传递（`5d2e6c4` / `887f395`）；稳定 `SettingsDesktopTab` 稍后档位草稿 `snoozeDraft` 输入，Android 端保存失败跳过原生副作用，未授权日历权限时延后同步触发（`918a271`）。
 
+- **终审修复波（Final Fix Wave）**：一次性清零终审全部 8 项 Important 发现（`SyncForegroundService` 与 CLI 品牌统一为 `Faro · 澄屿` / `Faro CLI`；拦截 `local_appearance.background_image_path` 远程 URL/控制字符并补齐 CSS 转义与旧 DB 消毒；Android 锁屏/通知完成任务补勾 `CalendarSyncManager.syncNow`；`AlarmReceiver` 强提醒回退通知遵循 `silent` 预设；`clear_custom_sound` 先提交 SQLite 再删盘；`SettingsAppearanceModal` 可见化偏好保存错误；`SettingsDesktopTab` 日历选项变更自动触发同步；`TaskComposerCard` 子任务失败重试不重复创建父任务；模板 `{{ 自定义语 }}` 支持空格容忍；`list_calendar_sync_events_json` 关闭同步时立即返回空列表并将 `horizon_days` 收紧至 `7..=90`）。
+
 ---
 
-## 当前版本验证快照（2026-12-31 · Faro M1–M7 全里程碑实测）
+## 当前版本验证快照（2026-12-31 · Faro M1–M7 全里程碑终审修复后实测）
 
-- **前端（`apps/app`）**：`tsc --noEmit` **0 错误**；Vitest **99 / 99** 通过（9 个测试文件，0 失败）；`npm run build`（`tsc && vite build`）通过（7.35s）。
+- **前端（`apps/app`）**：`tsc --noEmit` **0 错误**；Vitest **103 / 103** 通过（9 个测试文件，0 失败）；`npm run build`（`tsc && vite build`）通过（7.55s）。
 - **Rust（Release `--offline` 模式全量验证）**：
-  - `dida-core`：**131 / 131** 通过（0 失败）
+  - `dida-core`：**132 / 132** 通过（0 失败）
   - `dida-ffi`：**10 / 10** 通过（0 失败）
   - `dida-cli`（`dida` + `faro`）：**21 / 21** 通过（4 单元测试 + 17 集成测试，0 失败）
   - `dida-app --features custom-protocol`：**41 / 41** 通过（0 失败）
-  - **合计：302 / 302 项自动化检查全绿（0 失败）**
-- **Windows 发行版实机采样（`release\`）**：
-  - 体积：`FaroApp.exe` **9.70 MB**（10,168,832 B）、`faro.exe` **5.83 MB**（6,118,400 B）、`dida.exe` **5.83 MB**（6,118,400 B）。
-  - `FaroApp.exe --silent` 隔离实测：**WebView2 子进程 = 0（0 MB）**，总子进程 = 0，Rust 宿主 **Private 4.12 MB**（稳控 $\le 11\text{ MB}$ 红线）/ **工作集 5.55 MB**。
-  - 在线 IPC 与 MCP 校验：`GET /health` 返回 `{"ok":true,"app":"faro"}`；宿主 `POST /mcp` `initialize` 返回 `serverInfo.name = "faro-mcp"`，`tools/list` 精确返回 **39 个工具**，`tools/call get_settings` 正常返回（`isError: false`）；`faro.exe mcp` stdio 实时代理宿主亦返回 `faro-mcp` / **39 个工具**。
+  - **合计：307 / 307 项自动化检查全绿（0 失败）**
+- **Windows 发行版（`release\`）**：
+  - 体积：`FaroApp.exe` **9.70 MB**（10,170,880 B）、`faro.exe` **5.84 MB**（6,119,424 B）、`dida.exe` **5.84 MB**（6,119,424 B）。
+  - 前序 `FaroApp.exe --silent` 与在线 IPC/MCP 实机采样（未改动守护进程/MCP 协议表面）：**WebView2 子进程 = 0（0 MB）**，Rust 宿主 **Private 4.12 MB**（稳控 $\le 11\text{ MB}$ 红线）/ **工作集 5.55 MB**；`GET /health` 返回 `{"ok":true,"app":"faro"}`，宿主 `POST /mcp` 与 `faro.exe mcp` stdio 均返回 `serverInfo.name = "faro-mcp"` 与精确 **39 个工具**。
 - **Android 发行版（`release\Faro-HyperOS4-arm64-release.apk`）**：
-  - 体积：**12.99 MB**（13,625,464 B；稳控 $\le 13\text{ MiB}$ 红线，仅余约 6 KB 余量，后续新增依赖前建议先做体积瘦身）。
-  - 校验：`apksigner verify --verbose` **Verifies**（APK Signature Scheme v2 = `true`，1 signer）；仅含单一原生库 `lib/arm64-v8a/libdida_app_lib.so`（11.07 MB，零重复 `.so` / 零其他 ABI）与 1 个 `classes.dex`（1.50 MB）；`llvm-nm -D --defined-only` 精确导出 **22 / 22** `Java_com_didalike_app_DidaNativeBridge_native*` 符号。
+  - 体积：**12.997 MiB**（13,628,552 B；稳控 $\le 13\text{ MiB}$ / 13,631,488 B 红线，余 **2,936 B**，后续新增依赖前建议先做体积瘦身）。
+  - 校验：`apksigner verify --verbose` **Verifies**（APK Signature Scheme v2 = `true`，1 signer）；仅含单一原生库 `lib/arm64-v8a/libdida_app_lib.so`（11.08 MB / 11,614,936 B，零重复 `.so` / 零其他 ABI）与 1 个 `classes.dex`（1.50 MB / 1,574,568 B）；`llvm-nm -D --defined-only` 精确导出 **22 / 22** `Java_com_didalike_app_DidaNativeBridge_native*` 符号。

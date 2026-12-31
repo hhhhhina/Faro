@@ -164,6 +164,7 @@ import {
 import {
   DEFAULT_LOCAL_APPEARANCE,
   DEFAULT_THEME_CONFIG,
+  resolveWallpaperCssValue,
   useThemeStore,
 } from "../../stores/themeStore";
 
@@ -2591,5 +2592,198 @@ describe("M7 Task 9: StrongAlertWindow, Personalization Settings UI & Faro Brand
     expect(aiTab.textContent).toContain("39 个全量控制工具");
     expect(aiTab.textContent).toContain("faro mcp");
     expect(aiTab.textContent).toContain("/mcp");
+  });
+});
+
+describe("M7 Final Fix Wave regressions", () => {
+  it("resolveWallpaperCssValue blocks remote URLs, unsafe schemes, control chars and escapes CSS url strings", () => {
+    for (const bad of [
+      "https://evil.example/bg.png",
+      "http://evil.example/bg.png",
+      "//evil.example/bg.png",
+      "ftp://evil.example/bg.png",
+      "javascript:alert(1)",
+      "file:///C:/bg.png",
+      "data:text/html,<script>alert(1)</script>",
+      "data:image/svg+xml;base64,PHN2Zz4=",
+      "asset://evil.example/bg.png",
+      "C:\\bg.png\nurl(https://evil.example/x)",
+      "C:\\bg.png\r\n",
+      "C:\\bg.png\0x",
+    ]) {
+      expect(resolveWallpaperCssValue(bad), bad).toBe("none");
+    }
+
+    expect(resolveWallpaperCssValue(null)).toBe("none");
+    expect(resolveWallpaperCssValue("   ")).toBe("none");
+    expect(resolveWallpaperCssValue("C:\\wallpapers\\forest.png")).toBe(
+      'url("C:\\\\wallpapers\\\\forest.png")',
+    );
+    expect(resolveWallpaperCssValue('C:\\wall"papers\\a.png')).toBe(
+      'url("C:\\\\wall\\"papers\\\\a.png")',
+    );
+    expect(resolveWallpaperCssValue("data:image/png;base64,iVBORw0KGgo=")).toBe(
+      'url("data:image/png;base64,iVBORw0KGgo=")',
+    );
+    expect(resolveWallpaperCssValue("asset://localhost/C%3A/bg.png")).toBe(
+      'url("asset://localhost/C%3A/bg.png")',
+    );
+  });
+
+  it("TaskComposerCard retries failed subtasks without creating a duplicate parent task", async () => {
+    let subtask2Attempts = 0;
+    let createdParentListId: string | null = null;
+    const onCreateTask = vi.fn(
+      async (input: { title: string; list_id?: string | null; parent_task_id?: string | null }) => {
+        if (input.title === "子项二" && subtask2Attempts === 0) {
+          subtask2Attempts += 1;
+          throw new Error("子项二保存失败");
+        }
+        if (input.title === "子项二") {
+          subtask2Attempts += 1;
+        }
+        if (!input.parent_task_id) {
+          createdParentListId = input.list_id ?? "list-work";
+        }
+        return {
+          id: input.parent_task_id ? `sub-${input.title}` : "parent-1",
+          parent_task_id: input.parent_task_id ?? null,
+          root_task_id: null,
+          depth: input.parent_task_id ? 1 : 0,
+          list_id: input.parent_task_id ? input.list_id ?? null : createdParentListId,
+          title: input.title,
+          notes_md: "",
+          priority: "none" as const,
+          status: "todo" as const,
+          quadrant_override: null,
+          is_all_day: true,
+          start_date: "2026-12-25",
+          end_date: "2026-12-25",
+          start_at: null,
+          end_at: null,
+          timezone: "Asia/Shanghai",
+          recurrence_rule_json: null,
+          sort_order: 0,
+          completed_at: null,
+          created_at: 1735000000000,
+          updated_at: 1735000000000,
+          deleted_at: null,
+          tags: [],
+          reminders: [],
+        };
+      },
+    );
+
+    render(
+      <TaskComposerCard
+        activeView={{ key: "today" }}
+        viewTitle="今天"
+        lists={useAppStore.getState().lists}
+        tags={[]}
+        todayDate="2026-12-25"
+        timezone="Asia/Shanghai"
+        onCreateTask={onCreateTask}
+      />,
+    );
+
+    const titleInput = screen.getByTestId("quick-add-input");
+    fireEvent.change(titleInput, { target: { value: "父任务" } });
+    fireEvent.click(screen.getByTestId("composer-more-toggle"));
+
+    const subInput = screen.getByLabelText("添加初始子任务");
+    fireEvent.change(subInput, { target: { value: "子项一" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加子项" }));
+    fireEvent.change(subInput, { target: { value: "子项二" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加子项" }));
+
+    fireEvent.submit(titleInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("子项二保存失败");
+    });
+    expect(onCreateTask).toHaveBeenCalledTimes(3); // parent + sub1 + failed sub2
+
+    // Retry submit -> must NOT re-create parent or sub1, only retries sub2
+    fireEvent.submit(titleInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(onCreateTask).toHaveBeenCalledTimes(4);
+      expect((screen.getByTestId("quick-add-input") as HTMLInputElement).value).toBe("");
+    });
+    expect(onCreateTask.mock.calls.filter(([arg]) => !arg.parent_task_id)).toHaveLength(1);
+    expect(onCreateTask).toHaveBeenNthCalledWith(4, {
+      title: "子项二",
+      parent_task_id: "parent-1",
+      list_id: createdParentListId,
+      is_all_day: true,
+    });
+  });
+
+  it("SettingsAppearanceModal surfaces updatePreferences errors visibly", async () => {
+    mockApi.appPreferencesSave.mockRejectedValueOnce(new Error("偏好写入失败"));
+    useThemeStore.setState({
+      theme: { ...DEFAULT_THEME_CONFIG },
+      localAppearance: { ...DEFAULT_LOCAL_APPEARANCE },
+      error: null,
+    });
+    usePreferencesStore.setState({
+      preferences: { ...DEFAULT_APP_PREFERENCES },
+      error: null,
+    });
+
+    render(<SettingsAppearanceModal open onClose={() => {}} />);
+
+    const animGroup = await screen.findByRole("radiogroup", { name: "动画强度" });
+    fireEvent.click(within(animGroup).getAllByRole("radio")[0]);
+
+    const banner = await screen.findByTestId("preferences-error-banner");
+    expect(banner.textContent).toContain("偏好写入失败");
+
+    fireEvent.click(screen.getByLabelText("关闭偏好设置错误提示"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("preferences-error-banner")).toBeNull();
+    });
+  });
+
+  it("SettingsDesktopTab triggers Android calendar sync on reminder minutes, horizon days, and all-day changes", async () => {
+    const bridge = makeBridge({
+      getPermissionStatus: vi.fn(() =>
+        JSON.stringify({
+          platform: "android",
+          isHyperOs: true,
+          manufacturer: "Xiaomi",
+          sdkInt: 35,
+          exactAlarmGranted: true,
+          notificationsGranted: true,
+          fullScreenIntentGranted: true,
+          batteryOptimizationIgnored: true,
+          calendarGranted: true,
+        }),
+      ),
+    });
+    window.DidaAndroidBridge = bridge;
+    const baseSettings = {
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: true,
+      android_calendar_reminder_minutes: 10,
+      android_calendar_sync_horizon_days: 30,
+      android_calendar_sync_all_day: true,
+    };
+    usePreferencesStore.setState({ reminderSettings: { ...baseSettings }, error: null });
+    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({ ...baseSettings });
+    mockApi.deviceReminderSettingsSave.mockImplementation(async (next: DeviceReminderSettings) => next);
+
+    render(<SettingsDesktopTab />);
+    await screen.findByTestId("hyperos-item-calendar");
+
+    fireEvent.change(screen.getByLabelText("系统日历默认提前分钟数"), { target: { value: "15" } });
+    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText("系统日历向前同步天数"), { target: { value: "60" } });
+    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole("switch", { name: "同步全天任务" }));
+    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(3));
   });
 });

@@ -64,7 +64,7 @@ pub enum OutputKind {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "dida", version, about = "DidaLike local CLI for humans and AI agents")]
+#[command(name = "dida", version, about = "Faro local CLI for humans and AI agents")]
 pub struct Cli {
     /// Override SQLite database path (skips default %APPDATA% IPC unless DIDA_IPC_FILE is set).
     #[arg(long, global = true)]
@@ -469,7 +469,7 @@ pub enum SyncLanCommands {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Discover DidaLike LAN sync hosts on the local network via mDNS.
+    /// Discover Faro LAN sync hosts on the local network via mDNS.
     Discover {
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
@@ -1747,7 +1747,7 @@ fn default_device_name() -> String {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "DidaLike CLI".to_string())
+        .unwrap_or_else(|| "Faro CLI".to_string())
 }
 
 struct ParsedTemporal {

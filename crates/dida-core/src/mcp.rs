@@ -3248,6 +3248,35 @@ mod tests {
         assert_eq!(ThemeRepo::load_theme(&db).unwrap().accent_color, "#3b82f6");
         assert!(ThemeRepo::load_theme(&db).unwrap().visible_modules.habits);
         assert_eq!(SettingsRepo::load_preferences(&db).unwrap().default_focus_minutes, 25);
+
+        // Reject remote HTTPS URL or control characters in local_appearance.background_image_path
+        for bad_bg in [
+            "https://evil.example/a.png",
+            "//evil.example/a.png",
+            "C:\\bg.png\nurl(https://evil.example/x)",
+        ] {
+            let rejected = handle_mcp_request_with_meta(
+                &db,
+                McpScope::ReadWrite,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "update_settings",
+                        "arguments": {
+                            "local_appearance": {
+                                "background_image_path": bad_bg
+                            }
+                        }
+                    }
+                }),
+                &host,
+            );
+            assert!(!rejected.mutated, "must not mutate for {bad_bg:?}");
+            assert_eq!(rejected.response.unwrap()["result"]["isError"], true);
+            assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap().background_image_path, None);
+        }
         assert_eq!(SettingsRepo::load_device_reminder_settings(&db).unwrap().custom_sound_file, None);
 
         // Single-section appearance update sets only appearance_changed

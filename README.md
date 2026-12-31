@@ -9,9 +9,9 @@
 ## 核心特性
 
 ### 1. 极致轻量化 & 后台静默零负担
-- **Windows 桌面端**：[FaroApp.exe](apps/app/src-tauri) 完整 M1–M7 发行版仅 **9.70 MB**，CLI [faro.exe](crates/dida-cli) / [dida.exe](crates/dida-cli) 仅 **5.83 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`）。
+- **Windows 桌面端**：[FaroApp.exe](apps/app/src-tauri) 完整 M1–M7 发行版仅 **9.70 MB**，CLI [faro.exe](crates/dida-cli) / [dida.exe](crates/dida-cli) 仅 **5.84 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`）。
 - **开机静默 0 WebView2 & 关闭即释放**：支持 `FaroApp.exe --silent`（开机自启默认写入 `HKCU\...\Run\Faro` 并自动清理旧 `DidaLike` 项），启动第 0 秒即不创建浏览器进程，实测仅占 **Private 4.12 MB / 工作集 5.55 MB**（0 个 WebView2 子进程）；正常打开后点击 `×` 进托盘也会彻底销毁 WebView2（0 进程 / 0 MB），同时保持提醒调度、每日自动滚动本地备份（保留 7 份）与 **`POST /mcp` 毫秒级响应**。
-- **小米澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 仅 **12.99 MB**（13,625,464 B）— 严格单 `arm64-v8a` 单 `.so` 合并链接（**22 个 JNI 接口**零重复 SQLite）、纯原生 `AppWidgetProvider` + `RemoteViews` 桌面小组件、`CalendarContract` 系统日历同步与全新 **Faro · 澄屿** 自适应图标，零 Compose / 零 Glance / 零 FCM / 零 Google Play Services。
+- **小米澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 仅 **12.997 MiB**（13,628,552 B，稳控 ≤ 13 MiB 红线）— 严格单 `arm64-v8a` 单 `.so` 合并链接（**22 个 JNI 接口**零重复 SQLite）、纯原生 `AppWidgetProvider` + `RemoteViews` 桌面小组件、`CalendarContract` 系统日历同步与全新 **Faro · 澄屿** 自适应图标，零 Compose / 零 Glance / 零 FCM / 零 Google Play Services。
 
 ### 2. Cloudy 液态玻璃、双形态主页日历 & 流体 GPU 动效
 - Windows 原生 Mica / Acrylic 透底叠加光学折射**液态玻璃 / 柔和毛玻璃**双材质、4 档零离屏模糊纯 CSS 氛围背景（**丝绸流光 / 极光纱幕 / 静谧点阵 / 极简纯色**）、三态可折叠/悬浮胶囊侧边栏、左栏 4 项分组设置中心（`外观与动效 / 提醒与个性化 / 数据与同步 / AI 与记忆`，固定像素控件框防字号抖动）。
@@ -85,14 +85,14 @@ cargo test -p dida-app --release --features custom-protocol --offline
 ```powershell
 cargo build --release -p dida-app --features custom-protocol --offline
 cargo build --release -p dida-cli --offline
-# 输出：target/release/FaroApp.exe (~9.70 MB)、target/release/faro.exe & dida.exe (~5.83 MB)
+# 输出：target/release/FaroApp.exe (~9.70 MB)、target/release/faro.exe & dida.exe (~5.84 MB)
 ```
 
 ### 3. 本地一键构建签名 Android `arm64-v8a` APK（无需 Android Studio）
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts/build-android-apk.ps1"
-# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~12.99 MB)
+# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~12.997 MiB)
 ```
 
 ---

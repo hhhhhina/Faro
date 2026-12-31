@@ -158,7 +158,7 @@ function renderReminderTemplatePreview(
   if (!title) {
     title = `Faro 提醒 · ${SAMPLE_PREVIEW_VARS.任务名}`;
   }
-  const hasCustomVar = bodyTemplate.includes("{{自定义语}}");
+  const hasCustomVar = /\{\{\s*自定义语\s*\}\}/.test(bodyTemplate);
   let body = hasCustomVar
     ? cleanupRenderedLine(substituteTemplate(bodyTemplate, SAMPLE_PREVIEW_VARS))
     : SAMPLE_PREVIEW_VARS.自定义语;
@@ -1202,6 +1202,13 @@ export function SettingsDesktopTab() {
                   onChange={(e) =>
                     void saveReminderPatch({
                       android_calendar_reminder_minutes: Number(e.target.value),
+                    }).then((ok) => {
+                      if (!ok) return;
+                      const latest = usePreferencesStore.getState().reminderSettings;
+                      const latestPerm = getHyperOsPermissionStatus();
+                      if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
+                        triggerAndroidCalendarSync();
+                      }
                     })
                   }
                   className="control-surface h-[34px] w-full px-2.5 text-[12px]"
@@ -1222,6 +1229,13 @@ export function SettingsDesktopTab() {
                   onChange={(e) =>
                     void saveReminderPatch({
                       android_calendar_sync_horizon_days: Number(e.target.value),
+                    }).then((ok) => {
+                      if (!ok) return;
+                      const latest = usePreferencesStore.getState().reminderSettings;
+                      const latestPerm = getHyperOsPermissionStatus();
+                      if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
+                        triggerAndroidCalendarSync();
+                      }
                     })
                   }
                   className="control-surface h-[34px] w-full px-2.5 text-[12px]"
@@ -1242,6 +1256,13 @@ export function SettingsDesktopTab() {
               onToggle={() =>
                 void saveReminderPatch({
                   android_calendar_sync_all_day: !reminderSettings.android_calendar_sync_all_day,
+                }).then((ok) => {
+                  if (!ok) return;
+                  const latest = usePreferencesStore.getState().reminderSettings;
+                  const latestPerm = getHyperOsPermissionStatus();
+                  if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
+                    triggerAndroidCalendarSync();
+                  }
                 })
               }
               compact

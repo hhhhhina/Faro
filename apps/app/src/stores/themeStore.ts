@@ -216,19 +216,51 @@ function resolvePreset(theme: ThemeConfig): ThemePreset {
     : THEME_PRESETS[0];
 }
 
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp|x-icon);/i;
+
+function escapeCssUrlString(value: string): string {
+  return value
+    .replace(/[\r\n\0]/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+}
+
 export function resolveWallpaperCssValue(path: string | null): string {
-  const trimmed = path?.trim();
+  if (!path) return "none";
+  if (/[\u0000-\u001f\u007f]/.test(path)) return "none";
+  const trimmed = path.trim();
   if (!trimmed) return "none";
+
+  const lower = trimmed.toLowerCase();
   if (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("data:") ||
-    trimmed.startsWith("asset:")
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("ftp://") ||
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("//")
   ) {
-    return `url("${trimmed.replace(/"/g, '\\"')}")`;
+    return "none";
   }
+
+  if (lower.startsWith("data:")) {
+    if (!SAFE_DATA_IMAGE_RE.test(trimmed)) return "none";
+    return `url("${escapeCssUrlString(trimmed)}")`;
+  }
+
+  if (lower.startsWith("asset:")) {
+    if (!lower.startsWith("asset://localhost/")) return "none";
+    return `url("${escapeCssUrlString(trimmed)}")`;
+  }
+
+  const colonIdx = lower.indexOf(":");
+  if (colonIdx > 1) {
+    return "none";
+  }
+
   const resolved = hasTauriRuntime() ? convertFileSrc(trimmed) : trimmed;
-  return `url("${resolved.replace(/"/g, '\\"')}")`;
+  return `url("${escapeCssUrlString(resolved)}")`;
 }
 
 export function applyCssTokensToRoot(
@@ -257,7 +289,10 @@ export function applyCssTokensToRoot(
   const accentRgb = `${accentRgbArr[0]}, ${accentRgbArr[1]}, ${accentRgbArr[2]}`;
   const secondaryRgb = shiftRgbHue(accentRgbArr, 42);
   const tertiaryRgb = shiftRgbHue(accentRgbArr, -48);
-  const hasWallpaper = Boolean(localAppearance.background_image_path?.trim());
+  const resolvedWallpaper = resolveWallpaperCssValue(
+    localAppearance.background_image_path,
+  );
+  const hasWallpaper = resolvedWallpaper !== "none";
 
   const glassStyle = theme.glass_style === "frosted" ? "frosted" : "liquid";
   const isLiquid = glassStyle === "liquid";
@@ -351,10 +386,7 @@ export function applyCssTokensToRoot(
   root.style.setProperty("--density-row-py", density.rowPy);
   root.style.setProperty("--font-scale", String(fontScale));
   root.style.setProperty("--window-opacity", String(windowOpacity));
-  root.style.setProperty(
-    "--bg-image",
-    resolveWallpaperCssValue(localAppearance.background_image_path),
-  );
+  root.style.setProperty("--bg-image", resolvedWallpaper);
   root.style.setProperty("--bg-blur-px", `${blurPx}px`);
   root.style.setProperty("--bg-dim-opacity", hasWallpaper ? String(dimOpacity) : "0");
 
