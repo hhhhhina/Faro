@@ -160,7 +160,7 @@ Conflict entries inside `conflicts` contain `existing_task_id`, `existing_title`
 - `faro ai status --json` — Write policy, last seen agent, pending request/proposal counts, and MCP tool count (`40`).
 - `faro ai policy [auto|approve] --json` — Read or update the device-local MCP write approval policy.
 - `faro ai requests [ls [--kind request|dump] [--status <S>] [--limit N] | add <TEXT> [--kind request|dump] [--source <S>] | cancel <ID>] --json`
-- `faro ai proposals [ls [--status pending|accepted|rejected|stale] [--limit N]] --json`
+- `faro ai proposals [ls [--status pending|applying|accepted|rejected|stale] [--limit N]] --json`
 - `faro ai accept (<ID> | --all) --json` — Atomically replay one pending proposal or all pending proposals in FIFO order (stale targets are marked `stale` with `stale_reason`).
 - `faro ai reject <ID> --json`
 

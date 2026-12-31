@@ -385,6 +385,11 @@ pub fn validate_background_image_path(raw: &str) -> Result<String> {
         }
         return Ok(trimmed.to_string());
     }
+    if crate::settings::SettingsRepo::path_contains_parent_dir(trimmed) {
+        return Err(FaroError::Validation(
+            "background_image_path cannot contain parent-directory traversal ('..')".into(),
+        ));
+    }
     if let Some(colon_idx) = lower.find(':') {
         if colon_idx > 1 && !lower.starts_with("asset://localhost/") {
             return Err(FaroError::Validation(

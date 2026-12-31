@@ -2335,6 +2335,11 @@ pub fn import_custom_sound_from_disk_path(
             "custom sound source path cannot be empty".into(),
         ));
     }
+    if SettingsRepo::path_contains_parent_dir(trimmed) {
+        return Err(FaroError::Validation(
+            "custom sound source path cannot contain parent-directory traversal ('..')".into(),
+        ));
+    }
     let path = Path::new(trimmed);
     let display_name = path
         .file_name()
@@ -2556,11 +2561,17 @@ fn emit_ai_proposal_signals(
     app: &AppHandle,
     db: &Arc<FaroDb>,
     mutated: bool,
+    sync_changed: bool,
     appearance_changed: bool,
     reminders_changed: bool,
 ) {
     if mutated {
-        emit_data_changed(app);
+        let _ = app.emit("faro://data-changed", ());
+    }
+    if sync_changed {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.sync_service.notify_local_change();
+        }
     }
     if appearance_changed {
         let _ = app.emit("faro://widget-style-changed", ());
@@ -2675,6 +2686,7 @@ pub fn ai_proposal_accept(
             &app,
             &state.db,
             outcome.mutated,
+            outcome.sync_changed,
             outcome.appearance_changed,
             outcome.reminders_changed,
         );
@@ -2699,6 +2711,10 @@ pub fn ai_proposal_accept_all(
 
     let outcome = AiHubRepo::accept_all_proposals(&state.db, &host).map_err(err_to_string)?;
     let any_mutated = outcome.outcomes.iter().any(|o| o.applied && o.mutated);
+    let any_sync = outcome
+        .outcomes
+        .iter()
+        .any(|o| o.applied && o.sync_changed);
     let any_appearance = outcome
         .outcomes
         .iter()
@@ -2707,8 +2723,15 @@ pub fn ai_proposal_accept_all(
         .outcomes
         .iter()
         .any(|o| o.applied && o.reminders_changed);
-    if any_mutated || any_appearance || any_reminders {
-        emit_ai_proposal_signals(&app, &state.db, any_mutated, any_appearance, any_reminders);
+    if any_mutated || any_sync || any_appearance || any_reminders {
+        emit_ai_proposal_signals(
+            &app,
+            &state.db,
+            any_mutated,
+            any_sync,
+            any_appearance,
+            any_reminders,
+        );
     } else if !outcome.outcomes.is_empty() {
         emit_local_data_changed(&app);
     }
@@ -3468,6 +3491,14 @@ mod tests {
         assert!(!sounds_dir.join("custom.wav").exists());
         assert!(!sounds_dir.join("custom.ogg").exists());
         assert_eq!(read_custom_sound_data_url(&sounds_dir, &db).unwrap(), None);
+
+        // Parent-directory traversal paths must be rejected before touching disk.
+        for bad_path in ["../../evil.wav", "sounds\\..\\evil.wav", "C:/a/../b.wav"] {
+            assert!(
+                import_custom_sound_from_disk_path(&sounds_dir, bad_path).is_err(),
+                "expected traversal path to be rejected: {bad_path}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&sounds_dir);
     }

@@ -1420,6 +1420,17 @@ impl SettingsRepo {
         })
     }
 
+    pub fn path_contains_parent_dir(raw: &str) -> bool {
+        if Path::new(raw)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return true;
+        }
+        // Also catch mixed '/' and '\' parent-traversal segments across platforms.
+        raw.split(['/', '\\']).any(|seg| seg == "..")
+    }
+
     pub fn validate_custom_sound_filename(name: &str) -> Result<String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {

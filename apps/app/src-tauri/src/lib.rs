@@ -218,6 +218,8 @@ pub fn run() {
                 let on_mutated = Arc::new(move |signals: ipc_server::IpcMutationSignals| {
                     if signals.data_changed {
                         let _ = app_handle.emit("faro://data-changed", ());
+                    }
+                    if signals.sync_changed {
                         sync_for_ipc.sync_revocations_and_notify();
                     }
                     if signals.appearance_changed {

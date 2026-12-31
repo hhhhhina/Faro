@@ -79,6 +79,7 @@ impl McpHostOps for NoopMcpHostOps {
 pub struct McpDispatchOutcome {
     pub response: Option<Value>,
     pub mutated: bool,
+    pub sync_changed: bool,
     pub appearance_changed: bool,
     pub reminders_changed: bool,
 }
@@ -88,6 +89,7 @@ impl McpDispatchOutcome {
         Self {
             response,
             mutated: false,
+            sync_changed: false,
             appearance_changed: false,
             reminders_changed: false,
         }
@@ -97,6 +99,7 @@ impl McpDispatchOutcome {
 struct ToolOutcome {
     data: Value,
     mutated: bool,
+    sync_changed: bool,
     appearance_changed: bool,
     reminders_changed: bool,
 }
@@ -106,6 +109,7 @@ impl ToolOutcome {
         Self {
             data,
             mutated: false,
+            sync_changed: false,
             appearance_changed: false,
             reminders_changed: false,
         }
@@ -115,6 +119,17 @@ impl ToolOutcome {
         Self {
             data,
             mutated: true,
+            sync_changed: true,
+            appearance_changed: false,
+            reminders_changed: false,
+        }
+    }
+
+    fn local_mutated(data: Value) -> Self {
+        Self {
+            data,
+            mutated: true,
+            sync_changed: false,
             appearance_changed: false,
             reminders_changed: false,
         }
@@ -129,6 +144,23 @@ impl ToolOutcome {
         Self {
             data,
             mutated,
+            sync_changed: mutated,
+            appearance_changed,
+            reminders_changed,
+        }
+    }
+
+    fn with_all_flags(
+        data: Value,
+        mutated: bool,
+        sync_changed: bool,
+        appearance_changed: bool,
+        reminders_changed: bool,
+    ) -> Self {
+        Self {
+            data,
+            mutated,
+            sync_changed,
             appearance_changed,
             reminders_changed,
         }
@@ -138,6 +170,7 @@ impl ToolOutcome {
 pub(crate) struct DirectToolOutcome {
     pub data: Value,
     pub mutated: bool,
+    pub sync_changed: bool,
     pub appearance_changed: bool,
     pub reminders_changed: bool,
 }
@@ -159,6 +192,7 @@ pub(crate) fn execute_tool_direct(
     Ok(DirectToolOutcome {
         data: outcome.data,
         mutated: outcome.mutated,
+        sync_changed: outcome.sync_changed,
         appearance_changed: outcome.appearance_changed,
         reminders_changed: outcome.reminders_changed,
     })
@@ -271,6 +305,7 @@ pub fn handle_mcp_request_with_meta(
                                         }),
                                     )),
                                     mutated: true,
+                                    sync_changed: false,
                                     appearance_changed: false,
                                     reminders_changed: false,
                                 }
@@ -316,6 +351,7 @@ pub fn handle_mcp_request_with_meta(
                             }),
                         )),
                         mutated: outcome.mutated,
+                        sync_changed: outcome.sync_changed,
                         appearance_changed: outcome.appearance_changed,
                         reminders_changed: outcome.reminders_changed,
                     }
@@ -1277,7 +1313,7 @@ fn handle_act_ai_inbox(db: &FaroDb, args: &Value) -> Result<ToolOutcome> {
         "claim" => {
             let request_id = required_str(args, "request_id")?;
             let req = AiHubRepo::claim_request(db, request_id)?;
-            Ok(ToolOutcome::mutated(to_val(req)?))
+            Ok(ToolOutcome::local_mutated(to_val(req)?))
         }
         "complete" => {
             let request_id = required_str(args, "request_id")?;
@@ -1296,7 +1332,7 @@ fn handle_act_ai_inbox(db: &FaroDb, args: &Value) -> Result<ToolOutcome> {
                 result_summary.as_deref(),
                 batch_id.as_deref(),
             )?;
-            Ok(ToolOutcome::mutated(to_val(req)?))
+            Ok(ToolOutcome::local_mutated(to_val(req)?))
         }
         "propose" => {
             let tool = required_str(args, "tool")?;
@@ -1318,7 +1354,7 @@ fn handle_act_ai_inbox(db: &FaroDb, args: &Value) -> Result<ToolOutcome> {
                 &tool_args,
                 summary.as_deref(),
             )?;
-            Ok(ToolOutcome::mutated(payload))
+            Ok(ToolOutcome::local_mutated(payload))
         }
         other => Err(FaroError::Validation(format!(
             "invalid act_ai_inbox action '{other}': expected claim|complete|propose"
@@ -1357,6 +1393,23 @@ fn pre_validate_for_proposal(db: &FaroDb, tool_name: &str, args: &Value) -> Resu
         )));
     }
     let obj = as_args_object(args)?;
+    let tz = args
+        .get("tz")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_TZ);
+    if args.get("tz").is_some_and(|v| !v.is_null() && !v.is_string()) {
+        return Err(FaroError::Validation("tz must be a string".into()));
+    }
+    if let Some(date_val) = args.get("date") {
+        if !date_val.is_null() {
+            let raw = date_val
+                .as_str()
+                .ok_or_else(|| FaroError::Validation("date must be a YYYY-MM-DD string".into()))?;
+            let _ = resolve_date_arg(Some(raw), tz)?;
+        }
+    }
+
     match tool_name {
         "update_settings" => {
             let _ = validate_update_settings_args(db, args)?;
@@ -1378,7 +1431,37 @@ fn pre_validate_for_proposal(db: &FaroDb, tool_name: &str, args: &Value) -> Resu
             }
         }
         "create_task" => {
-            let _ = required_str(args, "title")?;
+            let _ = parse_create_task_args(args, tz)?;
+        }
+        "update_task" => {
+            let _ = parse_update_task_args(args)?;
+        }
+        "delete_task" | "restore_task" => {
+            let _ = required_str(args, "task_id")?;
+        }
+        "complete_task" => {
+            let _ = required_str(args, "task_id")?;
+            let _ = parse_opt_nonempty_str(args, "occurrence_key")?;
+            let _ = parse_opt_bool(obj, "claim_reward")?;
+        }
+        "diagnose_task" => {
+            let _ = required_str(args, "task_id")?;
+            let action_raw = required_str(args, "action")?;
+            let _ = DiagnoseAction::parse(action_raw)?;
+            let _ = parse_opt_str_raw(obj, "detail")?;
+        }
+        "attach_prep_draft" => {
+            let _ = required_str(args, "task_id")?;
+            let _ = parse_double_opt_str(obj, "micro_step_0")?;
+            let _ = parse_double_opt_str(obj, "prep_draft_md")?;
+            if let Some(v) = obj.get("resistance_level") {
+                if !v.is_null() {
+                    let s = v.as_str().ok_or_else(|| {
+                        FaroError::Validation("resistance_level must be l1|l2|l3".into())
+                    })?;
+                    let _ = ResistanceLevel::parse(s)?;
+                }
+            }
         }
         "batch_plan" => {
             let ops_val = obj
@@ -1386,8 +1469,198 @@ fn pre_validate_for_proposal(db: &FaroDb, tool_name: &str, args: &Value) -> Resu
                 .ok_or_else(|| FaroError::Validation("missing required array 'ops'".into()))?;
             let _: Vec<BatchOp> = serde_json::from_value(ops_val.clone())
                 .map_err(|e| FaroError::Validation(format!("invalid ops payload: {e}")))?;
+            let _ = parse_opt_bool(obj, "dry_run")?;
+            let _ = parse_opt_bool(obj, "strict")?;
         }
-        _ => {}
+        "create_list" => {
+            let _ = required_str(args, "name")?;
+            let _ = parse_opt_nonempty_str(args, "folder_id")?;
+            let _ = parse_opt_nonempty_str(args, "color")?;
+            let _ = parse_opt_nonempty_str(args, "icon")?;
+            let _ = parse_opt_i64(args, "sort_order")?;
+        }
+        "update_list" => {
+            let _ = required_str(args, "list_id")?;
+            let _ = parse_double_opt_str(obj, "folder_id")?;
+            let _ = parse_opt_str_raw(obj, "name")?;
+            let _ = parse_double_opt_str(obj, "color")?;
+            let _ = parse_double_opt_str(obj, "icon")?;
+            let _ = parse_opt_i64(args, "sort_order")?;
+        }
+        "delete_list" => {
+            let _ = required_str(args, "list_id")?;
+        }
+        "create_habit" => {
+            let _ = required_str(args, "name")?;
+            if let Some(v) = obj.get("section") {
+                if !v.is_null() {
+                    let s = v.as_str().ok_or_else(|| {
+                        FaroError::Validation(
+                            "section must be morning|afternoon|evening|anytime".into(),
+                        )
+                    })?;
+                    let _ = HabitSection::parse(&s.trim().to_ascii_lowercase())?;
+                }
+            }
+            if let Some(v) = obj.get("frequency") {
+                if !v.is_null() {
+                    let _: HabitFrequency = serde_json::from_value(v.clone())
+                        .map_err(|e| FaroError::Validation(format!("invalid frequency: {e}")))?;
+                }
+            }
+            if let Some(v) = obj.get("target_count") {
+                if !v.is_null() {
+                    let n = v.as_u64().ok_or_else(|| {
+                        FaroError::Validation("target_count must be a positive integer".into())
+                    })?;
+                    let _ = u32::try_from(n).map_err(|_| {
+                        FaroError::Validation("target_count exceeds valid range".into())
+                    })?;
+                }
+            }
+            let _ = parse_opt_nonempty_str(args, "reminder_time")?;
+            let _ = parse_opt_nonempty_str(args, "color")?;
+            let _ = parse_opt_nonempty_str(args, "icon")?;
+            let _ = parse_opt_i64(args, "sort_order")?;
+        }
+        "update_habit" => {
+            let _ = required_str(args, "habit_id")?;
+            if let Some(v) = obj.get("section") {
+                let s = v.as_str().ok_or_else(|| {
+                    FaroError::Validation(
+                        "section must be morning|afternoon|evening|anytime".into(),
+                    )
+                })?;
+                let _ = HabitSection::parse(&s.trim().to_ascii_lowercase())?;
+            }
+            if let Some(v) = obj.get("frequency") {
+                let _: HabitFrequency = serde_json::from_value(v.clone())
+                    .map_err(|e| FaroError::Validation(format!("invalid frequency: {e}")))?;
+            }
+            if let Some(v) = obj.get("target_count") {
+                let n = v.as_u64().ok_or_else(|| {
+                    FaroError::Validation("target_count must be a positive integer".into())
+                })?;
+                let _ = u32::try_from(n).map_err(|_| {
+                    FaroError::Validation("target_count exceeds valid range".into())
+                })?;
+            }
+            let _ = parse_opt_bool(obj, "is_archived")?;
+            let _ = parse_double_opt_str(obj, "reminder_time")?;
+            let _ = parse_double_opt_str(obj, "color")?;
+            let _ = parse_double_opt_str(obj, "icon")?;
+            let _ = parse_opt_str_raw(obj, "name")?;
+            let _ = parse_opt_i64(args, "sort_order")?;
+        }
+        "archive_habit" => {
+            let _ = required_str(args, "habit_id")?;
+            let _ = parse_opt_bool(obj, "archived")?;
+        }
+        "checkin_habit" => {
+            let _ = required_str(args, "habit_id")?;
+            if let Some(v) = obj.get("delta") {
+                if !v.is_null() {
+                    let n = v
+                        .as_i64()
+                        .ok_or_else(|| FaroError::Validation("delta must be an integer".into()))?;
+                    let _ = i32::try_from(n)
+                        .map_err(|_| FaroError::Validation("delta exceeds valid range".into()))?;
+                }
+            }
+        }
+        "create_wish" => {
+            let _ = required_str(args, "title")?;
+            let tier = WishTier::parse(required_str(args, "tier")?)?;
+            let cost = args
+                .get("cost")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| FaroError::Validation("missing required integer 'cost'".into()))?;
+            if cost <= 0 {
+                return Err(FaroError::Validation(
+                    "wish cost must be a positive integer".into(),
+                ));
+            }
+            let lock_t3 = parse_opt_bool(obj, "lock_t3")?.unwrap_or(false);
+            if lock_t3 && tier != WishTier::T3 {
+                return Err(FaroError::Validation(
+                    "lock_t3 can only be set on tier 't3' wishes".into(),
+                ));
+            }
+            let _ = parse_opt_nonempty_str(args, "action_url")?;
+        }
+        "update_wish" => {
+            let _ = required_str(args, "wish_id")?;
+            if let Some(v) = obj.get("tier") {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| FaroError::Validation("tier must be t1|t2|t3".into()))?;
+                let _ = WishTier::parse(s)?;
+            }
+            if let Some(v) = obj.get("status") {
+                let s = v.as_str().ok_or_else(|| {
+                    FaroError::Validation(
+                        "status must be active|locked_t3|redeemed|archived".into(),
+                    )
+                })?;
+                let _ = WishStatus::parse(s)?;
+            }
+            if let Some(cost) = parse_opt_i64(args, "cost")? {
+                if cost <= 0 {
+                    return Err(FaroError::Validation(
+                        "wish cost must be a positive integer".into(),
+                    ));
+                }
+            }
+            let _ = parse_opt_str_raw(obj, "title")?;
+            let _ = parse_double_opt_str(obj, "action_url")?;
+        }
+        "delete_wish" | "redeem_wish" => {
+            let _ = required_str(args, "wish_id")?;
+        }
+        "upsert_memory" => {
+            let _ = required_str(args, "topic")?;
+            let _ = required_str(args, "summary")?;
+        }
+        "update_memory" => {
+            let _ = required_str(args, "memory_id")?;
+            let _ = parse_opt_str_raw(obj, "topic")?;
+            let _ = parse_opt_str_raw(obj, "summary")?;
+            let _ = parse_opt_bool(obj, "muted")?;
+        }
+        "delete_memory" => {
+            let _ = required_str(args, "memory_id")?;
+        }
+        "ingest_brain_dump" => {
+            let _ = parse_opt_bool(obj, "resolve_immediately")?;
+            let explicit_tasks: Option<Vec<CreateTaskInput>> = match args.get("tasks") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<Vec<CreateTaskInput>>(v.clone()).map_err(
+                    |e| FaroError::Validation(format!("invalid tasks payload: {e}")),
+                )?),
+            };
+            if let Some(ref tasks) = explicit_tasks {
+                if tasks.is_empty() {
+                    return Err(FaroError::Validation(
+                        "explicit_tasks cannot be empty when resolving brain dump".into(),
+                    ));
+                }
+            }
+            let has_dump_id = args
+                .get("dump_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_dump_id {
+                let _ = required_str(args, "raw_text")?;
+            }
+        }
+        "undo_batch" => {
+            let _ = parse_opt_nonempty_str(args, "batch_id")?;
+        }
+        other => {
+            return Err(FaroError::Validation(format!(
+                "tool '{other}' cannot be queued as an AI proposal"
+            )));
+        }
     }
     Ok(())
 }
@@ -1553,6 +1826,11 @@ fn validate_update_settings_args(db: &FaroDb, args: &Value) -> Result<ValidatedS
                     {
                         return Err(FaroError::Validation(
                             "import_custom_sound_path must be a local file path".into(),
+                        ));
+                    }
+                    if SettingsRepo::path_contains_parent_dir(trimmed) {
+                        return Err(FaroError::Validation(
+                            "import_custom_sound_path cannot contain parent-directory traversal ('..')".into(),
                         ));
                     }
                     import_sound_path = Some(trimmed.to_string());
@@ -1748,9 +2026,10 @@ fn handle_update_settings(
             let actual = host.set_autostart(enabled)?;
             out.insert("autostart".into(), json!(actual));
         }
-        return Ok(ToolOutcome::with_flags(
+        return Ok(ToolOutcome::with_all_flags(
             Value::Object(out),
             true,
+            false,
             false,
             false,
         ));
@@ -1771,6 +2050,7 @@ fn handle_update_settings(
     // Execute undo batch insert, all touched SQLite saves, and final host.set_autostart
     // inside ONE immediate transaction so any failure rolls back with zero phantom
     // batch_undo_logs, zero sync_ops, and zero HLC advancement.
+    let sync_changed = next_theme.is_some() || next_prefs.is_some();
     let out = db.with_immediate_tx(|tx| {
         let batch_id = batch::record_settings_undo_batch_in_tx(
             tx,
@@ -1813,9 +2093,10 @@ fn handle_update_settings(
         db.commit_hlc(last);
     }
 
-    Ok(ToolOutcome::with_flags(
+    Ok(ToolOutcome::with_all_flags(
         Value::Object(out),
         true,
+        sync_changed,
         appearance_changed,
         reminders_changed,
     ))
@@ -1932,20 +2213,16 @@ fn handle_reset_settings(db: &FaroDb, args: &Value, source_agent: &str) -> Resul
         db.commit_hlc(last);
     }
 
-    Ok(ToolOutcome::with_flags(
+    Ok(ToolOutcome::with_all_flags(
         Value::Object(out),
         true,
+        reset_theme || reset_prefs,
         reset_theme || reset_local,
         reset_prefs || reset_rem,
     ))
 }
 
-fn handle_create_task(
-    db: &FaroDb,
-    args: &Value,
-    tz: &str,
-    source_agent: &str,
-) -> Result<ToolOutcome> {
+fn parse_create_task_args(args: &Value, tz: &str) -> Result<(CreateTaskInput, Vec<String>)> {
     let title = required_str(args, "title")?.to_string();
     let priority = match args.get("priority") {
         None | Some(Value::Null) => Priority::None,
@@ -1955,9 +2232,14 @@ fn handle_create_task(
         None | Some(Value::Null) => None,
         Some(v) => Some(parse_quadrant_val(v)?),
     };
-    let resistance_level = match args.get("resistance_level").and_then(Value::as_str) {
-        Some(raw) => ResistanceLevel::parse(raw)?,
-        None => ResistanceLevel::L1,
+    let resistance_level = match args.get("resistance_level") {
+        None | Some(Value::Null) => ResistanceLevel::L1,
+        Some(Value::String(raw)) => ResistanceLevel::parse(raw)?,
+        Some(_) => {
+            return Err(FaroError::Validation(
+                "resistance_level must be l1|l2|l3".into(),
+            ))
+        }
     };
     let tags = parse_opt_string_array(args.get("tags"), "tags")?;
     let reminders = match args.get("reminders") {
@@ -2007,6 +2289,16 @@ fn handle_create_task(
         reminders,
         ..Default::default()
     };
+    Ok((input, subtask_titles))
+}
+
+fn handle_create_task(
+    db: &FaroDb,
+    args: &Value,
+    tz: &str,
+    source_agent: &str,
+) -> Result<ToolOutcome> {
+    let (input, subtask_titles) = parse_create_task_args(args, tz)?;
     let reminders_changed = !input.reminders.is_empty()
         || input.start_date.is_some()
         || input.start_at.is_some()
@@ -2044,12 +2336,7 @@ fn handle_create_task(
     ))
 }
 
-fn handle_update_task(
-    db: &FaroDb,
-    args: &Value,
-    tz: &str,
-    source_agent: &str,
-) -> Result<ToolOutcome> {
+fn parse_update_task_args(args: &Value) -> Result<(&str, UpdateTaskInput)> {
     let task_id = required_str(args, "task_id")?;
     let obj = as_args_object(args)?;
 
@@ -2111,6 +2398,16 @@ fn handle_update_task(
         tags,
         reminders,
     };
+    Ok((task_id, patch))
+}
+
+fn handle_update_task(
+    db: &FaroDb,
+    args: &Value,
+    tz: &str,
+    source_agent: &str,
+) -> Result<ToolOutcome> {
+    let (task_id, patch) = parse_update_task_args(args)?;
 
     let reminders_changed = patch.reminders.is_some()
         || patch.start_date.is_some()
@@ -4673,5 +4970,105 @@ mod tests {
         assert_eq!(inbox_sc["last_seen"]["agent_name"], "faro-test-agent");
         assert_eq!(inbox_sc["requests"].as_array().unwrap().len(), 1);
         assert!(inbox_sc["proposals"].as_array().unwrap().len() >= 4);
+    }
+
+    #[test]
+    fn approve_pre_validation_rejects_traversal_and_malformed_args_for_all_write_tools() {
+        use crate::ai_hub::{AiHubRepo, AiWritePolicy};
+
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+        AiHubRepo::set_write_policy(&db, AiWritePolicy::Approve).unwrap();
+
+        // Path traversal rejected immediately at queue time for both sound import and wallpaper.
+        for bad_args in [
+            json!({ "reminder_settings": { "import_custom_sound_path": "../../evil.wav" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": "a\\..\\evil.wav" } }),
+            json!({ "local_appearance": { "background_image_path": "../secret.png" } }),
+            json!({ "local_appearance": { "background_image_path": "C:/safe\\..\\evil.png" } }),
+        ] {
+            let res = handle_mcp_request_with_meta(
+                &db,
+                McpScope::ReadWrite,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": "update_settings", "arguments": bad_args }
+                }),
+                &host,
+            );
+            assert!(!res.mutated);
+            assert!(!res.sync_changed);
+            assert_eq!(res.response.unwrap()["result"]["isError"], true);
+        }
+
+        // Malformed args across remaining write tools rejected before queueing.
+        let malformed_calls = vec![
+            ("reset_settings", json!({ "section": "bogus" })),
+            ("create_task", json!({ "title": "ok", "priority": "urgent_invalid" })),
+            ("update_task", json!({})),
+            ("update_task", json!({ "task_id": "t1", "resistance_level": "l9" })),
+            ("delete_task", json!({})),
+            ("restore_task", json!({})),
+            ("complete_task", json!({})),
+            ("diagnose_task", json!({ "task_id": "t1", "action": "bogus" })),
+            ("attach_prep_draft", json!({ "task_id": "t1", "resistance_level": 123 })),
+            ("batch_plan", json!({ "ops": [{ "op": "nonexistent" }] })),
+            ("create_list", json!({})),
+            ("update_list", json!({})),
+            ("delete_list", json!({})),
+            ("create_habit", json!({ "name": "水", "section": "midnight" })),
+            ("update_habit", json!({ "habit_id": "h1", "target_count": -1 })),
+            ("archive_habit", json!({})),
+            ("checkin_habit", json!({ "habit_id": "h1", "delta": "one" })),
+            ("create_wish", json!({ "title": "咖啡", "tier": "t1", "cost": -5 })),
+            ("create_wish", json!({ "title": "咖啡", "tier": "t1", "cost": 10, "lock_t3": true })),
+            ("update_wish", json!({ "wish_id": "w1", "status": "bogus" })),
+            ("delete_wish", json!({})),
+            ("redeem_wish", json!({})),
+            ("upsert_memory", json!({ "topic": "only-topic" })),
+            ("update_memory", json!({})),
+            ("delete_memory", json!({})),
+            ("ingest_brain_dump", json!({})),
+            ("undo_batch", json!({ "batch_id": 42 })),
+        ];
+        for (tool, args) in malformed_calls {
+            let res = handle_mcp_request_with_meta(
+                &db,
+                McpScope::ReadWrite,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }),
+                &host,
+            );
+            assert!(!res.mutated, "{tool} should not mutate on malformed args");
+            assert_eq!(
+                res.response.unwrap()["result"]["isError"],
+                true,
+                "{tool} must fail pre-validation"
+            );
+        }
+
+        // Zero malformed proposals should have been persisted.
+        assert!(AiHubRepo::list_proposals(&db, None, 50).unwrap().is_empty());
+
+        // Valid write queued under approve sets mutated=true, sync_changed=false.
+        let valid_q = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "create_task", "arguments": { "title": "合法任务" } }
+            }),
+            &host,
+        );
+        assert!(valid_q.mutated);
+        assert!(!valid_q.sync_changed);
     }
 }

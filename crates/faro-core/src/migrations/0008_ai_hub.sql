@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS ai_proposals (
     args_json TEXT NOT NULL,
     summary TEXT NOT NULL,
     expected_state_json TEXT,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'stale')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'applying', 'accepted', 'rejected', 'stale')),
     stale_reason TEXT,
     created_at INTEGER NOT NULL,
     decided_at INTEGER,

@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use faro_core::{
-    execute_ipc_command_with_host, handle_mcp_request_with_meta, CliEnvelope, FaroDb,
+    execute_ipc_command_with_signals, handle_mcp_request_with_meta, CliEnvelope, FaroDb,
     HolidayCalendar, IpcCommand, IpcExecRequest, McpHostOps, McpScope, MemoryRepo,
 };
 
@@ -21,6 +21,7 @@ const SHUTDOWN_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IpcMutationSignals {
     pub data_changed: bool,
+    pub sync_changed: bool,
     pub appearance_changed: bool,
     pub reminders_changed: bool,
 }
@@ -278,52 +279,19 @@ fn handle_connection(
             };
 
             let is_sync_now = matches!(exec_req.command, IpcCommand::SyncNow);
-            let appearance_changed = matches!(
-                exec_req.command,
-                IpcCommand::SettingsUpdate { .. }
-                    | IpcCommand::SettingsReset { .. }
-                    | IpcCommand::Undo { .. }
-                    | IpcCommand::BackupRestore { .. }
-                    | IpcCommand::AiProposalAccept { .. }
-                    | IpcCommand::AiProposalAcceptAll
-            );
-            let reminders_changed = matches!(
-                exec_req.command,
-                IpcCommand::Add { .. }
-                    | IpcCommand::Update { .. }
-                    | IpcCommand::Done { .. }
-                    | IpcCommand::Reschedule { .. }
-                    | IpcCommand::Delete { .. }
-                    | IpcCommand::Batch { .. }
-                    | IpcCommand::Undo { .. }
-                    | IpcCommand::BackupRestore { .. }
-                    | IpcCommand::ImportTicktick { .. }
-                    | IpcCommand::ImportIcs { .. }
-                    | IpcCommand::TaskAttachPrep { .. }
-                    | IpcCommand::TaskDiagnose { .. }
-                    | IpcCommand::TaskRestore { .. }
-                    | IpcCommand::DumpResolve { .. }
-                    | IpcCommand::HabitCreate { .. }
-                    | IpcCommand::HabitUpdate { .. }
-                    | IpcCommand::HabitArchive { .. }
-                    | IpcCommand::SettingsUpdate { .. }
-                    | IpcCommand::SettingsReset { .. }
-                    | IpcCommand::AiProposalAccept { .. }
-                    | IpcCommand::AiProposalAcceptAll
-            );
-
-            let outcome = if is_sync_now {
+            let (outcome, signals) = if is_sync_now {
                 let _guard = webdav_sync_lock.lock().unwrap_or_else(|e| e.into_inner());
-                execute_ipc_command_with_host(db, cal, exec_req.command, host_ops.as_ref())
+                execute_ipc_command_with_signals(db, cal, exec_req.command, host_ops.as_ref())
             } else {
-                execute_ipc_command_with_host(db, cal, exec_req.command, host_ops.as_ref())
+                execute_ipc_command_with_signals(db, cal, exec_req.command, host_ops.as_ref())
             };
 
-            if outcome.mutated {
+            if signals.data_changed {
                 on_mutated(IpcMutationSignals {
-                    data_changed: true,
-                    appearance_changed,
-                    reminders_changed,
+                    data_changed: signals.data_changed,
+                    sync_changed: signals.sync_changed,
+                    appearance_changed: signals.appearance_changed,
+                    reminders_changed: signals.reminders_changed,
                 });
             }
 
@@ -369,6 +337,7 @@ fn handle_connection(
             if outcome.mutated {
                 on_mutated(IpcMutationSignals {
                     data_changed: true,
+                    sync_changed: outcome.sync_changed,
                     appearance_changed: outcome.appearance_changed,
                     reminders_changed: outcome.reminders_changed,
                 });
@@ -1282,6 +1251,7 @@ mod tests {
             recorded,
             vec![IpcMutationSignals {
                 data_changed: true,
+                sync_changed: false,
                 appearance_changed: true,
                 reminders_changed: true,
             }]
@@ -1359,13 +1329,122 @@ mod tests {
             vec![
                 IpcMutationSignals {
                     data_changed: true,
+                    sync_changed: true,
                     appearance_changed: false,
                     reminders_changed: true,
                 },
                 IpcMutationSignals {
                     data_changed: true,
+                    sync_changed: true,
                     appearance_changed: false,
                     reminders_changed: true,
+                },
+            ]
+        );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_ai_hub_signals_skip_sync_wake_and_propagate_actual_proposal_flags() {
+        use faro_core::{AiHubRepo, AiWritePolicy};
+
+        let ipc_path = temp_ipc_path("v1-ai-hub-signals");
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
+        let signals_cb = Arc::clone(&signals_log);
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
+            Arc::new(faro_core::NoopMcpHostOps),
+            Arc::new(move |sig| {
+                signals_cb.lock().unwrap().push(sig);
+            }),
+        )
+        .unwrap();
+
+        let post_cmd = |command: IpcCommand| {
+            let bytes = serde_json::to_vec(&IpcExecRequest { command }).unwrap();
+            let (st, body) =
+                send_raw_http(server.port(), "POST", "/v1/exec", Some(server.token()), Some(&bytes));
+            assert_eq!(st, 200);
+            let env: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+            assert!(env.ok, "unexpected error: {env:?}");
+            env
+        };
+
+        post_cmd(IpcCommand::AiPolicySet {
+            policy: AiWritePolicy::Approve,
+        });
+        let req_env = post_cmd(IpcCommand::AiRequestAdd {
+            text: "测试".into(),
+            kind: None,
+            source: None,
+            context_json: None,
+        });
+        let req_id = req_env.data.unwrap()["id"].as_str().unwrap().to_string();
+        post_cmd(IpcCommand::AiRequestCancel { id: req_id });
+
+        let p_rej = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &serde_json::json!({ "title": "不执行" }),
+            "创建任务：不执行",
+            None,
+        )
+        .unwrap();
+        post_cmd(IpcCommand::AiProposalReject { id: p_rej.id });
+
+        let p_task = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &serde_json::json!({ "title": "普通任务" }),
+            "创建任务：普通任务",
+            None,
+        )
+        .unwrap();
+        post_cmd(IpcCommand::AiProposalAccept { id: p_task.id });
+
+        let recorded = signals_log.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                IpcMutationSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    sync_changed: true,
+                    appearance_changed: false,
+                    reminders_changed: false,
                 },
             ]
         );

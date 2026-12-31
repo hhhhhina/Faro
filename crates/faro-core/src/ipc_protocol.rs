@@ -459,8 +459,16 @@ fn format_error_message(err: &FaroError) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IpcExecSignals {
+    pub data_changed: bool,
+    pub sync_changed: bool,
+    pub appearance_changed: bool,
+    pub reminders_changed: bool,
+}
+
 pub fn execute_ipc_command(db: &FaroDb, cal: &HolidayCalendar, cmd: IpcCommand) -> IpcExecOutcome {
-    execute_ipc_command_with_host(db, cal, cmd, &NoopMcpHostOps)
+    execute_ipc_command_with_signals(db, cal, cmd, &NoopMcpHostOps).0
 }
 
 pub fn execute_ipc_command_with_host(
@@ -469,10 +477,180 @@ pub fn execute_ipc_command_with_host(
     cmd: IpcCommand,
     host: &dyn McpHostOps,
 ) -> IpcExecOutcome {
-    match execute_inner(db, cal, cmd, host) {
+    execute_ipc_command_with_signals(db, cal, cmd, host).0
+}
+
+pub fn execute_ipc_command_with_signals(
+    db: &FaroDb,
+    cal: &HolidayCalendar,
+    cmd: IpcCommand,
+    host: &dyn McpHostOps,
+) -> (IpcExecOutcome, IpcExecSignals) {
+    enum CmdSignalKind {
+        DeviceLocalOnly,
+        AiProposalAccept,
+        AiProposalAcceptAll,
+        SettingsUpdate {
+            sync: bool,
+            appearance: bool,
+            reminders: bool,
+        },
+        SettingsReset {
+            sync: bool,
+            appearance: bool,
+            reminders: bool,
+        },
+        UndoOrRestore,
+        Reminders,
+        DefaultSynced,
+    }
+
+    let kind = match &cmd {
+        IpcCommand::AiPolicySet { .. }
+        | IpcCommand::AiRequestCancel { .. }
+        | IpcCommand::AiProposalReject { .. } => CmdSignalKind::DeviceLocalOnly,
+        IpcCommand::AiRequestAdd { kind, .. } => {
+            if *kind == Some(AiRequestKind::Dump) {
+                CmdSignalKind::DefaultSynced
+            } else {
+                CmdSignalKind::DeviceLocalOnly
+            }
+        }
+        IpcCommand::AiProposalAccept { .. } => CmdSignalKind::AiProposalAccept,
+        IpcCommand::AiProposalAcceptAll => CmdSignalKind::AiProposalAcceptAll,
+        IpcCommand::SettingsUpdate { patch } => {
+            let obj = patch.as_object();
+            let has_theme = obj.is_some_and(|m| m.contains_key("theme"));
+            let has_local = obj.is_some_and(|m| m.contains_key("local_appearance"));
+            let has_prefs = obj.is_some_and(|m| m.contains_key("preferences"));
+            let has_rem = obj.is_some_and(|m| m.contains_key("reminder_settings"));
+            CmdSignalKind::SettingsUpdate {
+                sync: has_theme || has_prefs,
+                appearance: has_theme || has_local,
+                reminders: has_prefs || has_rem,
+            }
+        }
+        IpcCommand::SettingsReset { section } => {
+            let s = section.trim();
+            CmdSignalKind::SettingsReset {
+                sync: matches!(s, "theme" | "preferences" | "all"),
+                appearance: matches!(s, "theme" | "local_appearance" | "all"),
+                reminders: matches!(s, "preferences" | "reminder_settings" | "all"),
+            }
+        }
+        IpcCommand::Undo { .. } | IpcCommand::BackupRestore { .. } => CmdSignalKind::UndoOrRestore,
+        IpcCommand::Add { .. }
+        | IpcCommand::Update { .. }
+        | IpcCommand::Done { .. }
+        | IpcCommand::Reschedule { .. }
+        | IpcCommand::Delete { .. }
+        | IpcCommand::Batch { .. }
+        | IpcCommand::ImportTicktick { .. }
+        | IpcCommand::ImportIcs { .. }
+        | IpcCommand::TaskAttachPrep { .. }
+        | IpcCommand::TaskDiagnose { .. }
+        | IpcCommand::TaskRestore { .. }
+        | IpcCommand::DumpResolve { .. }
+        | IpcCommand::HabitCreate { .. }
+        | IpcCommand::HabitUpdate { .. }
+        | IpcCommand::HabitArchive { .. } => CmdSignalKind::Reminders,
+        _ => CmdSignalKind::DefaultSynced,
+    };
+
+    let outcome = match execute_inner(db, cal, cmd, host) {
         Ok(outcome) => outcome,
         Err(err) => IpcExecOutcome::from_error(err),
+    };
+
+    if !outcome.mutated {
+        return (outcome, IpcExecSignals::default());
     }
+
+    let signals = match kind {
+        CmdSignalKind::DeviceLocalOnly => IpcExecSignals {
+            data_changed: true,
+            sync_changed: false,
+            appearance_changed: false,
+            reminders_changed: false,
+        },
+        CmdSignalKind::AiProposalAccept => {
+            let parsed = outcome
+                .envelope
+                .data
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<crate::ai_hub::AiProposalAcceptOutcome>(v.clone()).ok());
+            match parsed {
+                Some(res) if res.applied => IpcExecSignals {
+                    data_changed: true,
+                    sync_changed: res.sync_changed,
+                    appearance_changed: res.appearance_changed,
+                    reminders_changed: res.reminders_changed,
+                },
+                _ => IpcExecSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+            }
+        }
+        CmdSignalKind::AiProposalAcceptAll => {
+            let parsed = outcome
+                .envelope
+                .data
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<crate::ai_hub::AiAcceptAllOutcome>(v.clone()).ok());
+            match parsed {
+                Some(res) => IpcExecSignals {
+                    data_changed: !res.outcomes.is_empty(),
+                    sync_changed: res.outcomes.iter().any(|o| o.applied && o.sync_changed),
+                    appearance_changed: res.outcomes.iter().any(|o| o.applied && o.appearance_changed),
+                    reminders_changed: res.outcomes.iter().any(|o| o.applied && o.reminders_changed),
+                },
+                None => IpcExecSignals {
+                    data_changed: true,
+                    sync_changed: false,
+                    appearance_changed: false,
+                    reminders_changed: false,
+                },
+            }
+        }
+        CmdSignalKind::SettingsUpdate {
+            sync,
+            appearance,
+            reminders,
+        }
+        | CmdSignalKind::SettingsReset {
+            sync,
+            appearance,
+            reminders,
+        } => IpcExecSignals {
+            data_changed: true,
+            sync_changed: sync,
+            appearance_changed: appearance,
+            reminders_changed: reminders,
+        },
+        CmdSignalKind::UndoOrRestore => IpcExecSignals {
+            data_changed: true,
+            sync_changed: true,
+            appearance_changed: true,
+            reminders_changed: true,
+        },
+        CmdSignalKind::Reminders => IpcExecSignals {
+            data_changed: true,
+            sync_changed: true,
+            appearance_changed: false,
+            reminders_changed: true,
+        },
+        CmdSignalKind::DefaultSynced => IpcExecSignals {
+            data_changed: true,
+            sync_changed: true,
+            appearance_changed: false,
+            reminders_changed: false,
+        },
+    };
+
+    (outcome, signals)
 }
 
 fn execute_inner(

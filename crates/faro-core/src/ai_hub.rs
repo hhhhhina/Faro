@@ -10,6 +10,8 @@ use crate::db::FaroDb;
 use crate::error::{FaroError, Result};
 use crate::mcp::{self, McpHostOps};
 use crate::planning::BatchUndoEntry;
+use crate::settings::{APP_PREFERENCES_META_KEY, DEVICE_REMINDER_SETTINGS_META_KEY};
+use crate::theme::{LOCAL_APPEARANCE_META_KEY, THEME_CONFIG_META_KEY};
 
 pub const AI_WRITE_POLICY_META_KEY: &str = "ai_write_policy";
 pub const AI_LAST_SEEN_META_KEY: &str = "ai_last_seen";
@@ -141,6 +143,7 @@ pub struct AiRequest {
 pub enum AiProposalStatus {
     #[default]
     Pending,
+    Applying,
     Accepted,
     Rejected,
     Stale,
@@ -150,6 +153,7 @@ impl AiProposalStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Applying => "applying",
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Stale => "stale",
@@ -159,11 +163,12 @@ impl AiProposalStatus {
     pub fn parse(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "pending" => Ok(Self::Pending),
+            "applying" => Ok(Self::Applying),
             "accepted" => Ok(Self::Accepted),
             "rejected" => Ok(Self::Rejected),
             "stale" => Ok(Self::Stale),
             _ => Err(FaroError::Validation(format!(
-                "invalid ai proposal status '{value}': expected pending|accepted|rejected|stale"
+                "invalid ai proposal status '{value}': expected pending|applying|accepted|rejected|stale"
             ))),
         }
     }
@@ -197,6 +202,8 @@ pub struct AiProposalAcceptOutcome {
     pub proposal: AiProposal,
     pub applied: bool,
     pub mutated: bool,
+    #[serde(default)]
+    pub sync_changed: bool,
     pub appearance_changed: bool,
     pub reminders_changed: bool,
     pub result: Option<Value>,
@@ -705,65 +712,103 @@ impl AiHubRepo {
         host: &dyn McpHostOps,
         id: &str,
     ) -> Result<AiProposalAcceptOutcome> {
-        let (mut proposal, expected_state) = {
-            let conn = db.conn();
-            let row = conn
-                .query_row(
-                    "SELECT id, request_id, tool, args_json, summary, status, stale_reason, created_at, decided_at, batch_id, expected_state_json
-                     FROM ai_proposals WHERE id = ?1",
-                    [id],
-                    |r| {
-                        let p = map_proposal_row(r)?;
-                        let exp: Option<String> = r.get(10)?;
-                        Ok((p, exp))
-                    },
-                )
-                .optional()?
-                .ok_or_else(|| FaroError::NotFound(format!("ai proposal {id}")))?;
-            let p = row.0?;
-            let expected: Option<Value> = match row.1 {
-                Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw).ok(),
-                _ => None,
-            };
-            (p, expected)
-        };
-
-        if proposal.status != AiProposalStatus::Pending {
-            return Err(FaroError::Validation(format!(
-                "proposal {id} is already '{}'",
-                proposal.status.as_str()
-            )));
+        enum ClaimResult {
+            AlreadyStale(AiProposal),
+            Claimed {
+                proposal: AiProposal,
+                expected_state: Option<Value>,
+            },
         }
 
-        if let Some(ref exp) = expected_state {
-            if let Some(reason) = check_expected_state_stale(db, exp) {
-                let decided = mark_proposal_stale(db, id, &reason)?;
+        let claim_now = Utc::now().timestamp_millis();
+        // Atomically verify status == 'pending', check expected state, fail-closed on corrupt
+        // metadata, and transition 'pending' -> 'applying' inside one BEGIN IMMEDIATE transaction
+        // so concurrent callers (UI vs CLI / dual accept_all) can never double-apply.
+        let claim = db.with_immediate_tx(|tx| {
+            let (mut proposal, expected_raw) = load_proposal_in_tx(tx, id)?;
+            if proposal.status != AiProposalStatus::Pending {
+                return Err(FaroError::Validation(format!(
+                    "proposal {id} is already '{}'",
+                    proposal.status.as_str()
+                )));
+            }
+
+            let expected_state: Option<Value> = match expected_raw {
+                Some(raw) if !raw.trim().is_empty() => match serde_json::from_str::<Value>(&raw) {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        let reason = format!("提案预期状态损坏，已阻止重放: {e}");
+                        mark_proposal_stale_from_status_in_tx(
+                            tx,
+                            &mut proposal,
+                            "pending",
+                            &reason,
+                            claim_now,
+                        )?;
+                        return Ok(ClaimResult::AlreadyStale(proposal));
+                    }
+                },
+                _ => None,
+            };
+
+            if let Some(ref exp) = expected_state {
+                if let Some(reason) = check_expected_state_stale_with_conn(tx, exp) {
+                    mark_proposal_stale_from_status_in_tx(
+                        tx,
+                        &mut proposal,
+                        "pending",
+                        &reason,
+                        claim_now,
+                    )?;
+                    return Ok(ClaimResult::AlreadyStale(proposal));
+                }
+            }
+
+            if !mcp::is_proposal_replayable_tool(&proposal.tool) {
+                let reason = format!("工具 '{}' 不允许作为提案重放", proposal.tool);
+                mark_proposal_stale_from_status_in_tx(
+                    tx,
+                    &mut proposal,
+                    "pending",
+                    &reason,
+                    claim_now,
+                )?;
+                return Ok(ClaimResult::AlreadyStale(proposal));
+            }
+
+            let updated = tx.execute(
+                "UPDATE ai_proposals SET status = 'applying' WHERE id = ?1 AND status = 'pending'",
+                [id],
+            )?;
+            if updated != 1 {
+                return Err(FaroError::Validation(format!(
+                    "proposal {id} is no longer pending"
+                )));
+            }
+            proposal.status = AiProposalStatus::Applying;
+            Ok(ClaimResult::Claimed {
+                proposal,
+                expected_state,
+            })
+        })?;
+
+        let (mut proposal, expected_state) = match claim {
+            ClaimResult::AlreadyStale(stale_prop) => {
                 return Ok(AiProposalAcceptOutcome {
-                    proposal: decided,
+                    proposal: stale_prop,
                     applied: false,
                     mutated: false,
+                    sync_changed: false,
                     appearance_changed: false,
                     reminders_changed: false,
                     result: None,
                 });
             }
-        }
-
-        if !mcp::is_proposal_replayable_tool(&proposal.tool) {
-            let decided = mark_proposal_stale(
-                db,
-                id,
-                &format!("工具 '{}' 不允许作为提案重放", proposal.tool),
-            )?;
-            return Ok(AiProposalAcceptOutcome {
-                proposal: decided,
-                applied: false,
-                mutated: false,
-                appearance_changed: false,
-                reminders_changed: false,
-                result: None,
-            });
-        }
+            ClaimResult::Claimed {
+                proposal,
+                expected_state,
+            } => (proposal, expected_state),
+        };
 
         let mut replay_args = proposal.args.clone();
         if proposal.tool == "undo_batch" {
@@ -797,12 +842,12 @@ impl AiHubRepo {
                     let updated = tx.execute(
                         "UPDATE ai_proposals
                          SET status = 'accepted', decided_at = ?1, batch_id = ?2
-                         WHERE id = ?3 AND status = 'pending'",
+                         WHERE id = ?3 AND status = 'applying'",
                         params![now, batch_id, id],
                     )?;
                     if updated != 1 {
                         return Err(FaroError::Validation(format!(
-                            "proposal {id} is no longer pending"
+                            "proposal {id} lost applying lock"
                         )));
                     }
                     Ok(())
@@ -814,17 +859,41 @@ impl AiHubRepo {
                     proposal,
                     applied: true,
                     mutated: outcome.mutated,
+                    sync_changed: outcome.sync_changed,
                     appearance_changed: outcome.appearance_changed,
                     reminders_changed: outcome.reminders_changed,
                     result: Some(outcome.data),
                 })
             }
+            Err(err @ (FaroError::Db(_) | FaroError::Io(_) | FaroError::Sync(_))) => {
+                // Transient DB/IO/Sync failure: revert 'applying' -> 'pending' so the proposal is
+                // never stranded and can be retried cleanly.
+                let _ = db.with_immediate_tx(|tx| {
+                    tx.execute(
+                        "UPDATE ai_proposals SET status = 'pending' WHERE id = ?1 AND status = 'applying'",
+                        [id],
+                    )?;
+                    Ok(())
+                });
+                Err(err)
+            }
             Err(err) => {
-                let decided = mark_proposal_stale(db, id, &err.to_string())?;
+                let now = Utc::now().timestamp_millis();
+                let reason = err.to_string();
+                db.with_immediate_tx(|tx| {
+                    mark_proposal_stale_from_status_in_tx(
+                        tx,
+                        &mut proposal,
+                        "applying",
+                        &reason,
+                        now,
+                    )
+                })?;
                 Ok(AiProposalAcceptOutcome {
-                    proposal: decided,
+                    proposal,
                     applied: false,
                     mutated: false,
+                    sync_changed: false,
                     appearance_changed: false,
                     reminders_changed: false,
                     result: None,
@@ -915,6 +984,7 @@ pub fn capture_expected_state(db: &FaroDb, tool: &str, args: &Value) -> Option<V
 
     push_opt(&mut refs, "task", args.get("task_id"));
     push_opt(&mut refs, "task", args.get("parent_task_id"));
+    push_opt(&mut refs, "list_folder", args.get("folder_id"));
     push_opt(&mut refs, "list", args.get("list_id"));
     push_opt(&mut refs, "habit", args.get("habit_id"));
     push_opt(&mut refs, "wish", args.get("wish_id"));
@@ -935,11 +1005,55 @@ pub fn capture_expected_state(db: &FaroDb, tool: &str, args: &Value) -> Option<V
         }
     }
 
+    let mut meta_keys: BTreeSet<&'static str> = BTreeSet::new();
+    match tool {
+        "update_settings" => {
+            if args.get("theme").is_some() {
+                meta_keys.insert(THEME_CONFIG_META_KEY);
+            }
+            if args.get("local_appearance").is_some() {
+                meta_keys.insert(LOCAL_APPEARANCE_META_KEY);
+            }
+            if args.get("preferences").is_some() {
+                meta_keys.insert(APP_PREFERENCES_META_KEY);
+            }
+            if args.get("reminder_settings").is_some() {
+                meta_keys.insert(DEVICE_REMINDER_SETTINGS_META_KEY);
+            }
+        }
+        "reset_settings" => match args.get("section").and_then(Value::as_str).map(str::trim) {
+            Some("theme") => {
+                meta_keys.insert(THEME_CONFIG_META_KEY);
+            }
+            Some("local_appearance") => {
+                meta_keys.insert(LOCAL_APPEARANCE_META_KEY);
+            }
+            Some("preferences") => {
+                meta_keys.insert(APP_PREFERENCES_META_KEY);
+            }
+            Some("reminder_settings") => {
+                meta_keys.insert(DEVICE_REMINDER_SETTINGS_META_KEY);
+            }
+            Some("all") => {
+                meta_keys.insert(THEME_CONFIG_META_KEY);
+                meta_keys.insert(LOCAL_APPEARANCE_META_KEY);
+                meta_keys.insert(APP_PREFERENCES_META_KEY);
+                meta_keys.insert(DEVICE_REMINDER_SETTINGS_META_KEY);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+
     let conn = db.conn();
     let mut entities = Vec::new();
     for (kind, id) in refs {
         let snap = snapshot_entity(&conn, kind, &id);
         entities.push(snap);
+    }
+    let mut meta = Vec::new();
+    for key in meta_keys {
+        meta.push(snapshot_app_meta(&conn, key));
     }
 
     let batch_snap = if tool == "undo_batch" {
@@ -1025,12 +1139,15 @@ pub fn capture_expected_state(db: &FaroDb, tool: &str, args: &Value) -> Option<V
         None
     };
 
-    if entities.is_empty() && batch_snap.is_none() {
+    if entities.is_empty() && meta.is_empty() && batch_snap.is_none() {
         return None;
     }
     let mut out = serde_json::Map::new();
     if !entities.is_empty() {
         out.insert("entities".into(), Value::Array(entities));
+    }
+    if !meta.is_empty() {
+        out.insert("meta".into(), Value::Array(meta));
     }
     if let Some(b) = batch_snap {
         out.insert("batch".into(), b);
@@ -1040,6 +1157,13 @@ pub fn capture_expected_state(db: &FaroDb, tool: &str, args: &Value) -> Option<V
 
 pub fn check_expected_state_stale(db: &FaroDb, expected: &Value) -> Option<String> {
     let conn = db.conn();
+    check_expected_state_stale_with_conn(&conn, expected)
+}
+
+fn check_expected_state_stale_with_conn(
+    conn: &rusqlite::Connection,
+    expected: &Value,
+) -> Option<String> {
     if let Some(entities) = expected.get("entities").and_then(Value::as_array) {
         for item in entities {
             let Some(kind) = item.get("kind").and_then(Value::as_str) else {
@@ -1074,6 +1198,28 @@ pub fn check_expected_state_stale(db: &FaroDb, expected: &Value) -> Option<Strin
                 if exp_status != cur_status {
                     return Some(format!("{label} {id} 状态已变更"));
                 }
+            }
+        }
+    }
+
+    if let Some(meta_entries) = expected.get("meta").and_then(Value::as_array) {
+        for item in meta_entries {
+            let Some(key) = item.get("key").and_then(Value::as_str) else {
+                continue;
+            };
+            let current = snapshot_app_meta(conn, key);
+            let exp_exists = item.get("exists").and_then(Value::as_bool).unwrap_or(false);
+            let cur_exists = current.get("exists").and_then(Value::as_bool).unwrap_or(false);
+            if exp_exists != cur_exists {
+                return Some(format!("设置项 {key} 自排队以来已变更"));
+            }
+            if !cur_exists {
+                continue;
+            }
+            if item.get("deleted_at") != current.get("deleted_at")
+                || item.get("updated_at") != current.get("updated_at")
+            {
+                return Some(format!("设置项 {key} 自排队以来已被修改"));
             }
         }
     }
@@ -1113,12 +1259,39 @@ pub fn check_expected_state_stale(db: &FaroDb, expected: &Value) -> Option<Strin
 fn entity_label_zh(kind: &str) -> &'static str {
     match kind {
         "task" => "任务",
+        "list_folder" => "清单分组",
         "list" => "清单",
         "habit" => "习惯",
         "wish" => "心愿",
         "memory" => "记忆",
         "brain_dump" => "脑暴倾倒",
         _ => "目标记录",
+    }
+}
+
+fn snapshot_app_meta(conn: &rusqlite::Connection, key: &str) -> Value {
+    let row: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT updated_at, deleted_at FROM app_meta WHERE key = ?1",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    match row {
+        Some((updated_at, deleted_at)) => json!({
+            "key": key,
+            "exists": true,
+            "updated_at": updated_at,
+            "deleted_at": deleted_at,
+        }),
+        None => json!({
+            "key": key,
+            "exists": false,
+            "updated_at": Value::Null,
+            "deleted_at": Value::Null,
+        }),
     }
 }
 
@@ -1129,6 +1302,15 @@ fn snapshot_entity(conn: &rusqlite::Connection, kind: &str, id: &str) -> Value {
                 "SELECT updated_at, deleted_at, status FROM tasks WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, Some(r.get(2)?))),
+            )
+            .optional()
+            .ok()
+            .flatten(),
+        "list_folder" => conn
+            .query_row(
+                "SELECT updated_at, deleted_at FROM list_folders WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, None)),
             )
             .optional()
             .ok()
@@ -1205,26 +1387,29 @@ fn snapshot_entity(conn: &rusqlite::Connection, kind: &str, id: &str) -> Value {
     }
 }
 
-fn mark_proposal_stale(db: &FaroDb, id: &str, reason: &str) -> Result<AiProposal> {
-    let now = Utc::now().timestamp_millis();
-    db.with_immediate_tx(|tx| {
-        let mut proposal = load_proposal_in_tx(tx, id)?.0;
-        let updated = tx.execute(
-            "UPDATE ai_proposals
-             SET status = 'stale', stale_reason = ?1, decided_at = ?2
-             WHERE id = ?3 AND status = 'pending'",
-            params![reason, now, id],
-        )?;
-        if updated != 1 {
-            return Err(FaroError::Validation(format!(
-                "proposal {id} is no longer pending"
-            )));
-        }
-        proposal.status = AiProposalStatus::Stale;
-        proposal.stale_reason = Some(reason.to_string());
-        proposal.decided_at = Some(now);
-        Ok(proposal)
-    })
+fn mark_proposal_stale_from_status_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    proposal: &mut AiProposal,
+    expected_status: &str,
+    reason: &str,
+    now: i64,
+) -> Result<()> {
+    let updated = tx.execute(
+        "UPDATE ai_proposals
+         SET status = 'stale', stale_reason = ?1, decided_at = ?2
+         WHERE id = ?3 AND status = ?4",
+        params![reason, now, proposal.id, expected_status],
+    )?;
+    if updated != 1 {
+        return Err(FaroError::Validation(format!(
+            "proposal {} is no longer {expected_status}",
+            proposal.id
+        )));
+    }
+    proposal.status = AiProposalStatus::Stale;
+    proposal.stale_reason = Some(reason.to_string());
+    proposal.decided_at = Some(now);
+    Ok(())
 }
 
 fn load_request_in_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<AiRequest> {
@@ -1411,5 +1596,146 @@ mod tests {
         let activity = AiHubRepo::list_ai_activity(&db, 10).unwrap();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].source, "mcp");
+    }
+
+    #[test]
+    fn accept_proposal_blocks_applying_accepted_rejected_and_corrupt_expected_state() {
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+
+        // Proposal stuck in 'applying' cannot be accepted or rejected.
+        let p_applying = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &json!({ "title": "并发测试" }),
+            "创建任务：并发测试",
+            None,
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE ai_proposals SET status = 'applying' WHERE id = ?1",
+                [&p_applying.id],
+            )
+            .unwrap();
+        assert!(AiHubRepo::accept_proposal(&db, &host, &p_applying.id).is_err());
+        assert!(AiHubRepo::reject_proposal(&db, &p_applying.id).is_err());
+
+        // Rejected proposal cannot be accepted.
+        let p_rej = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &json!({ "title": "已拒绝" }),
+            "创建任务：已拒绝",
+            None,
+        )
+        .unwrap();
+        AiHubRepo::reject_proposal(&db, &p_rej.id).unwrap();
+        assert!(AiHubRepo::accept_proposal(&db, &host, &p_rej.id).is_err());
+
+        // Accepted proposal cannot be accepted again.
+        let p_acc = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &json!({ "title": "已接受" }),
+            "创建任务：已接受",
+            None,
+        )
+        .unwrap();
+        let acc_out = AiHubRepo::accept_proposal(&db, &host, &p_acc.id).unwrap();
+        assert!(acc_out.applied);
+        assert!(acc_out.sync_changed);
+        assert!(AiHubRepo::accept_proposal(&db, &host, &p_acc.id).is_err());
+
+        // Corrupt expected_state_json must fail-closed as stale without executing tool.
+        let p_corrupt = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_task",
+            &json!({ "title": "不能执行" }),
+            "创建任务：不能执行",
+            None,
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE ai_proposals SET expected_state_json = '{not-json' WHERE id = ?1",
+                [&p_corrupt.id],
+            )
+            .unwrap();
+        let corrupt_out = AiHubRepo::accept_proposal(&db, &host, &p_corrupt.id).unwrap();
+        assert!(!corrupt_out.applied);
+        assert_eq!(corrupt_out.proposal.status, AiProposalStatus::Stale);
+        let tasks = TaskRepo::list(&db, crate::models::TaskFilter::default()).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "已接受");
+    }
+
+    #[test]
+    fn capture_expected_state_detects_settings_and_folder_staleness() {
+        use crate::settings::{AppPreferences, SettingsRepo};
+
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+
+        // Settings update staleness
+        let settings_args = json!({ "preferences": { "default_focus_minutes": 50 } });
+        let settings_exp = capture_expected_state(&db, "update_settings", &settings_args);
+        let p_set = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "update_settings",
+            &settings_args,
+            "更新设置：preferences",
+            settings_exp,
+        )
+        .unwrap();
+        let user_prefs = AppPreferences {
+            default_focus_minutes: 35,
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db, &user_prefs).unwrap();
+        let set_out = AiHubRepo::accept_proposal(&db, &host, &p_set.id).unwrap();
+        assert!(!set_out.applied);
+        assert_eq!(set_out.proposal.status, AiProposalStatus::Stale);
+        assert_eq!(
+            SettingsRepo::load_preferences(&db)
+                .unwrap()
+                .default_focus_minutes,
+            35
+        );
+
+        // folder_id staleness on create_list
+        let now = Utc::now().timestamp_millis();
+        db.conn()
+            .execute(
+                "INSERT INTO list_folders (id, name, sort_order, created_at, updated_at, deleted_at)
+                 VALUES ('f1', '工作', 0, ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+        let list_args = json!({ "name": "研发", "folder_id": "f1" });
+        let list_exp = capture_expected_state(&db, "create_list", &list_args);
+        let p_list = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "create_list",
+            &list_args,
+            "创建清单：研发",
+            list_exp,
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE list_folders SET name = '新名称', updated_at = ?1 WHERE id = 'f1'",
+                [now + 10],
+            )
+            .unwrap();
+        let list_out = AiHubRepo::accept_proposal(&db, &host, &p_list.id).unwrap();
+        assert!(!list_out.applied);
+        assert_eq!(list_out.proposal.status, AiProposalStatus::Stale);
     }
 }
