@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -8,8 +9,15 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, type Transition } from "motion/react";
-import type { LootRarity } from "../lib/api";
+import {
+  AnimatePresence,
+  motion,
+  useReducedMotion,
+  type Transition,
+  type Variants,
+} from "motion/react";
+import type { AnimationLevel, LootRarity } from "../lib/api";
+import { usePreferencesStore } from "../stores/preferencesStore";
 
 export const SPRING_SNAPPY: Transition = {
   type: "spring",
@@ -36,52 +44,282 @@ export const SPRING_LIQUID: Transition = {
   mass: 0.9,
 };
 
+export interface MotionProfile {
+  effectiveLevel: AnimationLevel;
+  transition: Transition;
+  exitDuration: number;
+  pageOffsetPx: number;
+  pageScale: number;
+  dayFlipDeg: number;
+  monthSlidePx: number;
+  showFoldShadow: boolean;
+}
+
+export function resolveMotionProfile(
+  level: AnimationLevel,
+  reducedMotion = false,
+): MotionProfile {
+  if (reducedMotion || level === "minimal") {
+    return {
+      effectiveLevel: "minimal",
+      transition: { duration: 0.12, ease: "easeOut" },
+      exitDuration: 0.1,
+      pageOffsetPx: 0,
+      pageScale: 1,
+      dayFlipDeg: 0,
+      monthSlidePx: 0,
+      showFoldShadow: false,
+    };
+  }
+  if (level === "vivid") {
+    return {
+      effectiveLevel: "vivid",
+      transition: { type: "spring", stiffness: 310, damping: 24, mass: 0.9 },
+      exitDuration: 0.13,
+      pageOffsetPx: 30,
+      pageScale: 0.972,
+      dayFlipDeg: 28,
+      monthSlidePx: 40,
+      showFoldShadow: true,
+    };
+  }
+  return {
+    effectiveLevel: "smooth",
+    transition: { type: "spring", stiffness: 340, damping: 32, mass: 0.85 },
+    exitDuration: 0.11,
+    pageOffsetPx: 18,
+    pageScale: 0.988,
+    dayFlipDeg: 16,
+    monthSlidePx: 26,
+    showFoldShadow: true,
+  };
+}
+
+export const VIEW_ROUTE_ORDER: Record<string, number> = {
+  tasks: 0,
+  inbox: 0,
+  today: 0,
+  next7: 0,
+  list: 0,
+  tag: 0,
+  habits: 0,
+  "task-scope": 0,
+  calendar: 1,
+  eisenhower: 2,
+  pomodoro: 3,
+  wishes: 4,
+  completed: 5,
+  trash: 6,
+};
+
+export function getViewOrderIndex(viewKey: string): number {
+  const baseKey = viewKey.includes(":") ? viewKey.split(":", 1)[0] : viewKey;
+  return VIEW_ROUTE_ORDER[baseKey] ?? 0;
+}
+
 export interface DeskCalendarFlipProps {
   flipKey: string | number;
   direction: -1 | 1;
+  variant?: "day" | "month";
+  animationLevel?: AnimationLevel;
   className?: string;
   children: ReactNode;
+}
+
+export function createPageTransitionVariants(profile: MotionProfile): Variants {
+  const isMinimal = profile.effectiveLevel === "minimal";
+  const exitOffset = Math.round(profile.pageOffsetPx * 0.55);
+  return {
+    initial: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? { opacity: 0 }
+        : {
+            opacity: 0,
+            x: dir * profile.pageOffsetPx,
+            scale: profile.pageScale,
+          },
+    animate: { opacity: 1, x: 0, scale: 1 },
+    exit: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? {
+            opacity: 0,
+            transition: { duration: profile.exitDuration, ease: "easeOut" },
+          }
+        : {
+            opacity: 0,
+            x: -dir * exitOffset,
+            scale: profile.pageScale,
+            transition: { duration: profile.exitDuration, ease: "easeIn" },
+          },
+  };
+}
+
+export function createDayFlipVariants(profile: MotionProfile): Variants {
+  const isMinimal = profile.effectiveLevel === "minimal";
+  const enterY = Math.round(profile.pageOffsetPx * 0.75);
+  const exitY = Math.round(profile.pageOffsetPx * 0.55);
+  return {
+    initial: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? { opacity: 0 }
+        : {
+            opacity: 0,
+            rotateX: dir > 0 ? -profile.dayFlipDeg : profile.dayFlipDeg,
+            y: dir > 0 ? enterY : -enterY,
+            scale: profile.pageScale,
+          },
+    animate: { opacity: 1, rotateX: 0, y: 0, scale: 1 },
+    exit: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? {
+            opacity: 0,
+            transition: { duration: profile.exitDuration, ease: "easeOut" },
+          }
+        : {
+            opacity: 0,
+            rotateX:
+              dir > 0 ? profile.dayFlipDeg * 0.75 : -profile.dayFlipDeg * 0.75,
+            y: dir > 0 ? -exitY : exitY,
+            scale: profile.pageScale,
+            transition: { duration: profile.exitDuration, ease: "easeIn" },
+          },
+  };
+}
+
+export function createDayFoldShadowVariants(profile: MotionProfile): Variants {
+  return {
+    initial: (dir: -1 | 1 = 1) => ({
+      opacity: 0.22,
+      rotate: dir > 0 ? 0 : 180,
+    }),
+    animate: (dir: -1 | 1 = 1) => ({
+      opacity: 0,
+      rotate: dir > 0 ? 0 : 180,
+    }),
+    exit: (dir: -1 | 1 = 1) => ({
+      opacity: 0.14,
+      rotate: dir > 0 ? 0 : 180,
+      transition: { duration: profile.exitDuration, ease: "easeIn" },
+    }),
+  };
+}
+
+export function createMonthSlideVariants(profile: MotionProfile): Variants {
+  const isMinimal = profile.effectiveLevel === "minimal";
+  const exitOffset = Math.round(profile.monthSlidePx * 0.65);
+  return {
+    initial: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? { opacity: 0 }
+        : {
+            opacity: 0,
+            x: dir * profile.monthSlidePx,
+            scale: profile.pageScale,
+          },
+    animate: { opacity: 1, x: 0, scale: 1 },
+    exit: (dir: -1 | 1 = 1) =>
+      isMinimal
+        ? {
+            opacity: 0,
+            transition: { duration: profile.exitDuration, ease: "easeOut" },
+          }
+        : {
+            opacity: 0,
+            x: -dir * exitOffset,
+            scale: profile.pageScale,
+            transition: { duration: profile.exitDuration, ease: "easeIn" },
+          },
+  };
 }
 
 export function DeskCalendarFlip({
   flipKey,
   direction,
+  variant = "day",
+  animationLevel,
   className = "",
   children,
 }: DeskCalendarFlipProps) {
+  const storeAnimationLevel = usePreferencesStore(
+    (s) => s.preferences.animation_level,
+  );
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const profile = resolveMotionProfile(
+    animationLevel ?? storeAnimationLevel,
+    prefersReducedMotion,
+  );
+
+  const monthVariants = useMemo(
+    () => createMonthSlideVariants(profile),
+    [profile.effectiveLevel, profile.monthSlidePx, profile.pageScale, profile.exitDuration],
+  );
+  const dayVariants = useMemo(
+    () => createDayFlipVariants(profile),
+    [
+      profile.effectiveLevel,
+      profile.dayFlipDeg,
+      profile.pageOffsetPx,
+      profile.pageScale,
+      profile.exitDuration,
+    ],
+  );
+  const foldShadowVariants = useMemo(
+    () => createDayFoldShadowVariants(profile),
+    [profile.exitDuration],
+  );
+
+  if (variant === "month") {
+    return (
+      <div className={className}>
+        <AnimatePresence mode="wait" initial={false} custom={direction}>
+          <motion.div
+            key={flipKey}
+            custom={direction}
+            variants={monthVariants}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={profile.transition}
+            className="h-full w-full"
+          >
+            {children}
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    );
+  }
+
   return (
-    <div className={className} style={{ perspective: "1200px" }}>
+    <div className={className} style={{ perspective: "1400px" }}>
       <AnimatePresence mode="wait" initial={false} custom={direction}>
         <motion.div
           key={flipKey}
           custom={direction}
-          initial={{
-            opacity: 0,
-            rotateX: direction > 0 ? -7 : 7,
-            y: direction > 0 ? 14 : -14,
-            scale: 0.985,
-          }}
-          animate={{
-            opacity: 1,
-            rotateX: 0,
-            y: 0,
-            scale: 1,
-          }}
-          exit={{
-            opacity: 0,
-            rotateX: direction > 0 ? 6 : -6,
-            y: direction > 0 ? -10 : 10,
-            scale: 0.988,
-            transition: { duration: 0.14, ease: "easeIn" },
-          }}
-          transition={SPRING_LIQUID}
-          className="h-full w-full"
+          variants={dayVariants}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={profile.transition}
+          className="relative h-full w-full"
           style={{
             transformOrigin: "50% 0%",
             transformStyle: "preserve-3d",
           }}
         >
           {children}
+          {profile.showFoldShadow && (
+            <motion.div
+              aria-hidden="true"
+              custom={direction}
+              variants={foldShadowVariants}
+              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="pointer-events-none absolute inset-0 rounded-[inherit]"
+              style={{
+                background:
+                  "linear-gradient(180deg, rgba(15, 23, 42, 0.22) 0%, rgba(15, 23, 42, 0.04) 45%, transparent 100%)",
+              }}
+            />
+          )}
         </motion.div>
       </AnimatePresence>
     </div>

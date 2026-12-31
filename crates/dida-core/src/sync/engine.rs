@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::db::{upsert_field_clock, DidaDb};
 use crate::error::Result;
+use crate::settings::{AppPreferences, APP_PREFERENCES_META_KEY};
 use crate::theme::THEME_CONFIG_META_KEY;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +165,7 @@ const TASK_SPEC: EntitySpec = EntitySpec {
         ColSpec { name: "micro_step_0", kind: ColKind::Text, nullable: true, is_pk: false },
         ColSpec { name: "prep_draft_md", kind: ColKind::Text, nullable: true, is_pk: false },
         ColSpec { name: "waiting_reason", kind: ColKind::Text, nullable: true, is_pk: false },
+        ColSpec { name: "reminder_message", kind: ColKind::Text, nullable: true, is_pk: false },
     ],
 };
 
@@ -671,16 +673,37 @@ fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome>
         return Ok(OpOutcome::Rejected);
     };
 
-    // Strict app_meta whitelist: only theme_config may arrive over sync.
-    // Device-local keys (local_appearance_config, sync_webdav_config, device_reminder_policy,
-    // mcp_access_config, ai_provider_config, sync_vault_key, device_id) are always rejected.
+    // Strict app_meta whitelist: only theme_config and app_preferences may arrive over sync.
+    // Device-local keys (local_appearance_config, device_reminder_settings, desktop_exe_path,
+    // sync_webdav_config, device_reminder_policy, mcp_access_config, ai_provider_config,
+    // sync_vault_key, device_id) are always rejected.
     if op.entity_type == "app_meta" {
-        if op.entity_id != THEME_CONFIG_META_KEY {
+        let allowed = matches!(
+            op.entity_id.as_str(),
+            THEME_CONFIG_META_KEY | APP_PREFERENCES_META_KEY
+        );
+        if !allowed {
             return Ok(OpOutcome::Rejected);
         }
         if let Some(key_val) = patch.get("key") {
-            if key_val.as_str() != Some(THEME_CONFIG_META_KEY) {
+            if key_val.as_str() != Some(op.entity_id.as_str()) {
                 return Ok(OpOutcome::Rejected);
+            }
+        }
+        if op.entity_id == APP_PREFERENCES_META_KEY {
+            let is_tombstone = patch.get("deleted_at").is_some_and(|v| !v.is_null());
+            if let Some(val) = patch.get("value") {
+                if !(is_tombstone && val.is_null()) {
+                    let Some(raw) = val.as_str() else {
+                        return Ok(OpOutcome::Rejected);
+                    };
+                    let Ok(parsed) = serde_json::from_str::<AppPreferences>(raw) else {
+                        return Ok(OpOutcome::Rejected);
+                    };
+                    if parsed.normalized().is_err() {
+                        return Ok(OpOutcome::Rejected);
+                    }
+                }
             }
         }
     }
@@ -2797,5 +2820,213 @@ mod tests {
             .unwrap()
             .api_key
             .is_empty());
+    }
+
+    #[test]
+    fn app_meta_whitelist_allows_app_preferences_and_rejects_device_local_keys() {
+        use crate::settings::{
+            AppPreferences, SettingsRepo, APP_PREFERENCES_META_KEY, DESKTOP_EXE_PATH_META_KEY,
+            DEVICE_REMINDER_SETTINGS_META_KEY,
+        };
+        use crate::theme::LOCAL_APPEARANCE_META_KEY;
+
+        let db_a = DidaDb::open_in_memory().unwrap();
+        let db_b = DidaDb::open_in_memory().unwrap();
+
+        let prefs = AppPreferences {
+            default_focus_minutes: 40,
+            default_all_day_reminder_time: "07:45".into(),
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db_a, &prefs).unwrap();
+        let (ops, _) = SyncEngine::list_ops_since(&db_a, 0, 100).unwrap();
+        let rep = SyncEngine::apply_remote_ops(&db_b, &ops).unwrap();
+        assert_eq!(rep.applied, 1);
+        assert_eq!(rep.rejected_ops, 0);
+        assert_eq!(SettingsRepo::load_preferences(&db_b).unwrap(), prefs);
+
+        let blocked_ops = vec![
+            mk_op(
+                "op-block-rem-settings",
+                "dev-a",
+                "app_meta",
+                DEVICE_REMINDER_SETTINGS_META_KEY,
+                json!({ "key": DEVICE_REMINDER_SETTINGS_META_KEY, "value": "{}", "updated_at": 9000 }),
+                9000,
+            ),
+            mk_op(
+                "op-block-local-app",
+                "dev-a",
+                "app_meta",
+                LOCAL_APPEARANCE_META_KEY,
+                json!({ "key": LOCAL_APPEARANCE_META_KEY, "value": "{}", "updated_at": 9001 }),
+                9001,
+            ),
+            mk_op(
+                "op-block-exe",
+                "dev-a",
+                "app_meta",
+                DESKTOP_EXE_PATH_META_KEY,
+                json!({ "key": DESKTOP_EXE_PATH_META_KEY, "value": "\"C:\\\\evil.exe\"", "updated_at": 9002 }),
+                9002,
+            ),
+            mk_op(
+                "op-block-mismatch",
+                "dev-a",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({ "key": LOCAL_APPEARANCE_META_KEY, "value": "{}", "updated_at": 9003 }),
+                9003,
+            ),
+        ];
+        let rep2 = SyncEngine::apply_remote_ops(&db_b, &blocked_ops).unwrap();
+        assert_eq!(rep2.applied, 0);
+        assert_eq!(rep2.rejected_ops, 4);
+    }
+
+    #[test]
+    fn rejects_corrupt_and_out_of_range_remote_app_preferences() {
+        use crate::reminders::ReminderScheduler;
+        use crate::settings::{AppPreferences, SettingsRepo, APP_PREFERENCES_META_KEY};
+        use crate::HolidayCalendar;
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let initial = AppPreferences {
+            default_focus_minutes: 30,
+            default_all_day_reminder_time: "08:30".into(),
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db, &initial).unwrap();
+
+        let bad_ops = vec![
+            mk_op(
+                "op-prefs-non-string",
+                "dev-peer",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({
+                    "key": APP_PREFERENCES_META_KEY,
+                    "value": { "default_focus_minutes": 45 },
+                    "updated_at": 10000,
+                    "deleted_at": null
+                }),
+                10000,
+            ),
+            mk_op(
+                "op-prefs-corrupt-json",
+                "dev-peer",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({
+                    "key": APP_PREFERENCES_META_KEY,
+                    "value": "{not valid json",
+                    "updated_at": 10001,
+                    "deleted_at": null
+                }),
+                10001,
+            ),
+            mk_op(
+                "op-prefs-oob-focus",
+                "dev-peer",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({
+                    "key": APP_PREFERENCES_META_KEY,
+                    "value": serde_json::to_string(&json!({ "default_focus_minutes": 999 })).unwrap(),
+                    "updated_at": 10002,
+                    "deleted_at": null
+                }),
+                10002,
+            ),
+            mk_op(
+                "op-prefs-bad-hhmm",
+                "dev-peer",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({
+                    "key": APP_PREFERENCES_META_KEY,
+                    "value": serde_json::to_string(&json!({ "default_all_day_reminder_time": "25:00" })).unwrap(),
+                    "updated_at": 10003,
+                    "deleted_at": null
+                }),
+                10003,
+            ),
+            mk_op(
+                "op-prefs-tombstone-poison",
+                "dev-peer",
+                "app_meta",
+                APP_PREFERENCES_META_KEY,
+                json!({
+                    "key": APP_PREFERENCES_META_KEY,
+                    "value": "{corrupt",
+                    "updated_at": 10004,
+                    "deleted_at": 10004
+                }),
+                10004,
+            ),
+        ];
+        let bad_rep = SyncEngine::apply_remote_ops(&db, &bad_ops).unwrap();
+        assert_eq!(bad_rep.applied, 0);
+        assert_eq!(bad_rep.rejected_ops, 5);
+        assert_eq!(SettingsRepo::load_preferences(&db).unwrap(), initial);
+
+        // Downstream callers (task creation and reminder polling) stay completely healthy.
+        let _task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "All day unaffected".into(),
+                is_all_day: true,
+                start_date: Some("2026-12-30".into()),
+                reminders: vec![crate::TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: None,
+                    mode: crate::ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cal = HolidayCalendar::bundled();
+        let _ = ReminderScheduler::poll_due(&db, &cal, 0, 60_000, "Asia/Shanghai").unwrap();
+
+        // A valid remote app_preferences update applies cleanly, and a clean tombstone works too.
+        let valid_prefs = AppPreferences {
+            default_focus_minutes: 45,
+            default_all_day_reminder_time: "07:30".into(),
+            ..AppPreferences::default()
+        };
+        let valid_op = mk_op(
+            "op-prefs-valid",
+            "dev-peer",
+            "app_meta",
+            APP_PREFERENCES_META_KEY,
+            json!({
+                "key": APP_PREFERENCES_META_KEY,
+                "value": serde_json::to_string(&valid_prefs).unwrap(),
+                "updated_at": i64::MAX - 10,
+                "deleted_at": null
+            }),
+            i64::MAX - 10,
+        );
+        let good_rep = SyncEngine::apply_remote_ops(&db, &[valid_op]).unwrap();
+        assert_eq!(good_rep.applied, 1);
+        assert_eq!(good_rep.rejected_ops, 0);
+        assert_eq!(SettingsRepo::load_preferences(&db).unwrap(), valid_prefs);
+
+        let tombstone_op = mk_op(
+            "op-prefs-clean-tombstone",
+            "dev-peer",
+            "app_meta",
+            APP_PREFERENCES_META_KEY,
+            json!({ "deleted_at": i64::MAX - 5 }),
+            i64::MAX - 5,
+        );
+        let tomb_rep = SyncEngine::apply_remote_ops(&db, &[tombstone_op]).unwrap();
+        assert_eq!(tomb_rep.applied, 1);
+        assert_eq!(tomb_rep.rejected_ops, 0);
+        assert_eq!(
+            SettingsRepo::load_preferences(&db).unwrap(),
+            AppPreferences::default()
+        );
     }
 }

@@ -55,6 +55,19 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tv_alarm_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="4"
+            android:text=""
+            android:textColor="#CCE2E8F0"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/tv_alarm_hint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -71,11 +84,23 @@
             android:layout_marginTop="24dp"
             android:background="@drawable/bg_pill_accent"
             android:stateListAnimator="@null"
-            android:text="开始专注"
+            android:text="开始专注（25 分钟）"
             android:textAllCaps="false"
             android:textColor="#FFFFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btn_start_icebreaker"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_pill_glass"
+            android:stateListAnimator="@null"
+            android:text="先试 5 分钟破冰"
+            android:textAllCaps="false"
+            android:textColor="#FFF8FAFC"
+            android:textSize="14sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -111,6 +136,7 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/tv_snooze_header"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
@@ -120,69 +146,10 @@
             android:textSize="12sp" />
 
         <LinearLayout
+            android:id="@+id/ll_snooze_container"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btn_snooze_10"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_glass"
-                android:stateListAnimator="@null"
-                android:text="10 分钟"
-                android:textAllCaps="false"
-                android:textColor="#FFF8FAFC"
-                android:textSize="13sp" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btn_snooze_20"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_glass"
-                android:stateListAnimator="@null"
-                android:text="20 分钟"
-                android:textAllCaps="false"
-                android:textColor="#FFF8FAFC"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btn_snooze_30"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_glass"
-                android:stateListAnimator="@null"
-                android:text="30 分钟"
-                android:textAllCaps="false"
-                android:textColor="#FFF8FAFC"
-                android:textSize="13sp" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btn_snooze_60"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_glass"
-                android:stateListAnimator="@null"
-                android:text="60 分钟"
-                android:textAllCaps="false"
-                android:textColor="#FFF8FAFC"
-                android:textSize="13sp" />
-        </LinearLayout>
+            android:orientation="vertical" />
     </LinearLayout>
 </FrameLayout>

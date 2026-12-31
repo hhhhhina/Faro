@@ -22,6 +22,7 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 AlarmScheduler.ensureChannels(appCtx)
                 AlarmScheduler.rescheduleAll(appCtx)
+                CalendarSyncManager.syncNow(appCtx)
                 WidgetRefresh.refreshAll(appCtx)
                 // Android 15 (API 35+) forbids launching dataSync FGS from BOOT_COMPLETED / MY_PACKAGE_REPLACED.
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {

@@ -7,11 +7,12 @@ pub mod api {
     use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
     use chrono_tz::Tz;
     use dida_core::{
-        parse_quick_capture, CreateTaskInput, DeviceReminderPolicy, DeviceReminderPolicyRepo,
-        DiagnoseAction, DidaDb, DidaError, DueReminder, EconomyRepo, FocusMode, FocusRepo,
-        HabitRepo, HolidayCalendar, LanClientConfigRepo, LanSyncClient, OccurrenceStatus,
-        PlanningEngine, RecurrenceEngine, ReminderMode, ReminderScheduler, Result, TaskFilter,
-        TaskRepo, TaskView, VaultCrypto, DEFAULT_MIN_PERSIST_SEC,
+        parse_quick_capture, render_reminder_text, CreateTaskInput, DeviceReminderPolicy,
+        DeviceReminderPolicyRepo, DiagnoseAction, DidaDb, DidaError, DueReminder, EconomyRepo,
+        FocusMode, FocusRepo, HabitRepo, HolidayCalendar, LanClientConfigRepo, LanSyncClient,
+        OccurrenceStatus, PlanningEngine, RecurrenceEngine, ReminderMode, ReminderScheduler,
+        ReminderTemplateContext, Result, SettingsRepo, TaskFilter, TaskRepo, TaskStatus, TaskView,
+        VaultCrypto, DEFAULT_MIN_PERSIST_SEC,
     };
     use serde::Serialize;
     use serde_json::json;
@@ -19,6 +20,7 @@ pub mod api {
     const MS_PER_MINUTE: i64 = 60_000;
     const MAX_WIDGET_TODAY_ITEMS: usize = 12;
     const MAX_CALENDAR_DAY_TITLES: usize = 3;
+    const MAX_CALENDAR_DESCRIPTION_CHARS: usize = 1000;
 
     struct DbCache {
         last: Option<(PathBuf, Arc<DidaDb>)>,
@@ -121,6 +123,111 @@ pub mod api {
         target_count: u32,
         completed: bool,
         current_streak: u32,
+    }
+
+    #[derive(Debug, Clone, Serialize)]
+    struct CalendarSyncEvent {
+        occ_key: String,
+        task_id: String,
+        occurrence_key: String,
+        title: String,
+        rendered_title: String,
+        rendered_body: String,
+        description: String,
+        start_ms: i64,
+        end_ms: i64,
+        is_all_day: bool,
+        timezone: String,
+        reminder_offsets_minutes: Vec<u32>,
+    }
+
+    fn parse_hhmm_strict(raw: &str) -> Option<NaiveTime> {
+        let bytes = raw.trim().as_bytes();
+        if bytes.len() != 5
+            || bytes[2] != b':'
+            || !bytes[0].is_ascii_digit()
+            || !bytes[1].is_ascii_digit()
+            || !bytes[3].is_ascii_digit()
+            || !bytes[4].is_ascii_digit()
+        {
+            return None;
+        }
+        let hour = u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0');
+        let min = u32::from(bytes[3] - b'0') * 10 + u32::from(bytes[4] - b'0');
+        NaiveTime::from_hms_opt(hour, min, 0)
+    }
+
+    fn build_calendar_description(
+        rendered_body: &str,
+        micro_step_0: Option<&str>,
+        notes_md: &str,
+    ) -> String {
+        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        for candidate in [
+            rendered_body.trim(),
+            micro_step_0.map(str::trim).unwrap_or(""),
+            notes_md.trim(),
+        ] {
+            if !candidate.is_empty() && !parts.contains(&candidate) {
+                parts.push(candidate);
+            }
+        }
+        parts
+            .join("\n\n")
+            .chars()
+            .take(MAX_CALENDAR_DESCRIPTION_CHARS)
+            .collect()
+    }
+
+    fn compute_calendar_reminder_offsets(
+        task: &dida_core::Task,
+        occ_start_date: NaiveDate,
+        start_ms: i64,
+        task_zone: Tz,
+        default_offset_minutes: u32,
+    ) -> Vec<u32> {
+        let active: Vec<_> = task
+            .reminders
+            .iter()
+            .filter(|r| r.deleted_at.is_none())
+            .collect();
+        if active.is_empty() {
+            return vec![default_offset_minutes];
+        }
+        let mut offsets = Vec::with_capacity(active.len());
+        for reminder in active {
+            let mins: u32 = if let Some(ref ft) = reminder.fixed_time {
+                if let Some(time) = parse_hhmm_strict(ft) {
+                    let fire_ms = resolve_local_dt_ms(occ_start_date, time, task_zone)
+                        .saturating_add(
+                            reminder
+                                .offset_minutes
+                                .unwrap_or(0)
+                                .saturating_mul(MS_PER_MINUTE),
+                        );
+                    if fire_ms < start_ms {
+                        let diff_min = (start_ms - fire_ms) / MS_PER_MINUTE;
+                        u32::try_from(diff_min.max(0)).unwrap_or(u32::MAX)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            } else if let Some(offset) = reminder.offset_minutes {
+                if offset < 0 {
+                    u32::try_from(offset.unsigned_abs()).unwrap_or(u32::MAX)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            offsets.push(mins);
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
     }
 
     fn ok_json<T: Serialize>(data: T) -> String {
@@ -258,28 +365,205 @@ pub mod api {
     pub fn list_upcoming_reminders(db_path: &str, horizon_ms: i64, tz: &str) -> String {
         wrap_json(|| {
             let db = open_cached_db(db_path)?;
-            let policy = DeviceReminderPolicyRepo::load(&db)?;
-            if policy == DeviceReminderPolicy::Silent {
-                return Ok(json!({
-                    "policy": policy_str(policy),
-                    "reminders": Vec::<DueReminder>::new(),
-                }));
-            }
-            let cal = HolidayCalendar::bundled();
-            let now_ms = Utc::now().timestamp_millis();
-            let mut reminders =
-                ReminderScheduler::list_upcoming(&db, &cal, now_ms, horizon_ms, tz)?;
-            if policy == DeviceReminderPolicy::SoftOnly {
-                for r in &mut reminders {
-                    if r.mode == ReminderMode::Strong || r.escalated_strong {
-                        r.mode = ReminderMode::Soft;
-                        r.escalated_strong = false;
+            let settings = SettingsRepo::load_device_reminder_settings(&db)?;
+            let prefs = SettingsRepo::load_preferences(&db)?;
+            let policy = settings.policy;
+            let reminders = if policy == DeviceReminderPolicy::Silent {
+                Vec::<DueReminder>::new()
+            } else {
+                let cal = HolidayCalendar::bundled();
+                let now_ms = Utc::now().timestamp_millis();
+                let mut list =
+                    ReminderScheduler::list_upcoming(&db, &cal, now_ms, horizon_ms, tz)?;
+                if policy == DeviceReminderPolicy::SoftOnly {
+                    for r in &mut list {
+                        if r.mode == ReminderMode::Strong || r.escalated_strong {
+                            r.mode = ReminderMode::Soft;
+                            r.escalated_strong = false;
+                        }
                     }
                 }
-            }
+                list
+            };
             Ok(json!({
                 "policy": policy_str(policy),
+                "android_local_alarm_enabled": settings.android_local_alarm_enabled,
+                "snooze_presets": prefs.reminder_snooze_presets,
+                "auto_escalate_on_snooze": prefs.reminder_auto_escalate_on_snooze,
+                "default_focus_minutes": prefs.default_focus_minutes,
+                "default_icebreaker_minutes": prefs.default_icebreaker_minutes,
+                "strong_sound_preset": settings.strong_sound_preset,
+                "custom_sound_file": settings.custom_sound_file,
+                "sound_volume": settings.sound_volume,
                 "reminders": reminders,
+            }))
+        })
+    }
+
+    pub fn get_device_reminder_settings_json(db_path: &str) -> String {
+        wrap_json(|| {
+            let db = open_cached_db(db_path)?;
+            SettingsRepo::load_device_reminder_settings(&db)
+        })
+    }
+
+    pub fn list_calendar_sync_events_json(db_path: &str, horizon_days: i64, tz: &str) -> String {
+        wrap_json(|| {
+            let zone = parse_tz(tz)?;
+            let db = open_cached_db(db_path)?;
+            let settings = SettingsRepo::load_device_reminder_settings(&db)?;
+            let effective_horizon: u32 = if horizon_days <= 0 {
+                settings.android_calendar_sync_horizon_days.clamp(7, 90)
+            } else {
+                u32::try_from(horizon_days.clamp(7, 90)).unwrap_or(90)
+            };
+
+            if !settings.android_calendar_sync_enabled {
+                return Ok(json!({
+                    "enabled": false,
+                    "calendar_id": settings.android_calendar_id,
+                    "sync_all_day": settings.android_calendar_sync_all_day,
+                    "horizon_days": effective_horizon,
+                    "events": [],
+                }));
+            }
+
+            let prefs = SettingsRepo::load_preferences(&db)?;
+
+            let today = Utc::now().with_timezone(&zone).date_naive();
+            let to_date = today + Duration::days(i64::from(effective_horizon));
+            let cal = HolidayCalendar::bundled();
+
+            let list_names: HashMap<String, String> = {
+                let conn = db.conn();
+                let mut stmt = conn.prepare("SELECT id, name FROM lists WHERE deleted_at IS NULL")?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows.into_iter().collect()
+            };
+
+            let tasks = TaskRepo::list(
+                &db,
+                TaskFilter {
+                    include_done: false,
+                    include_deleted: false,
+                    ..Default::default()
+                },
+            )?;
+
+            let mut events = Vec::new();
+            for task in tasks {
+                if task.status != TaskStatus::Todo || task.deleted_at.is_some() {
+                    continue;
+                }
+                if !settings.android_calendar_sync_all_day && task.is_all_day {
+                    continue;
+                }
+                if task.start_date.is_none() && task.start_at.is_none() {
+                    continue;
+                }
+
+                let task_zone = task
+                    .timezone
+                    .as_deref()
+                    .and_then(|s| s.parse::<Tz>().ok())
+                    .unwrap_or(zone);
+                let list_name = task
+                    .list_id
+                    .as_deref()
+                    .and_then(|id| list_names.get(id))
+                    .map(String::as_str);
+
+                let occs = RecurrenceEngine::project_occurrences(&db, &task, today, to_date, &cal)?;
+                for occ in occs {
+                    if occ.status != OccurrenceStatus::Todo {
+                        continue;
+                    }
+                    let (start_ms, end_ms, event_tz, time_label) = if task.is_all_day {
+                        let start_utc = occ
+                            .start_date
+                            .and_hms_opt(0, 0, 0)
+                            .expect("valid midnight")
+                            .and_utc()
+                            .timestamp_millis();
+                        let next_day = occ.start_date.succ_opt().unwrap_or(occ.start_date);
+                        let end_utc = next_day
+                            .and_hms_opt(0, 0, 0)
+                            .expect("valid midnight")
+                            .and_utc()
+                            .timestamp_millis();
+                        (start_utc, end_utc, "UTC".to_string(), String::new())
+                    } else {
+                        let Some(sa) = occ.start_at else {
+                            continue;
+                        };
+                        let ea = occ
+                            .end_at
+                            .filter(|&e| e > sa)
+                            .unwrap_or_else(|| sa.saturating_add(30 * MS_PER_MINUTE));
+                        let label = ms_to_local_dt(sa, task_zone)
+                            .map(|dt| dt.format("%H:%M").to_string())
+                            .unwrap_or_default();
+                        (sa, ea, task_zone.name().to_string(), label)
+                    };
+
+                    let date_label = occ.start_date.format("%Y-%m-%d").to_string();
+                    let (rendered_title, rendered_body) = render_reminder_text(
+                        &prefs,
+                        &ReminderTemplateContext {
+                            title: &task.title,
+                            time_label: &time_label,
+                            date_label: &date_label,
+                            list_name,
+                            priority: task.priority,
+                            resistance_level: task.resistance_level,
+                            micro_step_0: task.micro_step_0.as_deref(),
+                            reminder_message: task.reminder_message.as_deref(),
+                        },
+                    );
+                    let description = build_calendar_description(
+                        &rendered_body,
+                        task.micro_step_0.as_deref(),
+                        &task.notes_md,
+                    );
+                    let reminder_offsets_minutes = compute_calendar_reminder_offsets(
+                        &task,
+                        occ.start_date,
+                        start_ms,
+                        task_zone,
+                        settings.android_calendar_reminder_minutes,
+                    );
+                    let occ_key = format!("{}::{}", task.id, occ.occurrence_key);
+                    events.push(CalendarSyncEvent {
+                        occ_key,
+                        task_id: task.id.clone(),
+                        occurrence_key: occ.occurrence_key,
+                        title: task.title.clone(),
+                        rendered_title,
+                        rendered_body,
+                        description,
+                        start_ms,
+                        end_ms,
+                        is_all_day: task.is_all_day,
+                        timezone: event_tz,
+                        reminder_offsets_minutes,
+                    });
+                }
+            }
+
+            events.sort_by(|a, b| {
+                a.start_ms
+                    .cmp(&b.start_ms)
+                    .then_with(|| a.occ_key.cmp(&b.occ_key))
+            });
+
+            Ok(json!({
+                "enabled": settings.android_calendar_sync_enabled,
+                "calendar_id": settings.android_calendar_id,
+                "sync_all_day": settings.android_calendar_sync_all_day,
+                "horizon_days": effective_horizon,
+                "events": events,
             }))
         })
     }
@@ -432,6 +716,7 @@ pub mod api {
                 ));
             }
             let db = open_cached_db(db_path)?;
+            let prefs = SettingsRepo::load_preferences(&db)?;
             let now_ms = Utc::now().timestamp_millis();
             let resolved_task_id = if is_test || task_id.trim().is_empty() {
                 None
@@ -497,7 +782,10 @@ pub mod api {
             })?;
 
             notify_mutation();
-            Ok(json!({ "session": session }))
+            Ok(json!({
+                "session": session,
+                "target_minutes": prefs.default_focus_minutes,
+            }))
         })
     }
 
@@ -878,6 +1166,9 @@ pub mod api {
     pub fn start_icebreaker_5m(db_path: &str, task_id: &str, title: &str) -> String {
         wrap_json(|| {
             let db = open_cached_db(db_path)?;
+            let prefs = SettingsRepo::load_preferences(&db)?;
+            let target_minutes = prefs.default_icebreaker_minutes;
+            let fallback_title = format!("{target_minutes} 分钟破冰");
             let now_ms = Utc::now().timestamp_millis();
             let resolved_task_id = {
                 let t = task_id.trim();
@@ -894,9 +1185,9 @@ pub mod api {
                 } else if let Some(tid) = resolved_task_id {
                     TaskRepo::get(&db, tid)
                         .map(|t| t.title)
-                        .unwrap_or_else(|_| "5 分钟破冰".to_string())
+                        .unwrap_or_else(|_| fallback_title.clone())
                 } else {
-                    "5 分钟破冰".to_string()
+                    fallback_title
                 }
             };
 
@@ -937,7 +1228,7 @@ pub mod api {
             notify_mutation();
             Ok(json!({
                 "session": session,
-                "target_minutes": 5,
+                "target_minutes": target_minutes,
             }))
         })
     }
@@ -1367,6 +1658,33 @@ pub mod android_jni {
             let db_path = get_str(env, &db_path, "dbPath")?;
             let today_date = get_str(env, &today_date, "todayDate")?;
             Ok(api::get_wip_status(&db_path, &today_date))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeGetDeviceReminderSettingsJson<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            Ok(api::get_device_reminder_settings_json(&db_path))
+        })
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_didalike_app_DidaNativeBridge_nativeListCalendarSyncEventsJson<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        db_path: JString<'local>,
+        horizon_days: jlong,
+        tz: JString<'local>,
+    ) -> jstring {
+        return_json(&mut env, |env| {
+            let db_path = get_str(env, &db_path, "dbPath")?;
+            let tz = get_str(env, &tz, "tz")?;
+            Ok(api::list_calendar_sync_events_json(&db_path, horizon_days, &tz))
         })
     }
 }
@@ -2121,5 +2439,341 @@ mod tests {
         assert_eq!(wip_after["wip_open_count"], 3);
         assert_eq!(wip_after["wip_overloaded"], false);
         assert_eq!(wip_after["pending_hold_balance"], 0);
+    }
+
+    #[test]
+    fn ffi_device_reminder_settings_and_upcoming_metadata_roundtrip() {
+        use chrono::TimeZone;
+        use dida_core::{
+            AppPreferences, DeviceReminderPolicy, DeviceReminderSettings, ReminderSoundPreset,
+            SettingsRepo,
+        };
+
+        let tmp = TempDb::new();
+        parse_ok(&api::init(&tmp.path));
+        let db = DidaDb::open(std::path::Path::new(&tmp.path)).unwrap();
+        let tz = "Asia/Shanghai";
+
+        let prefs = AppPreferences {
+            reminder_title_template: "待办提醒 · {{任务名}}".into(),
+            reminder_body_template: "{{自定义语}}".into(),
+            reminder_snooze_presets: vec![5, 15, 45],
+            reminder_auto_escalate_on_snooze: false,
+            default_focus_minutes: 40,
+            default_icebreaker_minutes: 3,
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db, &prefs).unwrap();
+
+        let ops_before = sync_op_count(&db);
+        let settings = DeviceReminderSettings {
+            policy: DeviceReminderPolicy::All,
+            android_local_alarm_enabled: true,
+            android_calendar_sync_enabled: true,
+            android_calendar_id: Some(7),
+            android_calendar_reminder_minutes: 15,
+            android_calendar_sync_all_day: false,
+            android_calendar_sync_horizon_days: 45,
+            strong_sound_preset: ReminderSoundPreset::Custom,
+            custom_sound_file: Some("alarm.mp3".into()),
+            sound_volume: 0.65,
+            ..DeviceReminderSettings::default()
+        };
+        SettingsRepo::save_device_reminder_settings(&db, &settings).unwrap();
+        assert_eq!(sync_op_count(&db), ops_before);
+
+        let loaded = parse_ok(&api::get_device_reminder_settings_json(&tmp.path));
+        assert_eq!(loaded["policy"], "all");
+        assert_eq!(loaded["android_local_alarm_enabled"], true);
+        assert_eq!(loaded["android_calendar_sync_enabled"], true);
+        assert_eq!(loaded["android_calendar_id"], 7);
+        assert_eq!(loaded["android_calendar_reminder_minutes"], 15);
+        assert_eq!(loaded["android_calendar_sync_all_day"], false);
+        assert_eq!(loaded["android_calendar_sync_horizon_days"], 45);
+        assert_eq!(loaded["strong_sound_preset"], "custom");
+        assert_eq!(loaded["custom_sound_file"], "alarm.mp3");
+        assert!((loaded["sound_volume"].as_f64().unwrap() - 0.65).abs() < 1e-6);
+
+        let now_ms = Utc::now().timestamp_millis();
+        let start_ms = now_ms + 30 * 60_000;
+        let start_date = Shanghai
+            .timestamp_millis_opt(start_ms)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string();
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "提交周报".into(),
+                start_date: Some(start_date.clone()),
+                start_at: Some(start_ms),
+                end_at: Some(start_ms + 30 * 60_000),
+                timezone: Some(tz.into()),
+                reminder_message: Some("先列出本周 3 条成果".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: Some(0),
+                    fixed_time: None,
+                    mode: ReminderMode::Strong,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let upcoming = parse_ok(&api::list_upcoming_reminders(&tmp.path, 3 * 3_600_000, tz));
+        assert_eq!(upcoming["policy"], "all");
+        assert_eq!(upcoming["android_local_alarm_enabled"], true);
+        assert_eq!(upcoming["snooze_presets"], serde_json::json!([5, 15, 45]));
+        assert_eq!(upcoming["auto_escalate_on_snooze"], false);
+        assert_eq!(upcoming["default_focus_minutes"], 40);
+        assert_eq!(upcoming["default_icebreaker_minutes"], 3);
+        assert_eq!(upcoming["strong_sound_preset"], "custom");
+        assert_eq!(upcoming["custom_sound_file"], "alarm.mp3");
+        assert!((upcoming["sound_volume"].as_f64().unwrap() - 0.65).abs() < 1e-6);
+        let rem = &upcoming["reminders"].as_array().unwrap()[0];
+        assert_eq!(rem["rendered_title"], "待办提醒 · 提交周报");
+        assert_eq!(rem["rendered_body"], "先列出本周 3 条成果");
+
+        // Dynamic focus / icebreaker durations read from AppPreferences.
+        let fire_key = format!("{}::{}::{}", task.id, start_date, task.reminders[0].id);
+        let focus = parse_ok(&api::start_focus_from_reminder(
+            &tmp.path,
+            &fire_key,
+            &task.id,
+            &start_date,
+            &task.reminders[0].id,
+            "提交周报",
+        ));
+        assert_eq!(focus["target_minutes"], 40);
+
+        let ice = parse_ok(&api::start_icebreaker_5m(&tmp.path, &task.id, "提交周报"));
+        assert_eq!(ice["target_minutes"], 3);
+
+        // Silent policy still returns top-level metadata with empty reminders.
+        parse_ok(&api::set_device_reminder_policy(&tmp.path, "silent"));
+        let silent = parse_ok(&api::list_upcoming_reminders(&tmp.path, 3 * 3_600_000, tz));
+        assert_eq!(silent["policy"], "silent");
+        assert!(silent["reminders"].as_array().unwrap().is_empty());
+        assert_eq!(silent["default_focus_minutes"], 40);
+        assert_eq!(silent["default_icebreaker_minutes"], 3);
+        assert_eq!(silent["strong_sound_preset"], "custom");
+    }
+
+    #[test]
+    fn ffi_list_calendar_sync_events_projects_dated_tasks_with_reminder_offsets_and_respects_all_day_flag()
+    {
+        use chrono::{Datelike, TimeZone};
+        use dida_core::{DeviceReminderSettings, SettingsRepo};
+
+        let tmp = TempDb::new();
+        parse_ok(&api::init(&tmp.path));
+        let db = DidaDb::open(std::path::Path::new(&tmp.path)).unwrap();
+        let tz = "Asia/Shanghai";
+
+        let settings = DeviceReminderSettings {
+            android_local_alarm_enabled: false,
+            android_calendar_sync_enabled: true,
+            android_calendar_id: Some(42),
+            android_calendar_reminder_minutes: 12,
+            android_calendar_sync_all_day: true,
+            android_calendar_sync_horizon_days: 14,
+            ..DeviceReminderSettings::default()
+        };
+        SettingsRepo::save_device_reminder_settings(&db, &settings).unwrap();
+
+        let upcoming = parse_ok(&api::list_upcoming_reminders(&tmp.path, 3_600_000, tz));
+        assert_eq!(upcoming["android_local_alarm_enabled"], false);
+
+        let today = Utc::now().with_timezone(&Shanghai).date_naive();
+        let tomorrow = today + Duration::days(1);
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let tomorrow_str = tomorrow.format("%Y-%m-%d").to_string();
+        let timed_start = Shanghai
+            .with_ymd_and_hms(tomorrow.year(), tomorrow.month(), tomorrow.day(), 10, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+
+        // 1. Timed task with offset reminders (-30, -10, dup -10) and description pieces.
+        let t_offsets = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "项目评审".into(),
+                start_date: Some(tomorrow_str.clone()),
+                start_at: Some(timed_start),
+                end_at: None, // should fallback to +30 min
+                timezone: Some(tz.into()),
+                reminder_message: Some("带好演示文档".into()),
+                micro_step_0: Some("打开 PPT".into()),
+                notes_md: "详细议程备注".into(),
+                reminders: vec![
+                    TaskReminderInput {
+                        offset_minutes: Some(-30),
+                        fixed_time: None,
+                        mode: ReminderMode::Soft,
+                    },
+                    TaskReminderInput {
+                        offset_minutes: Some(-10),
+                        fixed_time: None,
+                        mode: ReminderMode::Strong,
+                    },
+                    TaskReminderInput {
+                        offset_minutes: Some(-10),
+                        fixed_time: None,
+                        mode: ReminderMode::Soft,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 2. Timed task with no reminders -> default [12].
+        let t_default_rem = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "无提醒会议".into(),
+                start_date: Some(tomorrow_str.clone()),
+                start_at: Some(timed_start + 2 * 3_600_000),
+                end_at: Some(timed_start + 3 * 3_600_000),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 3. Timed task with fixed-time reminder 09:30 before 10:00 -> [30].
+        let t_fixed = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "固定时刻任务".into(),
+                start_date: Some(tomorrow_str.clone()),
+                start_at: Some(timed_start),
+                end_at: Some(timed_start + 45 * 60_000),
+                timezone: Some(tz.into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: Some("09:30".into()),
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 4. All-day task -> UTC midnight bounds.
+        let t_all_day = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "交房租".into(),
+                is_all_day: true,
+                start_date: Some(tomorrow_str.clone()),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 5. Completed, deleted, and undated tasks -> excluded.
+        let t_done = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "已完成任务".into(),
+                is_all_day: true,
+                start_date: Some(today_str.clone()),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::complete(&db, &t_done.id).unwrap();
+
+        let t_deleted = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "已删除任务".into(),
+                is_all_day: true,
+                start_date: Some(today_str.clone()),
+                timezone: Some(tz.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        TaskRepo::soft_delete(&db, &t_deleted.id).unwrap();
+
+        TaskRepo::create(&db, CreateTaskInput::title("无日期任务")).unwrap();
+
+        // Call with horizon_days <= 0 to use settings.android_calendar_sync_horizon_days (14).
+        let payload = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 0, tz));
+        assert_eq!(payload["enabled"], true);
+        assert_eq!(payload["calendar_id"], 42);
+        assert_eq!(payload["sync_all_day"], true);
+        assert_eq!(payload["horizon_days"], 14);
+
+        let events = payload["events"].as_array().unwrap();
+        assert_eq!(events.len(), 4);
+        assert!(!events
+            .iter()
+            .any(|e| e["task_id"] == t_done.id || e["task_id"] == t_deleted.id));
+
+        let ev_offsets = events.iter().find(|e| e["task_id"] == t_offsets.id).unwrap();
+        assert_eq!(ev_offsets["occ_key"], format!("{}::{}", t_offsets.id, tomorrow_str));
+        assert_eq!(ev_offsets["start_ms"], timed_start);
+        assert_eq!(ev_offsets["end_ms"], timed_start + 30 * 60_000);
+        assert_eq!(ev_offsets["is_all_day"], false);
+        assert_eq!(ev_offsets["reminder_offsets_minutes"], serde_json::json!([10, 30]));
+        let desc = ev_offsets["description"].as_str().unwrap();
+        assert!(desc.contains("带好演示文档"));
+        assert!(desc.contains("打开 PPT"));
+        assert!(desc.contains("详细议程备注"));
+
+        let ev_default = events
+            .iter()
+            .find(|e| e["task_id"] == t_default_rem.id)
+            .unwrap();
+        assert_eq!(ev_default["reminder_offsets_minutes"], serde_json::json!([12]));
+
+        let ev_fixed = events.iter().find(|e| e["task_id"] == t_fixed.id).unwrap();
+        assert_eq!(ev_fixed["reminder_offsets_minutes"], serde_json::json!([30]));
+
+        let ev_all_day = events.iter().find(|e| e["task_id"] == t_all_day.id).unwrap();
+        let expected_utc_start = tomorrow.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
+        let expected_utc_end = (tomorrow + Duration::days(1))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(ev_all_day["is_all_day"], true);
+        assert_eq!(ev_all_day["timezone"], "UTC");
+        assert_eq!(ev_all_day["start_ms"], expected_utc_start);
+        assert_eq!(ev_all_day["end_ms"], expected_utc_end);
+        assert_eq!(ev_all_day["reminder_offsets_minutes"], serde_json::json!([12]));
+
+        // Toggle android_calendar_sync_all_day = false and pass horizon_days = 5 (clamps to 7).
+        let mut no_all_day = settings.clone();
+        no_all_day.android_calendar_sync_all_day = false;
+        SettingsRepo::save_device_reminder_settings(&db, &no_all_day).unwrap();
+        let payload2 = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 5, tz));
+        assert_eq!(payload2["sync_all_day"], false);
+        assert_eq!(payload2["horizon_days"], 7);
+        let events2 = payload2["events"].as_array().unwrap();
+        assert_eq!(events2.len(), 3);
+        assert!(!events2.iter().any(|e| e["is_all_day"] == true));
+
+        // Upper clamp to 90.
+        let payload_hi = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 120, tz));
+        assert_eq!(payload_hi["horizon_days"], 90);
+
+        // Short-circuit to empty events when android_calendar_sync_enabled is false.
+        let mut disabled = no_all_day;
+        disabled.android_calendar_sync_enabled = false;
+        SettingsRepo::save_device_reminder_settings(&db, &disabled).unwrap();
+        let payload_off = parse_ok(&api::list_calendar_sync_events_json(&tmp.path, 0, tz));
+        assert_eq!(payload_off["enabled"], false);
+        assert_eq!(payload_off["calendar_id"], 42);
+        assert_eq!(payload_off["sync_all_day"], false);
+        assert_eq!(payload_off["horizon_days"], 14);
+        assert_eq!(payload_off["events"].as_array().unwrap().len(), 0);
     }
 }

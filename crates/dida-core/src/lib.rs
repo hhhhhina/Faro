@@ -13,6 +13,7 @@ pub mod planning;
 pub mod recurrence;
 pub mod reminders;
 pub mod repo;
+pub mod settings;
 pub mod sync;
 pub mod theme;
 
@@ -33,9 +34,13 @@ pub use io::{
     BackupRestoreMode, BackupRestoreSummary, ImportPreview, ImportResult,
 };
 pub use ipc_protocol::{
-    execute_ipc_command, CliEnvelope, IpcCommand, IpcExecOutcome, IpcExecRequest,
+    execute_ipc_command, execute_ipc_command_with_host, CliEnvelope, IpcCommand, IpcExecOutcome,
+    IpcExecRequest,
 };
-pub use mcp::handle_mcp_request;
+pub use mcp::{
+    handle_mcp_request, handle_mcp_request_with_meta, McpDispatchOutcome, McpHostOps,
+    NoopMcpHostOps,
+};
 pub use memory::{
     AgentMemory, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus, BriefTaskItem, FocusBrief,
     McpAccessConfig, McpPublicConfig, McpScope, MemoryRepo, ObjectiveFacts,
@@ -63,6 +68,12 @@ pub use repo::{
     CreateHabitInput, FocusMode, FocusRepo, FocusSession, FocusStats, Habit, HabitFrequency,
     HabitRepo, HabitSection, HabitStatusItem, ListRepo, TaskFocusStat, TaskRepo, UpdateHabitInput,
     DEFAULT_MIN_PERSIST_SEC,
+};
+pub use settings::{
+    render_reminder_text, AnimationLevel, AppPreferences, CalendarDefaultMode, DeskCalendarMode,
+    DeviceReminderSettings, ReminderSoundPreset, ReminderTemplateContext, SettingsRepo,
+    APP_PREFERENCES_META_KEY, DESKTOP_EXE_PATH_META_KEY, DEVICE_REMINDER_SETTINGS_META_KEY,
+    MAX_CUSTOM_SOUND_BYTES, MAX_REMINDER_MESSAGE_CHARS,
 };
 pub use sync::{
     constant_time_eq, derive_pairing_key, discover_lan_hosts, generate_random_hex,

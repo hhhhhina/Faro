@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  Bell,
   ChevronLeft,
   ChevronRight,
+  Clock,
   MoonStar,
   Sparkles,
   Timer,
@@ -12,10 +14,18 @@ import {
   api,
   onDataChanged,
   type CalendarRangeData,
+  type Priority,
+  type ReminderMode,
   type Task,
 } from "../../lib/api";
-import { useAppStore } from "../../stores/appStore";
-import { DeskCalendarFlip, SPRING_SNAPPY } from "../MotionPrimitives";
+import { useAppStore, type CalendarMode } from "../../stores/appStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import {
+  DeskCalendarFlip,
+  resolveMotionProfile,
+  SPRING_SNAPPY,
+} from "../MotionPrimitives";
+import { PriorityPicker } from "../PriorityPicker";
 import { HabitStrip } from "./HabitStrip";
 import { MonthGrid } from "./MonthGrid";
 import { WeekTimeline } from "./WeekTimeline";
@@ -25,11 +35,33 @@ import {
   formatDateStr,
   formatDayShort,
   formatMonthTitle,
+  formatTimeHHMM,
   getMonthGridDates,
   getWeekDates,
 } from "./layout";
 
-export type CalendarMode = "day" | "week" | "month";
+export type { CalendarMode };
+
+type QuickReminderOption = "none" | "soft" | "strong";
+
+interface TimeblockDraft {
+  startAt: number;
+  endAt: number;
+  startDate: string;
+  title: string;
+  priority: Priority;
+  reminder: QuickReminderOption;
+  submitting: boolean;
+}
+
+const QUICK_REMINDER_OPTIONS: ReadonlyArray<{
+  value: QuickReminderOption;
+  label: string;
+}> = [
+  { value: "none", label: "无提醒" },
+  { value: "soft", label: "准时轻提醒" },
+  { value: "strong", label: "准时强提醒" },
+];
 
 export interface CalendarViewProps {
   initialMode?: CalendarMode;
@@ -57,7 +89,7 @@ const MODE_ORDER: Record<CalendarMode, number> = {
 };
 
 export function CalendarView({
-  initialMode = "week",
+  initialMode,
   initialDate,
   refreshSignal,
 }: CalendarViewProps = {}) {
@@ -65,21 +97,51 @@ export function CalendarView({
   const timezone = useAppStore((s) => s.timezone);
   const storeDataVersion = useAppStore((s) => s.dataVersion);
   const selectTask = useAppStore((s) => s.selectTask);
+  const animationLevel = usePreferencesStore((s) => s.preferences.animation_level);
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const motionProfile = resolveMotionProfile(animationLevel, prefersReducedMotion);
   const effectiveSignal = refreshSignal ?? storeDataVersion;
 
-  const [mode, setMode] = useState<CalendarMode>(initialMode);
+  const [mode, setMode] = useState<CalendarMode>(
+    () =>
+      initialMode ??
+      usePreferencesStore.getState().preferences.calendar_default_mode ??
+      "week",
+  );
   const [anchorDate, setAnchorDate] = useState<string>(initialDate ?? todayDate);
   const [flipDirection, setFlipDirection] = useState<-1 | 1>(1);
+  const modeRef = useRef<CalendarMode>(mode);
+  modeRef.current = mode;
 
   useEffect(() => {
     if (initialDate) {
       setAnchorDate(initialDate);
     }
-  }, [initialDate]);
+    if (initialMode) {
+      const prev = modeRef.current;
+      if (prev !== initialMode) {
+        setFlipDirection(MODE_ORDER[initialMode] < MODE_ORDER[prev] ? -1 : 1);
+        if (initialMode !== "month") {
+          setSelectedMonthDate(null);
+        }
+        setMode(initialMode);
+      }
+    }
+  }, [initialDate, initialMode]);
+
   const [selectedMonthDate, setSelectedMonthDate] = useState<string | null>(null);
   const [showActual, setShowActual] = useState(false);
   const [showHabitStrip, setShowHabitStrip] = useState(false);
-  const [showLunar, setShowLunar] = useState(true);
+  const [showLunar, setShowLunar] = useState<boolean>(
+    () => usePreferencesStore.getState().preferences.calendar_show_lunar,
+  );
+  const [timeblockDraft, setTimeblockDraft] = useState<TimeblockDraft | null>(null);
+  const timeblockInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!timeblockDraft) return;
+    timeblockInputRef.current?.focus();
+  }, [timeblockDraft?.startAt, timeblockDraft?.endAt, Boolean(timeblockDraft)]);
 
   const [calendarData, setCalendarData] = useState<CalendarRangeData>(EMPTY_CALENDAR_DATA);
   const [taskList, setTaskList] = useState<Task[]>([]);
@@ -233,7 +295,7 @@ export function CalendarView({
   );
 
   const handleCreateTimeblock = useCallback(
-    async ({
+    ({
       startAt,
       endAt,
       startDate,
@@ -242,16 +304,46 @@ export function CalendarView({
       endAt: number;
       startDate: string;
     }) => {
+      setTimeblockDraft({
+        startAt,
+        endAt,
+        startDate,
+        title: "",
+        priority: "none",
+        reminder: "none",
+        submitting: false,
+      });
+    },
+    [],
+  );
+
+  const handleSubmitTimeblockDraft = useCallback(
+    async (e?: FormEvent) => {
+      e?.preventDefault();
+      if (!timeblockDraft || timeblockDraft.submitting) return;
+      const cleanTitle = timeblockDraft.title.trim();
+      if (!cleanTitle) return;
+
+      const draft = timeblockDraft;
+      setTimeblockDraft((prev) => (prev ? { ...prev, submitting: true } : prev));
       try {
         const endDate =
-          endAt > startAt ? formatDateStr(new Date(endAt - 1)) : startDate;
+          draft.endAt > draft.startAt
+            ? formatDateStr(new Date(draft.endAt - 1))
+            : draft.startDate;
+        const reminders =
+          draft.reminder === "none"
+            ? []
+            : [{ offset_minutes: 0, mode: draft.reminder as ReminderMode }];
         const created = await api.taskCreate({
-          title: "新时间块",
+          title: cleanTitle,
           is_all_day: false,
-          start_date: startDate,
+          start_date: draft.startDate,
           end_date: endDate,
-          start_at: startAt,
-          end_at: endAt,
+          start_at: draft.startAt,
+          end_at: draft.endAt,
+          priority: draft.priority,
+          reminders,
           timezone,
         });
         setTaskList((prev) =>
@@ -259,12 +351,14 @@ export function CalendarView({
         );
         selectTask(created.id, created);
         useAppStore.getState().bumpDataVersion();
+        setTimeblockDraft(null);
         await loadRange();
       } catch (err) {
+        setTimeblockDraft((prev) => (prev ? { ...prev, submitting: false } : prev));
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [timezone, selectTask, loadRange],
+    [timeblockDraft, timezone, selectTask, loadRange],
   );
 
   const handleMoveOrResizeBlock = useCallback(
@@ -563,10 +657,12 @@ export function CalendarView({
       )}
 
       {/* Main calendar canvas with desk-calendar page flip */}
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         <DeskCalendarFlip
           flipKey={`${mode}:${rangeFrom}`}
           direction={flipDirection}
+          variant={mode === "month" ? "month" : "day"}
+          animationLevel={animationLevel}
           className="h-full w-full"
         >
           {mode === "month" ? (
@@ -598,6 +694,165 @@ export function CalendarView({
             />
           )}
         </DeskCalendarFlip>
+
+        {/* Inline glass popover for creating dragged timeblocks */}
+        <AnimatePresence>
+          {timeblockDraft && (
+            <motion.form
+              key="timeblock-create-popover"
+              data-testid="timeblock-create-popover"
+              role="dialog"
+              aria-label="新建时间块"
+              onSubmit={(e) => void handleSubmitTimeblockDraft(e)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setTimeblockDraft(null);
+                }
+              }}
+              initial={
+                motionProfile.effectiveLevel === "minimal"
+                  ? { opacity: 0 }
+                  : { opacity: 0, y: -8, scale: 0.96 }
+              }
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={
+                motionProfile.effectiveLevel === "minimal"
+                  ? { opacity: 0 }
+                  : { opacity: 0, y: -6, scale: 0.97 }
+              }
+              transition={
+                motionProfile.effectiveLevel === "minimal"
+                  ? { duration: motionProfile.exitDuration, ease: "easeOut" }
+                  : SPRING_SNAPPY
+              }
+              className="glass-drawer absolute top-12 right-4 z-30 w-80 max-w-[calc(100%-2rem)] rounded-[var(--radius-card)] border p-3.5"
+              style={{ borderColor: "var(--border-strong)" }}
+            >
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span
+                  className="text-xs font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  新建时间块
+                </span>
+                <button
+                  type="button"
+                  aria-label="关闭新建时间块弹窗"
+                  onClick={() => setTimeblockDraft(null)}
+                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div
+                className="mb-2.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.6875rem] font-medium tabular-nums"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <Clock size={11} />
+                <span>
+                  {timeblockDraft.startDate} · {formatTimeHHMM(timeblockDraft.startAt)} –{" "}
+                  {formatTimeHHMM(timeblockDraft.endAt)}
+                </span>
+              </div>
+
+              <input
+                ref={timeblockInputRef}
+                type="text"
+                autoFocus
+                value={timeblockDraft.title}
+                onChange={(e) =>
+                  setTimeblockDraft((prev) =>
+                    prev ? { ...prev, title: e.target.value } : prev,
+                  )
+                }
+                placeholder="输入时间块标题，按 Enter 创建..."
+                className="mb-2.5 w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-[var(--accent)]"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+              />
+
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <PriorityPicker
+                  value={timeblockDraft.priority}
+                  onChange={(priority) =>
+                    setTimeblockDraft((prev) =>
+                      prev ? { ...prev, priority } : prev,
+                    )
+                  }
+                />
+
+                <div
+                  role="group"
+                  aria-label="提醒设置"
+                  className="flex items-center gap-0.5 rounded-lg border p-0.5"
+                  style={{
+                    backgroundColor: "var(--bg-hover)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <Bell
+                    size={11}
+                    className="mx-1 shrink-0"
+                    style={{ color: "var(--text-tertiary)" }}
+                    aria-hidden="true"
+                  />
+                  {QUICK_REMINDER_OPTIONS.map((opt) => {
+                    const active = timeblockDraft.reminder === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setTimeblockDraft((prev) =>
+                            prev ? { ...prev, reminder: opt.value } : prev,
+                          )
+                        }
+                        className="dida-transition rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                        style={{
+                          backgroundColor: active
+                            ? "var(--accent)"
+                            : "transparent",
+                          color: active ? "#fff" : "var(--text-secondary)",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTimeblockDraft(null)}
+                  className="dida-transition rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!timeblockDraft.title.trim() || timeblockDraft.submitting}
+                  className="dida-transition rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  创建
+                </button>
+              </div>
+            </motion.form>
+          )}
+        </AnimatePresence>
       </div>
     </section>
   );

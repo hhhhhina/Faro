@@ -12,6 +12,8 @@ use crate::models::{CreateTaskInput, TaskStatus, UpdateTaskInput};
 use crate::planning::conflicts::{detect_conflicts_with_conn, ms_to_local_date, parse_tz};
 use crate::recurrence::{HolidayCalendar, RecurrenceEngine};
 use crate::repo::TaskRepo;
+use crate::settings::{AppPreferences, DeviceReminderSettings, SettingsRepo};
+use crate::theme::{LocalAppearanceConfig, ThemeConfig, ThemeRepo};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -66,12 +68,31 @@ pub struct BatchUndoEntry {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct SettingsBeforeSnap {
+    #[serde(default)]
+    theme: Option<ThemeConfig>,
+    #[serde(default)]
+    local_appearance: Option<LocalAppearanceConfig>,
+    #[serde(default)]
+    preferences: Option<AppPreferences>,
+    #[serde(default)]
+    reminder_settings: Option<DeviceReminderSettings>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct BatchSnapshot {
+    #[serde(default)]
     tasks: Vec<TaskRowSnap>,
+    #[serde(default)]
     tags: Vec<TagRowSnap>,
+    #[serde(default)]
     task_tags: Vec<TaskTagRowSnap>,
+    #[serde(default)]
     task_reminders: Vec<TaskReminderRowSnap>,
+    #[serde(default)]
     task_occurrences: Vec<TaskOccurrenceRowSnap>,
+    #[serde(default)]
+    settings_before: Option<SettingsBeforeSnap>,
 }
 
 fn default_snap_resistance_level() -> String {
@@ -116,6 +137,8 @@ struct TaskRowSnap {
     prep_draft_md: Option<String>,
     #[serde(default)]
     waiting_reason: Option<String>,
+    #[serde(default)]
+    reminder_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -687,6 +710,153 @@ pub fn execute_batch(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn record_settings_undo_batch(
+    db: &DidaDb,
+    source: &str,
+    summary: &str,
+    before_theme: Option<ThemeConfig>,
+    before_local: Option<LocalAppearanceConfig>,
+    before_prefs: Option<AppPreferences>,
+    before_reminders: Option<DeviceReminderSettings>,
+) -> Result<String> {
+    db.with_immediate_tx(|tx| {
+        record_settings_undo_batch_in_tx(
+            tx,
+            source,
+            summary,
+            before_theme,
+            before_local,
+            before_prefs,
+            before_reminders,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_settings_undo_batch_in_tx(
+    tx: &Transaction<'_>,
+    source: &str,
+    summary: &str,
+    before_theme: Option<ThemeConfig>,
+    before_local: Option<LocalAppearanceConfig>,
+    before_prefs: Option<AppPreferences>,
+    before_reminders: Option<DeviceReminderSettings>,
+) -> Result<String> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(DidaError::Validation("batch source cannot be empty".into()));
+    }
+    let before = BatchSnapshot {
+        settings_before: Some(SettingsBeforeSnap {
+            theme: before_theme,
+            local_appearance: before_local,
+            preferences: before_prefs,
+            reminder_settings: before_reminders,
+        }),
+        ..BatchSnapshot::default()
+    };
+    let after = BatchSnapshot::default();
+    let before_json = serde_json::to_string(&before)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize before snapshot: {e}")))?;
+    let after_json = serde_json::to_string(&after)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize after snapshot: {e}")))?;
+    let batch_id = Uuid::now_v7().to_string();
+    let now = Utc::now().timestamp_millis();
+    tx.execute(
+        "INSERT INTO batch_undo_logs (
+            batch_id, source, summary, before_json, after_json, undone_at, created_at, updated_at, deleted_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, NULL)",
+        params![batch_id, source, summary.trim(), before_json, after_json, now],
+    )?;
+    Ok(batch_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_create_task_with_subtasks(
+    db: &DidaDb,
+    parent_input: CreateTaskInput,
+    subtask_titles: Vec<String>,
+    source: &str,
+    summary: &str,
+    tz: &str,
+    cal: &HolidayCalendar,
+) -> Result<(String, String, Vec<String>)> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(DidaError::Validation("batch source cannot be empty".into()));
+    }
+    let _ = parse_tz(tz)?;
+
+    let device_id = db.device_id().to_string();
+    let mut conn = db.conn();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let mut next_hlc_val = db.peek_next_hlc();
+    let mut last_used_hlc: Option<i64> = None;
+    let mut alloc_hlc = || {
+        let h = next_hlc_val;
+        next_hlc_val += 1;
+        last_used_hlc = Some(h);
+        h
+    };
+
+    let mut tracker = SnapshotTracker::default();
+    let mut record_create = |input: CreateTaskInput| -> Result<crate::models::Task> {
+        tracker.record_tags_by_names_before(&tx, &input.tags)?;
+        let raw_tags = input.tags.clone();
+        let task = TaskRepo::create_in_tx(&tx, &device_id, &mut alloc_hlc, input)?;
+        tracker.touched_task_ids.insert(task.id.clone());
+        tracker.before_tasks.entry(task.id.clone()).or_insert(None);
+        tracker.record_task_tags_after(&tx, &task.id)?;
+        tracker.record_reminders_after(&tx, &task.id)?;
+        tracker.record_tags_by_names_after(&tx, &raw_tags)?;
+        if !task.is_all_day {
+            if let (Some(s), Some(e)) = (task.start_at, task.end_at) {
+                if e > s {
+                    let _ = detect_conflicts_with_conn(&tx, s, e, Some(&task.id), tz, cal)?;
+                }
+            }
+        }
+        Ok(task)
+    };
+
+    let parent = record_create(parent_input)?;
+    let mut subtask_ids = Vec::with_capacity(subtask_titles.len());
+    for (idx, st) in subtask_titles.into_iter().enumerate() {
+        let sub = record_create(CreateTaskInput {
+            title: st,
+            parent_task_id: Some(parent.id.clone()),
+            list_id: parent.list_id.clone(),
+            timezone: Some(tz.to_string()),
+            sort_order: idx as i64,
+            ..Default::default()
+        })?;
+        subtask_ids.push(sub.id);
+    }
+
+    let (before_snap, after_snap) = tracker.finalize(&tx)?;
+    let before_json = serde_json::to_string(&before_snap)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize before snapshot: {e}")))?;
+    let after_json = serde_json::to_string(&after_snap)
+        .map_err(|e| DidaError::Validation(format!("failed to serialize after snapshot: {e}")))?;
+
+    let batch_id = Uuid::now_v7().to_string();
+    let now = Utc::now().timestamp_millis();
+    tx.execute(
+        "INSERT INTO batch_undo_logs (
+            batch_id, source, summary, before_json, after_json, undone_at, created_at, updated_at, deleted_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, NULL)",
+        params![batch_id, source, summary.trim(), before_json, after_json, now],
+    )?;
+
+    tx.commit()?;
+    if let Some(last) = last_used_hlc {
+        db.commit_hlc(last);
+    }
+    Ok((batch_id, parent.id, subtask_ids))
+}
+
 pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
     let now = Utc::now().timestamp_millis();
     let device_id = db.device_id().to_string();
@@ -755,7 +925,8 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             DidaError::Validation(format!("corrupt after_json in batch {resolved_id}: {e}"))
         })?;
 
-        let hlc = db.next_hlc();
+        let mut lazy_hlc: Option<i64> = None;
+        let mut alloc_hlc = || *lazy_hlc.get_or_insert_with(|| db.next_hlc());
         let mut restored_task_count = 0usize;
         let mut restored_occurrence_count = 0usize;
 
@@ -769,13 +940,14 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             if task_snap_semantically_eq(current.as_ref(), snap) {
                 continue;
             }
-            restore_task_snap(tx, &device_id, hlc, snap, now)?;
+            restore_task_snap(tx, &device_id, alloc_hlc(), snap, now)?;
             restored_task_count += 1;
         }
 
         // Soft-delete tasks newly created by the batch (skip if already deleted in the same batch)
         for snap in &after.tasks {
             if !before_task_ids.contains(snap.id.as_str()) && snap.deleted_at.is_none() {
+                let hlc = alloc_hlc();
                 tx.execute(
                     "UPDATE tasks SET status = 'deleted', deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
                     params![hlc, now, snap.id],
@@ -798,7 +970,7 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             if tag_snap_semantically_eq(current.as_ref(), snap) {
                 continue;
             }
-            restore_tag_snap(tx, &device_id, hlc, snap, now)?;
+            restore_tag_snap(tx, &device_id, alloc_hlc(), snap, now)?;
         }
 
         // 3. Restore pre-existing task_tags and soft-delete newly created task_tags
@@ -812,10 +984,11 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             if current.as_ref().map(|c| c.deleted_at) == Some(snap.deleted_at) {
                 continue;
             }
-            restore_task_tag_snap(tx, &device_id, hlc, snap, now)?;
+            restore_task_tag_snap(tx, &device_id, alloc_hlc(), snap, now)?;
         }
         for snap in &after.task_tags {
             if !before_tt_keys.contains(&(snap.task_id.as_str(), snap.tag_id.as_str())) {
+                let hlc = alloc_hlc();
                 tx.execute(
                     "UPDATE task_tags SET deleted_at = ?1, updated_at = ?2 WHERE task_id = ?3 AND tag_id = ?4",
                     params![hlc, now, snap.task_id, snap.tag_id],
@@ -847,6 +1020,7 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
                     |r| r.get(0),
                 )?;
                 if ref_count == 0 {
+                    let hlc = alloc_hlc();
                     tx.execute(
                         "UPDATE tags SET deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
                         params![hlc, now, snap.id],
@@ -869,10 +1043,11 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             if reminder_snap_semantically_eq(current.as_ref(), snap) {
                 continue;
             }
-            restore_reminder_snap(tx, &device_id, hlc, snap, now)?;
+            restore_reminder_snap(tx, &device_id, alloc_hlc(), snap, now)?;
         }
         for snap in &after.task_reminders {
             if !before_rem_ids.contains(snap.id.as_str()) {
+                let hlc = alloc_hlc();
                 tx.execute(
                     "UPDATE task_reminders SET deleted_at = ?1, updated_at = ?2 WHERE id = ?3",
                     params![hlc, now, snap.id],
@@ -897,11 +1072,12 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
             if occurrence_snap_semantically_eq(current.as_ref(), snap) {
                 continue;
             }
-            restore_occurrence_snap(tx, &device_id, hlc, snap, now)?;
+            restore_occurrence_snap(tx, &device_id, alloc_hlc(), snap, now)?;
             restored_occurrence_count += 1;
         }
         for snap in &after.task_occurrences {
             if !before_occ_keys.contains(&(snap.task_id.as_str(), snap.occurrence_key.as_str())) {
+                let hlc = alloc_hlc();
                 tx.execute(
                     "UPDATE task_occurrences SET deleted_at = ?1, updated_at = ?2 WHERE task_id = ?3 AND occurrence_key = ?4",
                     params![hlc, now, snap.task_id, snap.occurrence_key],
@@ -922,6 +1098,22 @@ pub fn undo_batch(db: &DidaDb, batch_id: Option<&str>) -> Result<UndoSummary> {
                     &patch,
                 )?;
                 restored_occurrence_count += 1;
+            }
+        }
+
+        // 7. Restore optional settings snapshots (synced emit sync_ops; local never do)
+        if let Some(settings) = before.settings_before {
+            if let Some(ref theme) = settings.theme {
+                ThemeRepo::save_theme_in_tx(tx, &device_id, alloc_hlc(), theme, now)?;
+            }
+            if let Some(ref local) = settings.local_appearance {
+                ThemeRepo::save_local_appearance_in_tx(tx, local, now)?;
+            }
+            if let Some(ref prefs) = settings.preferences {
+                SettingsRepo::save_preferences_in_tx(tx, &device_id, alloc_hlc(), prefs, now)?;
+            }
+            if let Some(ref rem) = settings.reminder_settings {
+                SettingsRepo::save_device_reminder_settings_in_tx(tx, rem, now)?;
             }
         }
 
@@ -996,6 +1188,7 @@ fn task_snap_semantically_eq(current: Option<&TaskRowSnap>, before: &TaskRowSnap
         && c.micro_step_0 == before.micro_step_0
         && c.prep_draft_md == before.prep_draft_md
         && c.waiting_reason == before.waiting_reason
+        && c.reminder_message == before.reminder_message
 }
 
 fn tag_snap_semantically_eq(current: Option<&TagRowSnap>, before: &TagRowSnap) -> bool {
@@ -1043,14 +1236,14 @@ fn restore_task_snap(
             start_at, end_at, timezone, recurrence_rule_json, sort_order,
             completed_at, created_at, updated_at, deleted_at,
             resistance_level, postpone_days, ice_broken, ice_broken_at,
-            micro_step_0, prep_draft_md, waiting_reason
+            micro_step_0, prep_draft_md, waiting_reason, reminder_message
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
             ?19, ?20, ?21, ?22,
             ?23, ?24, ?25, ?26,
-            ?27, ?28, ?29
+            ?27, ?28, ?29, ?30
         )
         ON CONFLICT(id) DO UPDATE SET
             parent_task_id = excluded.parent_task_id,
@@ -1079,7 +1272,8 @@ fn restore_task_snap(
             ice_broken_at = excluded.ice_broken_at,
             micro_step_0 = excluded.micro_step_0,
             prep_draft_md = excluded.prep_draft_md,
-            waiting_reason = excluded.waiting_reason",
+            waiting_reason = excluded.waiting_reason,
+            reminder_message = excluded.reminder_message",
         params![
             snap.id,
             snap.parent_task_id,
@@ -1110,6 +1304,7 @@ fn restore_task_snap(
             snap.micro_step_0,
             snap.prep_draft_md,
             snap.waiting_reason,
+            snap.reminder_message,
         ],
     )?;
     let patch = json!({
@@ -1141,6 +1336,7 @@ fn restore_task_snap(
         "micro_step_0": snap.micro_step_0,
         "prep_draft_md": snap.prep_draft_md,
         "waiting_reason": snap.waiting_reason,
+        "reminder_message": snap.reminder_message,
     })
     .to_string();
     DidaDb::record_sync_op(tx, device_id, hlc, "task", &snap.id, &patch)?;
@@ -1335,7 +1531,7 @@ fn fetch_task_snap(tx: &Transaction<'_>, id: &str) -> Result<Option<TaskRowSnap>
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
                 completed_at, created_at, updated_at, deleted_at,
                 resistance_level, postpone_days, ice_broken, ice_broken_at,
-                micro_step_0, prep_draft_md, waiting_reason
+                micro_step_0, prep_draft_md, waiting_reason, reminder_message
          FROM tasks WHERE id = ?1",
         [id],
         |r| {
@@ -1369,6 +1565,7 @@ fn fetch_task_snap(tx: &Transaction<'_>, id: &str) -> Result<Option<TaskRowSnap>
                 micro_step_0: r.get(26)?,
                 prep_draft_md: r.get(27)?,
                 waiting_reason: r.get(28)?,
+                reminder_message: r.get(29)?,
             })
         },
     )
@@ -1640,5 +1837,89 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, DidaError::Validation(_)));
         assert_eq!(TaskRepo::list(&db, TaskFilter::all()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn settings_undo_batch_restores_theme_prefs_and_local_settings() {
+        use crate::planning::PlanningEngine;
+        use crate::reminders::DeviceReminderPolicy;
+        use crate::settings::{AppPreferences, DeviceReminderSettings, SettingsRepo};
+        use crate::theme::{LocalAppearanceConfig, ThemeConfig, ThemeRepo};
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let before_theme = ThemeRepo::load_theme(&db).unwrap();
+        let before_local = ThemeRepo::load_local_appearance(&db).unwrap();
+        let before_prefs = SettingsRepo::load_preferences(&db).unwrap();
+        let before_rem = SettingsRepo::load_device_reminder_settings(&db).unwrap();
+
+        let batch_id = PlanningEngine::record_settings_undo_batch(
+            &db,
+            "mcp",
+            "adjust settings",
+            Some(before_theme.clone()),
+            Some(before_local.clone()),
+            Some(before_prefs.clone()),
+            Some(before_rem.clone()),
+        )
+        .unwrap();
+
+        ThemeRepo::save_theme(&db, &ThemeConfig::from_preset("obsidian-dark").unwrap()).unwrap();
+        ThemeRepo::save_local_appearance(
+            &db,
+            &LocalAppearanceConfig {
+                background_blur_px: 42.0,
+                ..LocalAppearanceConfig::default()
+            },
+        )
+        .unwrap();
+        SettingsRepo::save_preferences(
+            &db,
+            &AppPreferences {
+                default_focus_minutes: 50,
+                ..AppPreferences::default()
+            },
+        )
+        .unwrap();
+        SettingsRepo::save_device_reminder_settings(
+            &db,
+            &DeviceReminderSettings {
+                policy: DeviceReminderPolicy::Silent,
+                ..DeviceReminderSettings::default()
+            },
+        )
+        .unwrap();
+
+        let sync_before_undo: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+
+        undo_batch(&db, Some(&batch_id)).unwrap();
+        assert_eq!(ThemeRepo::load_theme(&db).unwrap(), before_theme);
+        assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), before_local);
+        assert_eq!(SettingsRepo::load_preferences(&db).unwrap(), before_prefs);
+        assert_eq!(
+            SettingsRepo::load_device_reminder_settings(&db).unwrap(),
+            before_rem
+        );
+
+        let sync_meta_ids: Vec<String> = {
+            let conn = db.conn();
+            let mut stmt = conn
+                .prepare("SELECT entity_id FROM sync_ops WHERE entity_type = 'app_meta'")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert!(!sync_meta_ids.iter().any(|id| id == "local_appearance_config"));
+        assert!(!sync_meta_ids.iter().any(|id| id == "device_reminder_settings"));
+        assert!(!sync_meta_ids.iter().any(|id| id == "device_reminder_policy"));
+        let sync_after_undo: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_after_undo, sync_before_undo + 2);
     }
 }

@@ -22,11 +22,57 @@ data class UpcomingReminder(
     val isAllDay: Boolean,
     val snoozeCount: Int,
     val escalatedStrong: Boolean,
+    val renderedTitle: String = "",
+    val renderedBody: String = "",
 )
 
 data class UpcomingResult(
     val policy: String,
     val reminders: List<UpcomingReminder>,
+    val androidLocalAlarmEnabled: Boolean = true,
+    val snoozePresets: List<Int> = listOf(10, 20, 30, 60),
+    val autoEscalateOnSnooze: Boolean = true,
+    val defaultFocusMinutes: Int = 25,
+    val defaultIcebreakerMinutes: Int = 5,
+    val strongSoundPreset: String = "alarm_pulse",
+    val customSoundFile: String? = null,
+    val soundVolume: Double = 0.8,
+)
+
+data class DeviceReminderSettingsSnapshot(
+    val policy: String,
+    val androidLocalAlarmEnabled: Boolean,
+    val androidCalendarSyncEnabled: Boolean,
+    val androidCalendarId: Long?,
+    val androidCalendarReminderMinutes: Int,
+    val androidCalendarSyncAllDay: Boolean,
+    val androidCalendarSyncHorizonDays: Int,
+    val strongSoundPreset: String,
+    val customSoundFile: String?,
+    val soundVolume: Double,
+)
+
+data class CalendarSyncEvent(
+    val occKey: String,
+    val taskId: String,
+    val occurrenceKey: String,
+    val title: String,
+    val renderedTitle: String,
+    val renderedBody: String,
+    val description: String,
+    val startMs: Long,
+    val endMs: Long,
+    val isAllDay: Boolean,
+    val timezone: String,
+    val reminderOffsetsMinutes: List<Int>,
+)
+
+data class CalendarSyncPayload(
+    val enabled: Boolean,
+    val calendarId: Long?,
+    val syncAllDay: Boolean,
+    val horizonDays: Int,
+    val events: List<CalendarSyncEvent>,
 )
 
 data class WidgetTaskItem(
@@ -170,7 +216,7 @@ object DidaNativeBridge {
         return fmt.format(Date())
     }
 
-    // All 20 JNI symbols matching crates/dida-ffi/src/lib.rs exactly.
+    // All 22 JNI symbols matching crates/dida-ffi/src/lib.rs exactly.
     @JvmStatic external fun nativeInit(dbPath: String): String
     @JvmStatic external fun nativeListUpcomingReminders(dbPath: String, horizonMs: Long, tz: String): String
     @JvmStatic external fun nativeMarkReminderFired(dbPath: String, fireKey: String, taskId: String, occKey: String, reminderId: String, firedAtMs: Long): String
@@ -191,6 +237,8 @@ object DidaNativeBridge {
     @JvmStatic external fun nativeStartIcebreaker5m(dbPath: String, taskId: String, title: String): String
     @JvmStatic external fun nativeDiagnoseTask(dbPath: String, taskId: String, action: String, detail: String): String
     @JvmStatic external fun nativeGetWipStatus(dbPath: String, todayDate: String): String
+    @JvmStatic external fun nativeGetDeviceReminderSettingsJson(dbPath: String): String
+    @JvmStatic external fun nativeListCalendarSyncEventsJson(dbPath: String, horizonDays: Long, tz: String): String
 
     private inline fun callJsonData(block: () -> String): JSONObject? {
         if (!ensureLoaded()) {
@@ -241,6 +289,27 @@ object DidaNativeBridge {
         val data = callJsonData { nativeListUpcomingReminders(dbPath, horizonMs, tz) }
             ?: return null
         val policy = data.optString("policy", "all")
+        val androidLocalAlarmEnabled = data.optBoolean("android_local_alarm_enabled", true)
+        val presetsArr = data.optJSONArray("snooze_presets")
+        val parsedPresets = mutableListOf<Int>()
+        if (presetsArr != null) {
+            for (i in 0 until presetsArr.length()) {
+                val mins = presetsArr.optInt(i, 0)
+                if (mins > 0 && mins !in parsedPresets) {
+                    parsedPresets.add(mins)
+                }
+            }
+        }
+        val snoozePresets = parsedPresets.take(6).ifEmpty { listOf(10, 20, 30, 60) }
+        val autoEscalateOnSnooze = data.optBoolean("auto_escalate_on_snooze", true)
+        val defaultFocusMinutes = data.optInt("default_focus_minutes", 25).coerceIn(5, 180)
+        val defaultIcebreakerMinutes = data.optInt("default_icebreaker_minutes", 5).coerceIn(1, 30)
+        val strongSoundPreset = data.optString("strong_sound_preset", "alarm_pulse")
+            .ifBlank { "alarm_pulse" }
+        val customSoundFile = data.optStringOrNull("custom_sound_file")
+        val rawVolume = data.optDouble("sound_volume", 0.8)
+        val soundVolume = if (rawVolume.isFinite()) rawVolume.coerceIn(0.0, 1.0) else 0.8
+
         val arr = data.optJSONArray("reminders")
         val items = mutableListOf<UpcomingReminder>()
         if (arr != null) {
@@ -260,11 +329,89 @@ object DidaNativeBridge {
                         isAllDay = obj.optBoolean("is_all_day", false),
                         snoozeCount = obj.optInt("snooze_count", 0),
                         escalatedStrong = obj.optBoolean("escalated_strong", false),
+                        renderedTitle = obj.optString("rendered_title"),
+                        renderedBody = obj.optString("rendered_body"),
                     ),
                 )
             }
         }
-        return UpcomingResult(policy = policy, reminders = items)
+        return UpcomingResult(
+            policy = policy,
+            reminders = items,
+            androidLocalAlarmEnabled = androidLocalAlarmEnabled,
+            snoozePresets = snoozePresets,
+            autoEscalateOnSnooze = autoEscalateOnSnooze,
+            defaultFocusMinutes = defaultFocusMinutes,
+            defaultIcebreakerMinutes = defaultIcebreakerMinutes,
+            strongSoundPreset = strongSoundPreset,
+            customSoundFile = customSoundFile,
+            soundVolume = soundVolume,
+        )
+    }
+
+    fun getDeviceReminderSettings(context: Context): DeviceReminderSettingsSnapshot? {
+        val dbPath = resolveDbPath(context)
+        val data = callJsonData { nativeGetDeviceReminderSettingsJson(dbPath) } ?: return null
+        val rawVol = data.optDouble("sound_volume", 0.8)
+        return DeviceReminderSettingsSnapshot(
+            policy = data.optString("policy", "all"),
+            androidLocalAlarmEnabled = data.optBoolean("android_local_alarm_enabled", true),
+            androidCalendarSyncEnabled = data.optBoolean("android_calendar_sync_enabled", false),
+            androidCalendarId = data.optLongOrNull("android_calendar_id"),
+            androidCalendarReminderMinutes = data.optInt("android_calendar_reminder_minutes", 10).coerceIn(0, 1440),
+            androidCalendarSyncAllDay = data.optBoolean("android_calendar_sync_all_day", true),
+            androidCalendarSyncHorizonDays = data.optInt("android_calendar_sync_horizon_days", 30).coerceIn(7, 90),
+            strongSoundPreset = data.optString("strong_sound_preset", "alarm_pulse").ifBlank { "alarm_pulse" },
+            customSoundFile = data.optStringOrNull("custom_sound_file"),
+            soundVolume = if (rawVol.isFinite()) rawVol.coerceIn(0.0, 1.0) else 0.8,
+        )
+    }
+
+    fun listCalendarSyncEvents(
+        context: Context,
+        horizonDays: Long = 0L,
+        tz: String = systemTz(),
+    ): CalendarSyncPayload? {
+        val dbPath = resolveDbPath(context)
+        val data = callJsonData { nativeListCalendarSyncEventsJson(dbPath, horizonDays, tz) }
+            ?: return null
+        val arr = data.optJSONArray("events")
+        val events = mutableListOf<CalendarSyncEvent>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val offsetsArr = obj.optJSONArray("reminder_offsets_minutes")
+                val offsets = mutableListOf<Int>()
+                if (offsetsArr != null) {
+                    for (j in 0 until offsetsArr.length()) {
+                        offsets.add(offsetsArr.optInt(j, 0).coerceAtLeast(0))
+                    }
+                }
+                events.add(
+                    CalendarSyncEvent(
+                        occKey = obj.optString("occ_key"),
+                        taskId = obj.optString("task_id"),
+                        occurrenceKey = obj.optString("occurrence_key"),
+                        title = obj.optString("title"),
+                        renderedTitle = obj.optString("rendered_title"),
+                        renderedBody = obj.optString("rendered_body"),
+                        description = obj.optString("description"),
+                        startMs = obj.optLong("start_ms"),
+                        endMs = obj.optLong("end_ms"),
+                        isAllDay = obj.optBoolean("is_all_day", false),
+                        timezone = obj.optString("timezone", "UTC"),
+                        reminderOffsetsMinutes = offsets.distinct().sorted(),
+                    ),
+                )
+            }
+        }
+        return CalendarSyncPayload(
+            enabled = data.optBoolean("enabled", false),
+            calendarId = data.optLongOrNull("calendar_id"),
+            syncAllDay = data.optBoolean("sync_all_day", true),
+            horizonDays = data.optInt("horizon_days", 30),
+            events = events,
+        )
     }
 
     fun markReminderFired(

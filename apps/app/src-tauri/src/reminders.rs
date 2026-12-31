@@ -16,11 +16,12 @@ use tauri::AppHandle;
 
 #[cfg(desktop)]
 use dida_core::{
-    DeviceReminderPolicy, DeviceReminderPolicyRepo, DidaDb, DueReminder, HolidayCalendar,
-    ReminderMode, ReminderScheduler,
+    render_reminder_text, DeviceReminderPolicy, DeviceReminderSettings, DidaDb, DueReminder,
+    HolidayCalendar, Priority, ReminderMode, ReminderScheduler, ReminderTemplateContext,
+    ResistanceLevel, SettingsRepo,
 };
 #[cfg(not(desktop))]
-use dida_core::{DeviceReminderPolicy, DidaDb, DueReminder, ReminderMode};
+use dida_core::{DeviceReminderPolicy, DeviceReminderSettings, DidaDb, DueReminder, ReminderMode};
 
 use crate::commands::AppState;
 #[cfg(desktop)]
@@ -346,40 +347,89 @@ fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsReminderDispatch {
+    pub show_toast: bool,
+    pub show_popup: bool,
+    pub effective_due: DueReminder,
+}
+
+pub fn resolve_windows_dispatch(
+    settings: &DeviceReminderSettings,
+    due: &DueReminder,
+) -> Option<WindowsReminderDispatch> {
+    let effective_due = apply_device_reminder_policy(settings.policy, due)?;
+    if effective_due.mode == ReminderMode::Ongoing {
+        return Some(WindowsReminderDispatch {
+            show_toast: false,
+            show_popup: false,
+            effective_due,
+        });
+    }
+    let is_strong = effective_due.mode == ReminderMode::Strong || effective_due.escalated_strong;
+    let show_toast = settings.windows_system_toast_enabled
+        && if is_strong {
+            settings.windows_system_toast_for_strong
+        } else {
+            settings.windows_system_toast_for_soft
+        };
+    let show_popup = settings.windows_popup_enabled
+        && if is_strong {
+            settings.windows_popup_for_strong
+        } else {
+            settings.windows_popup_for_soft
+        };
+    Some(WindowsReminderDispatch {
+        show_toast,
+        show_popup,
+        effective_due,
+    })
+}
+
 #[cfg(desktop)]
 pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
-    let policy = DeviceReminderPolicyRepo::load(db).unwrap_or(DeviceReminderPolicy::All);
-    let Some(effective_due) = apply_device_reminder_policy(policy, due) else {
+    let settings = SettingsRepo::load_device_reminder_settings(db).unwrap_or_default();
+    let Some(dispatch) = resolve_windows_dispatch(&settings, due) else {
         return;
     };
+    let effective_due = dispatch.effective_due;
 
-    match effective_due.mode {
-        ReminderMode::Soft => {
-            desktop_win::show_windows_toast("DidaLike 提醒", &effective_due.title);
-            open_alert_window(app, db, &effective_due);
-        }
-        ReminderMode::Strong => {
-            open_alert_window(app, db, &effective_due);
-        }
-        ReminderMode::Ongoing => {
-            let updated_titles = app.try_state::<AppState>().and_then(|state| {
-                let mut guard = state.ongoing_reminders.lock().ok()?;
-                if effective_due.fire_key.starts_with("test::") {
-                    guard.replace_test_entry(
-                        effective_due.fire_key.clone(),
-                        effective_due.title.clone(),
-                    );
-                    Some(guard.titles())
-                } else if guard.upsert(effective_due.fire_key.clone(), effective_due.title.clone()) {
-                    Some(guard.titles())
-                } else {
-                    None
-                }
-            });
-            if let Some(titles) = updated_titles {
-                tray::update_ongoing_tooltip(app, &titles);
+    if effective_due.mode == ReminderMode::Ongoing {
+        let updated_titles = app.try_state::<AppState>().and_then(|state| {
+            let mut guard = state.ongoing_reminders.lock().ok()?;
+            if effective_due.fire_key.starts_with("test::") {
+                guard.replace_test_entry(
+                    effective_due.fire_key.clone(),
+                    effective_due.title.clone(),
+                );
+                Some(guard.titles())
+            } else if guard.upsert(effective_due.fire_key.clone(), effective_due.title.clone()) {
+                Some(guard.titles())
+            } else {
+                None
             }
+        });
+        if let Some(titles) = updated_titles {
+            tray::update_ongoing_tooltip(app, &titles);
         }
+        return;
+    }
+
+    if dispatch.show_toast {
+        let toast_title = if effective_due.rendered_title.trim().is_empty() {
+            "Faro 提醒"
+        } else {
+            effective_due.rendered_title.trim()
+        };
+        let toast_body = if effective_due.rendered_body.trim().is_empty() {
+            effective_due.title.as_str()
+        } else {
+            effective_due.rendered_body.trim()
+        };
+        desktop_win::show_windows_toast(toast_title, toast_body);
+    }
+    if dispatch.show_popup {
+        open_alert_window(app, db, &effective_due);
     }
 }
 
@@ -401,19 +451,46 @@ pub fn trigger_test_reminder(
             ReminderMode::Strong => "strong",
             ReminderMode::Ongoing => "ongoing",
         };
+        let sample_title = "测试提醒：站起来活动一下，喝杯水";
+        let local_now = chrono::Local::now();
+        let time_label = local_now.format("%H:%M").to_string();
+        let date_label = local_now.format("%Y-%m-%d").to_string();
+        let prefs = SettingsRepo::load_preferences(db).unwrap_or_default();
+        let sample_msg = "深呼吸，喝口温水再继续";
+        let sample_step = "起身伸展 1 分钟";
+        let (rendered_title, rendered_body) = render_reminder_text(
+            &prefs,
+            &ReminderTemplateContext {
+                title: sample_title,
+                time_label: &time_label,
+                date_label: &date_label,
+                list_name: Some("Faro"),
+                priority: Priority::Medium,
+                resistance_level: ResistanceLevel::L1,
+                micro_step_0: Some(sample_step),
+                reminder_message: Some(sample_msg),
+            },
+        );
         let sample = DueReminder {
             fire_key: format!("test::{mode_tag}::{now_ms}"),
             task_id: format!("test-task-{mode_tag}"),
             occurrence_key: "test".to_string(),
             reminder_id: format!("test-reminder-{mode_tag}"),
-            title: "测试提醒：站起来活动一下，喝杯水".to_string(),
+            title: sample_title.to_string(),
             mode,
             fire_at_ms: now_ms,
             start_at: Some(now_ms),
-            start_date: None,
+            start_date: Some(date_label),
             is_all_day: false,
             snooze_count: 0,
             escalated_strong: false,
+            reminder_message: Some(sample_msg.to_string()),
+            list_name: Some("Faro".to_string()),
+            priority: Priority::Medium,
+            resistance_level: ResistanceLevel::L1,
+            micro_step_0: Some(sample_step.to_string()),
+            rendered_title,
+            rendered_body,
         };
         dispatch_due_reminder(app, db, &sample);
         Ok(())
@@ -511,6 +588,13 @@ mod tests {
             is_all_day: false,
             snooze_count: 1,
             escalated_strong: true,
+            reminder_message: None,
+            list_name: None,
+            priority: dida_core::Priority::None,
+            resistance_level: dida_core::ResistanceLevel::L1,
+            micro_step_0: None,
+            rendered_title: String::new(),
+            rendered_body: String::new(),
         };
 
         let all = apply_device_reminder_policy(DeviceReminderPolicy::All, &strong)
@@ -543,6 +627,13 @@ mod tests {
             is_all_day: false,
             snooze_count: 0,
             escalated_strong: false,
+            reminder_message: None,
+            list_name: None,
+            priority: dida_core::Priority::None,
+            resistance_level: dida_core::ResistanceLevel::L1,
+            micro_step_0: None,
+            rendered_title: String::new(),
+            rendered_body: String::new(),
         };
         let escalated = DueReminder {
             mode: ReminderMode::Soft,
@@ -562,6 +653,13 @@ mod tests {
             is_all_day: false,
             snooze_count: 0,
             escalated_strong: false,
+            reminder_message: None,
+            list_name: None,
+            priority: dida_core::Priority::None,
+            resistance_level: dida_core::ResistanceLevel::L1,
+            micro_step_0: None,
+            rendered_title: String::new(),
+            rendered_body: String::new(),
         };
 
         // Incoming soft alert must NOT silence/overwrite an open strong or escalated-strong alert.
@@ -578,5 +676,113 @@ mod tests {
         // Incoming soft or strong alert may replace an active soft alert.
         assert!(!should_skip_soft_over_strong(Some(&soft), true, &soft));
         assert!(!should_skip_soft_over_strong(Some(&soft), true, &strong));
+    }
+
+    #[test]
+    fn resolve_windows_dispatch_honors_independent_toast_and_popup_switches() {
+        let base_due = DueReminder {
+            fire_key: "t1::2026-12-30::r1".into(),
+            task_id: "t1".into(),
+            occurrence_key: "2026-12-30".into(),
+            reminder_id: "r1".into(),
+            title: "站会".into(),
+            mode: ReminderMode::Soft,
+            fire_at_ms: 1_700_000_000_000,
+            start_at: Some(1_700_000_000_000),
+            start_date: Some("2026-12-30".into()),
+            is_all_day: false,
+            snooze_count: 0,
+            escalated_strong: false,
+            reminder_message: None,
+            list_name: None,
+            priority: dida_core::Priority::None,
+            resistance_level: dida_core::ResistanceLevel::L1,
+            micro_step_0: None,
+            rendered_title: "Faro 提醒 · 站会".into(),
+            rendered_body: "准备发言".into(),
+        };
+        let strong_due = DueReminder {
+            mode: ReminderMode::Strong,
+            ..base_due.clone()
+        };
+        let escalated_due = DueReminder {
+            mode: ReminderMode::Soft,
+            escalated_strong: true,
+            ..base_due.clone()
+        };
+        let ongoing_due = DueReminder {
+            mode: ReminderMode::Ongoing,
+            ..base_due.clone()
+        };
+
+        // Defaults: soft -> toast + popup; strong/escalated -> popup only; ongoing -> neither
+        let defaults = DeviceReminderSettings::default();
+        let d_soft = resolve_windows_dispatch(&defaults, &base_due).unwrap();
+        assert!(d_soft.show_toast);
+        assert!(d_soft.show_popup);
+        let d_strong = resolve_windows_dispatch(&defaults, &strong_due).unwrap();
+        assert!(!d_strong.show_toast);
+        assert!(d_strong.show_popup);
+        let d_esc = resolve_windows_dispatch(&defaults, &escalated_due).unwrap();
+        assert!(!d_esc.show_toast);
+        assert!(d_esc.show_popup);
+        let d_ongoing = resolve_windows_dispatch(&defaults, &ongoing_due).unwrap();
+        assert!(!d_ongoing.show_toast);
+        assert!(!d_ongoing.show_popup);
+
+        // Toast only for soft, popup only for strong
+        let split = DeviceReminderSettings {
+            windows_popup_enabled: true,
+            windows_popup_for_soft: false,
+            windows_popup_for_strong: true,
+            windows_system_toast_enabled: true,
+            windows_system_toast_for_soft: true,
+            windows_system_toast_for_strong: false,
+            ..defaults.clone()
+        };
+        let sp_soft = resolve_windows_dispatch(&split, &base_due).unwrap();
+        assert!(sp_soft.show_toast);
+        assert!(!sp_soft.show_popup);
+        let sp_strong = resolve_windows_dispatch(&split, &strong_due).unwrap();
+        assert!(!sp_strong.show_toast);
+        assert!(sp_strong.show_popup);
+
+        // Master switches override per-mode flags
+        let masters_off = DeviceReminderSettings {
+            windows_popup_enabled: false,
+            windows_popup_for_soft: true,
+            windows_popup_for_strong: true,
+            windows_system_toast_enabled: false,
+            windows_system_toast_for_soft: true,
+            windows_system_toast_for_strong: true,
+            ..defaults.clone()
+        };
+        let m_strong = resolve_windows_dispatch(&masters_off, &strong_due).unwrap();
+        assert!(!m_strong.show_toast);
+        assert!(!m_strong.show_popup);
+
+        // SoftOnly downgrades strong/escalated to soft flags
+        let soft_only = DeviceReminderSettings {
+            policy: DeviceReminderPolicy::SoftOnly,
+            windows_popup_for_soft: false,
+            windows_popup_for_strong: true,
+            windows_system_toast_for_soft: true,
+            windows_system_toast_for_strong: false,
+            ..defaults.clone()
+        };
+        let so_strong = resolve_windows_dispatch(&soft_only, &strong_due).unwrap();
+        assert_eq!(so_strong.effective_due.mode, ReminderMode::Soft);
+        assert!(!so_strong.effective_due.escalated_strong);
+        assert!(so_strong.show_toast);
+        assert!(!so_strong.show_popup);
+
+        // Silent returns None for all modes
+        let silent = DeviceReminderSettings {
+            policy: DeviceReminderPolicy::Silent,
+            ..defaults
+        };
+        assert!(resolve_windows_dispatch(&silent, &base_due).is_none());
+        assert!(resolve_windows_dispatch(&silent, &strong_due).is_none());
+        assert!(resolve_windows_dispatch(&silent, &ongoing_due).is_none());
     }
 }

@@ -328,14 +328,70 @@ impl Default for LocalAppearanceConfig {
     }
 }
 
+const ALLOWED_DATA_IMAGE_PREFIXES: &[&str] = &[
+    "data:image/png;",
+    "data:image/jpeg;",
+    "data:image/jpg;",
+    "data:image/webp;",
+    "data:image/gif;",
+    "data:image/avif;",
+    "data:image/bmp;",
+    "data:image/x-icon;",
+];
+
+pub fn validate_background_image_path(raw: &str) -> Result<String> {
+    if raw.chars().any(char::is_control) {
+        return Err(DidaError::Validation(
+            "background_image_path cannot contain control characters".into(),
+        ));
+    }
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("//")
+    {
+        return Err(DidaError::Validation(
+            "background_image_path must be a local path or safe image data URI (remote URLs are disallowed)".into(),
+        ));
+    }
+    if lower.starts_with("data:") {
+        if !ALLOWED_DATA_IMAGE_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            return Err(DidaError::Validation(
+                "background_image_path data URI must use a safe raster image MIME type".into(),
+            ));
+        }
+        return Ok(trimmed.to_string());
+    }
+    if let Some(colon_idx) = lower.find(':') {
+        if colon_idx > 1 && !lower.starts_with("asset://localhost/") {
+            return Err(DidaError::Validation(
+                "background_image_path uses an unsupported URI scheme".into(),
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 impl LocalAppearanceConfig {
     pub fn normalized(&self) -> Result<LocalAppearanceConfig> {
-        let background_image_path = self
-            .background_image_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(str::to_string);
+        let background_image_path = match self.background_image_path.as_deref() {
+            Some(raw) => {
+                let validated = validate_background_image_path(raw)?;
+                if validated.is_empty() {
+                    None
+                } else {
+                    Some(validated)
+                }
+            }
+            None => None,
+        };
         let background_blur_px = validate_finite_and_clamp(
             self.background_blur_px,
             MIN_BLUR_PX,
@@ -412,35 +468,53 @@ impl ThemeRepo {
 
     pub fn save_theme(db: &DidaDb, config: &ThemeConfig) -> Result<ThemeConfig> {
         let normalized = config.normalized()?;
-        let serialized = serde_json::to_string(&normalized)
-            .map_err(|err| DidaError::Validation(format!("failed to serialize theme: {err}")))?;
         let now = Utc::now().timestamp_millis();
 
         db.with_immediate_tx(|tx| {
             let hlc = db.next_hlc();
-            upsert_meta(tx, THEME_CONFIG_META_KEY, &serialized, now)?;
-            let patch = json!({
-                "key": THEME_CONFIG_META_KEY,
-                "value": serialized,
-                "updated_at": now,
-                "deleted_at": serde_json::Value::Null,
-            })
-            .to_string();
-            DidaDb::record_sync_op(
-                tx,
-                db.device_id(),
-                hlc,
-                "app_meta",
-                THEME_CONFIG_META_KEY,
-                &patch,
-            )?;
-            Ok(normalized)
+            Self::save_theme_in_tx(tx, db.device_id(), hlc, &normalized, now)
         })
+    }
+
+    pub(crate) fn save_theme_in_tx(
+        tx: &Transaction<'_>,
+        device_id: &str,
+        hlc: i64,
+        config: &ThemeConfig,
+        now: i64,
+    ) -> Result<ThemeConfig> {
+        let normalized = config.normalized()?;
+        let serialized = serde_json::to_string(&normalized)
+            .map_err(|err| DidaError::Validation(format!("failed to serialize theme: {err}")))?;
+        upsert_meta(tx, THEME_CONFIG_META_KEY, &serialized, now)?;
+        let patch = json!({
+            "key": THEME_CONFIG_META_KEY,
+            "value": serialized,
+            "updated_at": now,
+            "deleted_at": serde_json::Value::Null,
+        })
+        .to_string();
+        DidaDb::record_sync_op(
+            tx,
+            device_id,
+            hlc,
+            "app_meta",
+            THEME_CONFIG_META_KEY,
+            &patch,
+        )?;
+        Ok(normalized)
     }
 
     pub fn load_local_appearance(db: &DidaDb) -> Result<LocalAppearanceConfig> {
         match read_meta_json::<LocalAppearanceConfig>(db, LOCAL_APPEARANCE_META_KEY)? {
-            Some(config) => config.normalized(),
+            Some(mut config) => {
+                if let Some(raw) = config.background_image_path.as_deref() {
+                    if !raw.trim().is_empty() && validate_background_image_path(raw).is_err() {
+                        config.background_image_path = None;
+                    }
+                }
+                config.normalized()
+            }
             None => Ok(LocalAppearanceConfig::default()),
         }
     }
@@ -450,16 +524,26 @@ impl ThemeRepo {
         config: &LocalAppearanceConfig,
     ) -> Result<LocalAppearanceConfig> {
         let normalized = config.normalized()?;
-        let serialized = serde_json::to_string(&normalized).map_err(|err| {
-            DidaError::Validation(format!("failed to serialize local appearance: {err}"))
-        })?;
         let now = Utc::now().timestamp_millis();
 
         db.with_immediate_tx(|tx| {
             // Device-local appearance must never emit sync_ops or allocate HLCs.
-            upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, &serialized, now)?;
-            Ok(normalized)
+            Self::save_local_appearance_in_tx(tx, &normalized, now)
         })
+    }
+
+    pub(crate) fn save_local_appearance_in_tx(
+        tx: &Transaction<'_>,
+        config: &LocalAppearanceConfig,
+        now: i64,
+    ) -> Result<LocalAppearanceConfig> {
+        let normalized = config.normalized()?;
+        let serialized = serde_json::to_string(&normalized).map_err(|err| {
+            DidaError::Validation(format!("failed to serialize local appearance: {err}"))
+        })?;
+        // Device-local appearance must never emit sync_ops or allocate HLCs.
+        upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, &serialized, now)?;
+        Ok(normalized)
     }
 }
 
@@ -476,14 +560,14 @@ fn validate_hex_color(color: &str) -> Result<String> {
     }
 }
 
-fn validate_finite_and_clamp(value: f64, min: f64, max: f64, field: &str) -> Result<f64> {
+pub(crate) fn validate_finite_and_clamp(value: f64, min: f64, max: f64, field: &str) -> Result<f64> {
     if !value.is_finite() {
         return Err(DidaError::Validation(format!("{field} must be finite")));
     }
     Ok(value.clamp(min, max))
 }
 
-fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<T>> {
+pub(crate) fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<T>> {
     let raw: Option<String> = db
         .conn()
         .query_row(
@@ -499,7 +583,7 @@ fn read_meta_json<T: DeserializeOwned>(db: &DidaDb, key: &str) -> Result<Option<
     .transpose()
 }
 
-fn upsert_meta(tx: &Transaction<'_>, key: &str, value: &str, now: i64) -> Result<()> {
+pub(crate) fn upsert_meta(tx: &Transaction<'_>, key: &str, value: &str, now: i64) -> Result<()> {
     tx.execute(
         "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
          VALUES (?1, ?2, ?3, ?3, NULL)
@@ -819,5 +903,64 @@ mod tests {
             ThemeConfig::import_json(&dots.export_json()).unwrap().ambient_mode,
             AmbientMode::Dots
         );
+    }
+
+    #[test]
+    fn background_image_path_rejects_remote_urls_and_sanitizes_legacy_db_rows() {
+        for bad in [
+            "https://evil.example/bg.png",
+            "http://evil.example/bg.png",
+            "//evil.example/bg.png",
+            "ftp://evil.example/bg.png",
+            "javascript:alert(1)",
+            "file:///C:/wallpapers/forest.png",
+            "data:text/html,<script>alert(1)</script>",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "asset://evil.example/bg.png",
+            "C:\\wallpapers\\forest.png\nbackground: url(https://evil.example/x)",
+            "C:\\wallpapers\\forest.png\r\n",
+            "C:\\wallpapers\\forest.png\0extra",
+        ] {
+            let cfg = LocalAppearanceConfig {
+                background_image_path: Some(bad.to_string()),
+                ..LocalAppearanceConfig::default()
+            };
+            assert!(
+                matches!(cfg.normalized(), Err(DidaError::Validation(_))),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        for good in [
+            r"C:\wallpapers\forest.png",
+            "/home/demo/wallpapers/sky.webp",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "asset://localhost/C%3A/wallpapers/forest.png",
+        ] {
+            let cfg = LocalAppearanceConfig {
+                background_image_path: Some(good.to_string()),
+                ..LocalAppearanceConfig::default()
+            };
+            assert_eq!(
+                cfg.normalized().unwrap().background_image_path.as_deref(),
+                Some(good)
+            );
+        }
+
+        // Pre-existing unsafe DB values are stripped to None on load instead of failing startup.
+        let db = DidaDb::open_in_memory().unwrap();
+        let raw_bad = serde_json::json!({
+            "background_image_path": "https://evil.example/tracker.png",
+            "background_blur_px": 16.0,
+            "background_dim_opacity": 0.0,
+            "window_opacity": 0.8,
+            "widget_styles": {},
+            "sidebar_mode": "expanded"
+        })
+        .to_string();
+        db.with_immediate_tx(|tx| upsert_meta(tx, LOCAL_APPEARANCE_META_KEY, &raw_bad, 1000))
+            .unwrap();
+        let loaded = ThemeRepo::load_local_appearance(&db).unwrap();
+        assert_eq!(loaded.background_image_path, None);
     }
 }

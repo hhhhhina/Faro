@@ -279,7 +279,7 @@ impl PairingManager {
         let expires_at_ms = Utc::now().timestamp_millis() + ttl;
 
         let qr_payload = format!(
-            "didalike://pair?v=1&host={}&port={port}&code={code_6}&secret={secret_b64}&hid={}&name={}",
+            "faro://pair?v=1&host={}&port={port}&code={code_6}&secret={secret_b64}&hid={}&name={}",
             percent_encode(first_ip),
             percent_encode(host_device_id),
             percent_encode(host_name),
@@ -519,7 +519,7 @@ mod tests {
 
         assert_eq!(session.code_6.len(), 6);
         assert!(session.code_6.bytes().all(|b| b.is_ascii_digit()));
-        assert!(session.qr_payload.starts_with("didalike://pair?v=1&"));
+        assert!(session.qr_payload.starts_with("faro://pair?v=1&"));
         assert!(session.qr_payload.contains("host=192.168.1.20"));
         assert!(session.qr_payload.contains("port=18442"));
         assert!(session

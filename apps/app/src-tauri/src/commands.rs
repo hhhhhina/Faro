@@ -1,3 +1,5 @@
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{NaiveDate, Utc};
@@ -8,20 +10,22 @@ use dida_core::{
     compute_quadrant, export_full_backup_json, generate_random_hex, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, AgentMemory, AiDumpCandidate,
-    AiProviderPreset, AiProviderPublicConfig, AiProviderRepo, AiScoutResult, BackupRestoreMode,
-    BackupRestoreSummary, BatchUndoEntry, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus,
-    CalendarRangeData, CreateHabitInput, CreateListInput, CreateTaskInput, CreateWishInput,
-    DeviceRegistry, DeviceReminderPolicy, DeviceReminderPolicyRepo, DiagnoseAction, DidaDb,
-    DidaError, DueReminder, EconomyRepo, EconomySummary, FocusBrief, FocusMode, FocusRepo,
-    FocusSession, FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem,
-    HolidayCalendar, ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, LedgerEntry,
-    List, ListRepo, ListTree, LocalAppearanceConfig, LootDropResult, McpPublicConfig, MemoryRepo,
+    AiProviderPreset, AiProviderPublicConfig, AiProviderRepo, AiScoutResult, AppPreferences,
+    BackupRestoreMode, BackupRestoreSummary, BatchUndoEntry, BrainDumpItem,
+    BrainDumpResolveResult, BrainDumpStatus, CalendarRangeData, CreateHabitInput, CreateListInput,
+    CreateTaskInput, CreateWishInput, DeviceRegistry, DeviceReminderPolicy,
+    DeviceReminderPolicyRepo, DeviceReminderSettings, DiagnoseAction, DidaDb, DidaError,
+    DueReminder, EconomyRepo, EconomySummary, FocusBrief, FocusMode, FocusRepo, FocusSession,
+    FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
+    ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, LedgerEntry, List, ListRepo,
+    ListTree, LocalAppearanceConfig, LootDropResult, McpPublicConfig, MemoryRepo,
     OccurrenceCompletionResult, PairedDevice, PairingSessionPublic, PlanningEngine, Priority,
     Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode, ReminderScheduler,
-    ResistanceLevel, TagWithCount, Task, TaskFilter, TaskReminderInput, TaskRepo, ThemeConfig,
-    ThemeRepo, UndoSummary, UpdateHabitInput, UpdateListInput, UpdateTaskInput, UpdateWishInput,
-    VaultCrypto, VaultKey, WebDavConfigRepo, WebDavPublicConfig, WebDavSyncAdapter,
-    WebDavSyncSummary, Wish, WishRedeemResult, DEFAULT_MIN_PERSIST_SEC, MCP_ACCESS_CONFIG_META_KEY,
+    ReminderSoundPreset, ResistanceLevel, SettingsRepo, TagWithCount, Task, TaskFilter,
+    TaskReminderInput, TaskRepo, ThemeConfig, ThemeRepo, UndoSummary, UpdateHabitInput,
+    UpdateListInput, UpdateTaskInput, UpdateWishInput, VaultCrypto, VaultKey, WebDavConfigRepo,
+    WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary, Wish, WishRedeemResult,
+    DEFAULT_MIN_PERSIST_SEC, MAX_CUSTOM_SOUND_BYTES, MCP_ACCESS_CONFIG_META_KEY,
 };
 
 use crate::reminders::{self, OngoingReminders};
@@ -108,6 +112,8 @@ pub struct UpdateTaskPatch {
     pub prep_draft_md: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub waiting_reason: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub reminder_message: Option<Option<String>>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
@@ -138,6 +144,7 @@ impl From<UpdateTaskPatch> for UpdateTaskInput {
             micro_step_0: patch.micro_step_0,
             prep_draft_md: patch.prep_draft_md,
             waiting_reason: patch.waiting_reason,
+            reminder_message: patch.reminder_message,
             tags: patch.tags,
             reminders: patch.reminders,
         }
@@ -218,6 +225,7 @@ pub struct AppState {
     pub db: Arc<DidaDb>,
     pub cal: Arc<HolidayCalendar>,
     pub sync_service: Arc<SyncService>,
+    pub sounds_dir: PathBuf,
     pub active_alert: Mutex<Option<DueReminder>>,
     pub ongoing_reminders: Mutex<OngoingReminders>,
     pub focus_runtime: Mutex<FocusRuntimeSnapshot>,
@@ -994,7 +1002,13 @@ pub fn start_focus_for_reminder_in_db(
             "专注任务"
         }
     };
-    let safe_target_minutes = target_minutes.unwrap_or(25).clamp(1, 180);
+    let default_focus = SettingsRepo::load_preferences(db)
+        .map(|p| p.default_focus_minutes)
+        .unwrap_or(25);
+    let safe_target_minutes = target_minutes
+        .filter(|&m| m > 0)
+        .unwrap_or(default_focus)
+        .clamp(1, 180);
 
     // Hold focus_runtime before opening the DB write tx (consistent lock order: focus_runtime -> db).
     // All DB writes (finish prior active session + start new session + dismiss reminder) commit atomically.
@@ -1395,7 +1409,7 @@ pub async fn sync_lan_pair_with_host(
             if cfg!(target_os = "android") {
                 "Android Device".to_string()
             } else {
-                "DidaLike Client".to_string()
+                "Faro Client".to_string()
             }
         });
     let resolved_secret = secret
@@ -1660,6 +1674,11 @@ pub(crate) fn start_icebreaker_in_db(
             && !occurrence_key.trim().is_empty()
             && !reminder_id.trim().is_empty());
 
+    let default_icebreaker = SettingsRepo::load_preferences(db)
+        .map(|p| p.default_icebreaker_minutes)
+        .unwrap_or(5)
+        .clamp(1, 30);
+
     if has_full_reminder_identity {
         let (_session, snapshot) = start_focus_for_reminder_in_db(
             db,
@@ -1669,7 +1688,7 @@ pub(crate) fn start_icebreaker_in_db(
             occurrence_key,
             reminder_id,
             title,
-            Some(5),
+            Some(default_icebreaker),
         )?;
         return Ok(snapshot);
     }
@@ -1739,7 +1758,7 @@ pub(crate) fn start_icebreaker_in_db(
         title: session.title.clone(),
         mode: FocusMode::Countdown,
         phase: "focus".to_string(),
-        target_minutes: 5,
+        target_minutes: default_icebreaker,
         started_at_ms: Some(now_ms),
         is_running: true,
         updated_at_ms: next_ts,
@@ -2096,6 +2115,419 @@ pub async fn ai_organize_brain_dump(
     })
     .await
     .map_err(|err| format!("AI brain dump organize task failed: {err}"))?
+}
+
+// =============================================================================
+// M7 Preferences, Device Reminder Settings & Custom Sound Storage
+// =============================================================================
+
+const ALLOWED_SOUND_EXTS: &[&str] = &["mp3", "wav", "ogg", "m4a", "flac"];
+const BASE64_TABLE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn sound_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        _ => None,
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn decode_base64_byte(b: u8) -> Result<u8, String> {
+    match b {
+        b'A'..=b'Z' => Ok(b - b'A'),
+        b'a'..=b'z' => Ok(b - b'a' + 26),
+        b'0'..=b'9' => Ok(b - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(format!("invalid base64 character: 0x{b:02x}")),
+    }
+}
+
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_b64_len = ((MAX_CUSTOM_SOUND_BYTES + 2) / 3) * 4;
+    if cleaned.len() > max_b64_len {
+        return Err(format!(
+            "custom sound exceeds maximum allowed size of {} bytes",
+            MAX_CUSTOM_SOUND_BYTES
+        ));
+    }
+    if cleaned.len() % 4 != 0 {
+        return Err("invalid base64 length".into());
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == cleaned.len() / 4;
+        let pad_count = chunk.iter().rev().take_while(|&&b| b == b'=').count();
+        if pad_count > 2 || (pad_count > 0 && !is_last) {
+            return Err("invalid base64 padding".into());
+        }
+        let v0 = decode_base64_byte(chunk[0])?;
+        let v1 = decode_base64_byte(chunk[1])?;
+        let v2 = if chunk[2] == b'=' {
+            0
+        } else {
+            decode_base64_byte(chunk[2])?
+        };
+        let v3 = if chunk[3] == b'=' {
+            0
+        } else {
+            decode_base64_byte(chunk[3])?
+        };
+        out.push((v0 << 2) | (v1 >> 4));
+        if chunk[2] != b'=' {
+            out.push((v1 << 4) | (v2 >> 2));
+        }
+        if chunk[3] != b'=' {
+            out.push((v2 << 6) | v3);
+        }
+    }
+    Ok(out)
+}
+
+fn remove_custom_sound_files(sounds_dir: &Path, keep_filename: Option<&str>) {
+    for ext in ALLOWED_SOUND_EXTS {
+        let candidate = format!("custom.{ext}");
+        if keep_filename.is_some_and(|keep| keep.eq_ignore_ascii_case(&candidate)) {
+            continue;
+        }
+        let path = sounds_dir.join(candidate);
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_custom_sound_atomic(
+    sounds_dir: &Path,
+    ext: &str,
+    raw_bytes: &[u8],
+) -> Result<String, String> {
+    std::fs::create_dir_all(sounds_dir)
+        .map_err(|err| format!("failed to create sounds directory: {err}"))?;
+    let stored_filename = format!("custom.{ext}");
+    let target_path = sounds_dir.join(&stored_filename);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = sounds_dir.join(format!(".custom.{}.{nanos}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(raw_bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to write custom sound file: {err}"));
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to finalize custom sound file: {err}"));
+    }
+    Ok(stored_filename)
+}
+
+pub fn import_custom_sound_bytes(
+    sounds_dir: &Path,
+    db: &DidaDb,
+    filename: &str,
+    raw_bytes: &[u8],
+) -> Result<DeviceReminderSettings, String> {
+    let clean_name = SettingsRepo::validate_custom_sound_filename(filename).map_err(err_to_string)?;
+    let ext = Path::new(&clean_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| ALLOWED_SOUND_EXTS.contains(&e.as_str()))
+        .ok_or_else(|| "unsupported audio format; expected mp3|wav|ogg|m4a|flac".to_string())?;
+    if raw_bytes.is_empty() {
+        return Err("custom sound file cannot be empty".into());
+    }
+    if raw_bytes.len() > MAX_CUSTOM_SOUND_BYTES {
+        return Err(format!(
+            "custom sound file exceeds maximum size of {} bytes",
+            MAX_CUSTOM_SOUND_BYTES
+        ));
+    }
+
+    let mut settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
+    let previous_file = settings.custom_sound_file.clone();
+    let stored_filename = write_custom_sound_atomic(sounds_dir, &ext, raw_bytes)?;
+    settings.custom_sound_file = Some(stored_filename.clone());
+    settings.custom_sound_name = Some(clean_name);
+    match SettingsRepo::save_device_reminder_settings(db, &settings) {
+        Ok(saved) => {
+            remove_custom_sound_files(sounds_dir, Some(&stored_filename));
+            Ok(saved)
+        }
+        Err(err) => {
+            if previous_file
+                .as_deref()
+                .is_none_or(|prev| !prev.eq_ignore_ascii_case(&stored_filename))
+            {
+                let _ = std::fs::remove_file(sounds_dir.join(&stored_filename));
+            }
+            Err(err_to_string(err))
+        }
+    }
+}
+
+pub fn import_custom_sound_from_disk_path(
+    sounds_dir: &Path,
+    source_path: &str,
+) -> dida_core::Result<(String, String)> {
+    let trimmed = source_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(DidaError::Validation(
+            "custom sound source path cannot be empty".into(),
+        ));
+    }
+    let path = Path::new(trimmed);
+    let display_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| DidaError::Validation("invalid custom sound filename".into()))?
+        .to_string();
+    let clean_name = SettingsRepo::validate_custom_sound_filename(&display_name)?;
+    let ext = Path::new(&clean_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| ALLOWED_SOUND_EXTS.contains(&e.as_str()))
+        .ok_or_else(|| {
+            DidaError::Validation(
+                "unsupported audio format; expected mp3|wav|ogg|m4a|flac".into(),
+            )
+        })?;
+
+    let meta = std::fs::metadata(path).map_err(|err| {
+        DidaError::Validation(format!("failed to inspect custom sound file: {err}"))
+    })?;
+    if !meta.is_file() {
+        return Err(DidaError::Validation(
+            "custom sound source path must be a regular file".into(),
+        ));
+    }
+    if meta.len() == 0 {
+        return Err(DidaError::Validation(
+            "custom sound file cannot be empty".into(),
+        ));
+    }
+    if meta.len() > MAX_CUSTOM_SOUND_BYTES as u64 {
+        return Err(DidaError::Validation(format!(
+            "custom sound file exceeds maximum size of {} bytes",
+            MAX_CUSTOM_SOUND_BYTES
+        )));
+    }
+
+    let file = std::fs::File::open(path).map_err(|err| {
+        DidaError::Validation(format!("failed to open custom sound file: {err}"))
+    })?;
+    let mut raw_bytes = Vec::new();
+    file.take((MAX_CUSTOM_SOUND_BYTES as u64) + 1)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| DidaError::Validation(format!("failed to read custom sound file: {err}")))?;
+    if raw_bytes.is_empty() {
+        return Err(DidaError::Validation(
+            "custom sound file cannot be empty".into(),
+        ));
+    }
+    if raw_bytes.len() > MAX_CUSTOM_SOUND_BYTES {
+        return Err(DidaError::Validation(format!(
+            "custom sound file exceeds maximum size of {} bytes",
+            MAX_CUSTOM_SOUND_BYTES
+        )));
+    }
+
+    let stored_filename = write_custom_sound_atomic(sounds_dir, &ext, &raw_bytes)
+        .map_err(DidaError::Validation)?;
+    Ok((stored_filename, clean_name))
+}
+
+pub fn read_custom_sound_data_url(
+    sounds_dir: &Path,
+    db: &DidaDb,
+) -> Result<Option<String>, String> {
+    let settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
+    let Some(file_name) = settings.custom_sound_file.as_deref() else {
+        return Ok(None);
+    };
+    let valid_name = SettingsRepo::validate_custom_sound_filename(file_name).map_err(err_to_string)?;
+    let ext = Path::new(&valid_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = sound_mime_for_ext(&ext)
+        .ok_or_else(|| format!("unsupported custom sound extension: {ext}"))?;
+    let path = sounds_dir.join(&valid_name);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(&path)
+        .map_err(|err| format!("failed to open custom sound file: {err}"))?;
+    let mut raw_bytes = Vec::new();
+    file.take((MAX_CUSTOM_SOUND_BYTES as u64) + 1)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| format!("failed to read custom sound file: {err}"))?;
+    if raw_bytes.is_empty() {
+        return Ok(None);
+    }
+    if raw_bytes.len() > MAX_CUSTOM_SOUND_BYTES {
+        return Err(format!(
+            "custom sound file exceeds maximum size of {} bytes",
+            MAX_CUSTOM_SOUND_BYTES
+        ));
+    }
+    Ok(Some(format!(
+        "data:{mime};base64,{}",
+        encode_base64(&raw_bytes)
+    )))
+}
+
+pub fn clear_custom_sound(
+    sounds_dir: &Path,
+    db: &DidaDb,
+) -> Result<DeviceReminderSettings, String> {
+    let mut settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
+    settings.custom_sound_file = None;
+    settings.custom_sound_name = None;
+    if settings.sound_preset == ReminderSoundPreset::Custom {
+        settings.sound_preset = ReminderSoundPreset::ChimeSoft;
+    }
+    if settings.strong_sound_preset == ReminderSoundPreset::Custom {
+        settings.strong_sound_preset = ReminderSoundPreset::AlarmPulse;
+    }
+    let saved = SettingsRepo::save_device_reminder_settings(db, &settings).map_err(err_to_string)?;
+    if sounds_dir.exists() {
+        remove_custom_sound_files(sounds_dir, None);
+    }
+    Ok(saved)
+}
+
+fn emit_local_reminder_settings_changed(app: &AppHandle) {
+    let _ = app.emit("dida://widget-style-changed", ());
+    let _ = app.emit("dida://data-changed", ());
+    reminders::notify_worker(app);
+}
+
+#[tauri::command]
+pub fn app_preferences_get(state: State<'_, AppState>) -> Result<AppPreferences, String> {
+    SettingsRepo::load_preferences(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn app_preferences_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prefs: AppPreferences,
+) -> Result<AppPreferences, String> {
+    let saved = SettingsRepo::save_preferences(&state.db, &prefs).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn app_preferences_reset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppPreferences, String> {
+    let saved = SettingsRepo::reset_preferences(&state.db).map_err(err_to_string)?;
+    emit_data_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn device_reminder_settings_get(
+    state: State<'_, AppState>,
+) -> Result<DeviceReminderSettings, String> {
+    SettingsRepo::load_device_reminder_settings(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn device_reminder_settings_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: DeviceReminderSettings,
+) -> Result<DeviceReminderSettings, String> {
+    let saved = SettingsRepo::save_device_reminder_settings(&state.db, &settings)
+        .map_err(err_to_string)?;
+    emit_local_reminder_settings_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn device_reminder_settings_reset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DeviceReminderSettings, String> {
+    let saved = SettingsRepo::reset_device_reminder_settings(&state.db).map_err(err_to_string)?;
+    emit_local_reminder_settings_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn reminder_sound_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    filename: String,
+    bytes_base64: String,
+) -> Result<DeviceReminderSettings, String> {
+    let raw_bytes = decode_base64(&bytes_base64)?;
+    let saved = import_custom_sound_bytes(&state.sounds_dir, &state.db, &filename, &raw_bytes)?;
+    emit_local_reminder_settings_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn reminder_sound_read_data_url(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    read_custom_sound_data_url(&state.sounds_dir, &state.db)
+}
+
+#[tauri::command]
+pub fn reminder_sound_clear(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DeviceReminderSettings, String> {
+    let saved = clear_custom_sound(&state.sounds_dir, &state.db)?;
+    emit_local_reminder_settings_changed(&app);
+    Ok(saved)
 }
 
 #[cfg(test)]
@@ -2745,5 +3177,94 @@ mod tests {
         assert_eq!(snap.task_id.as_deref(), Some(task.id.as_str()));
         assert_eq!(snap.title, "写架构方案");
         assert!(snap.active_session_id.is_some());
+    }
+
+    #[test]
+    fn sound_import_validates_extension_size_and_roundtrips_data_url() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sounds_dir =
+            std::env::temp_dir().join(format!("faro-sound-test-{}-{nanos}", std::process::id()));
+        let db = DidaDb::open_in_memory().unwrap();
+
+        // Reject bad extension, empty payload, path traversal, and oversized payload (> 5 MB)
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "bad.exe", b"mz").is_err());
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "empty.mp3", b"").is_err());
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "../evil.mp3", b"abc").is_err());
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "sub/ding.mp3", b"abc").is_err());
+        let too_big = vec![0u8; MAX_CUSTOM_SOUND_BYTES + 1];
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "big.mp3", &too_big).is_err());
+
+        // Import valid MP3 bytes and read back data URL
+        let mp3_bytes = b"ID3test-mp3-audio";
+        let saved =
+            import_custom_sound_bytes(&sounds_dir, &db, "MorningChime.MP3", mp3_bytes).unwrap();
+        assert_eq!(saved.custom_sound_file.as_deref(), Some("custom.mp3"));
+        assert_eq!(saved.custom_sound_name.as_deref(), Some("MorningChime.MP3"));
+        assert!(sounds_dir.join("custom.mp3").exists());
+
+        let data_url = read_custom_sound_data_url(&sounds_dir, &db)
+            .unwrap()
+            .expect("data url must exist");
+        assert!(
+            data_url.starts_with("data:audio/mpeg;base64,"),
+            "unexpected data url prefix: {data_url}"
+        );
+        let decoded = decode_base64(data_url.strip_prefix("data:audio/mpeg;base64,").unwrap())
+            .unwrap();
+        assert_eq!(decoded, mp3_bytes);
+
+        // Importing a WAV replaces previous custom.mp3 after DB commit
+        let wav_bytes = b"RIFFtest-wav";
+        let saved_wav = import_custom_sound_bytes(&sounds_dir, &db, "Bell.wav", wav_bytes).unwrap();
+        assert_eq!(saved_wav.custom_sound_file.as_deref(), Some("custom.wav"));
+        assert!(!sounds_dir.join("custom.mp3").exists());
+        assert!(sounds_dir.join("custom.wav").exists());
+        let wav_url = read_custom_sound_data_url(&sounds_dir, &db)
+            .unwrap()
+            .expect("wav data url must exist");
+        assert!(wav_url.starts_with("data:audio/wav;base64,"));
+
+        // Standalone write_custom_sound_atomic must NOT delete existing custom.* files
+        let standalone = write_custom_sound_atomic(&sounds_dir, "ogg", b"OggStest").unwrap();
+        assert_eq!(standalone, "custom.ogg");
+        assert!(sounds_dir.join("custom.wav").exists());
+        assert!(sounds_dir.join("custom.ogg").exists());
+
+        // DB save failure must keep existing custom.wav intact and remove orphan custom.flac
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_settings_update BEFORE UPDATE ON app_meta
+                 WHEN NEW.key = 'device_reminder_settings'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated settings write failure');
+                 END;",
+            )
+            .unwrap();
+        assert!(import_custom_sound_bytes(&sounds_dir, &db, "Broken.flac", b"fLaCtest").is_err());
+        assert!(sounds_dir.join("custom.wav").exists());
+        assert!(!sounds_dir.join("custom.flac").exists());
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_settings_update;")
+            .unwrap();
+
+        // Clear removes file and resets Custom presets back to defaults
+        let mut custom_cfg = saved_wav;
+        custom_cfg.sound_preset = ReminderSoundPreset::Custom;
+        custom_cfg.strong_sound_preset = ReminderSoundPreset::Custom;
+        SettingsRepo::save_device_reminder_settings(&db, &custom_cfg).unwrap();
+
+        let cleared = clear_custom_sound(&sounds_dir, &db).unwrap();
+        assert_eq!(cleared.custom_sound_file, None);
+        assert_eq!(cleared.custom_sound_name, None);
+        assert_eq!(cleared.sound_preset, ReminderSoundPreset::ChimeSoft);
+        assert_eq!(cleared.strong_sound_preset, ReminderSoundPreset::AlarmPulse);
+        assert!(!sounds_dir.join("custom.wav").exists());
+        assert!(!sounds_dir.join("custom.ogg").exists());
+        assert_eq!(read_custom_sound_data_url(&sounds_dir, &db).unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&sounds_dir);
     }
 }

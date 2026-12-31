@@ -1,16 +1,20 @@
 use std::collections::HashMap;
 
-use chrono::{NaiveTime, Utc};
+use chrono::{NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::db::DidaDb;
 use crate::error::{DidaError, Result};
-use crate::models::{ReminderMode, TaskFilter};
+use crate::models::{Priority, ReminderMode, ResistanceLevel, TaskFilter};
 use crate::planning::conflicts::{ms_to_local_date, parse_hhmm, parse_tz, resolve_local_dt_ms};
 use crate::recurrence::{HolidayCalendar, OccurrenceStatus, RecurrenceEngine};
 use crate::repo::TaskRepo;
+use crate::settings::{
+    render_reminder_text, DeviceReminderSettings, ReminderTemplateContext, SettingsRepo,
+    DEVICE_REMINDER_SETTINGS_META_KEY,
+};
 
 const MS_PER_MINUTE: i64 = 60_000;
 const MS_PER_DAY: i64 = 86_400_000;
@@ -67,6 +71,31 @@ impl DeviceReminderPolicyRepo {
                      deleted_at = NULL",
                 params![DEVICE_REMINDER_POLICY_META_KEY, serialized, now],
             )?;
+            let existing_settings: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+                    [DEVICE_REMINDER_SETTINGS_META_KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(raw_settings) = existing_settings {
+                let mut parsed: DeviceReminderSettings = serde_json::from_str(&raw_settings)
+                    .map_err(|err| {
+                        DidaError::Validation(format!(
+                            "corrupt {DEVICE_REMINDER_SETTINGS_META_KEY} metadata: {err}"
+                        ))
+                    })?;
+                parsed.policy = policy;
+                let updated_json = serde_json::to_string(&parsed).map_err(|err| {
+                    DidaError::Validation(format!(
+                        "failed to serialize device reminder settings: {err}"
+                    ))
+                })?;
+                tx.execute(
+                    "UPDATE app_meta SET value = ?1, updated_at = ?2 WHERE key = ?3",
+                    params![updated_json, now, DEVICE_REMINDER_SETTINGS_META_KEY],
+                )?;
+            }
             Ok(policy)
         })
     }
@@ -88,6 +117,20 @@ pub struct DueReminder {
     pub snooze_count: u32,
     #[serde(default)]
     pub escalated_strong: bool,
+    #[serde(default)]
+    pub reminder_message: Option<String>,
+    #[serde(default)]
+    pub list_name: Option<String>,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub resistance_level: ResistanceLevel,
+    #[serde(default)]
+    pub micro_step_0: Option<String>,
+    #[serde(default)]
+    pub rendered_title: String,
+    #[serde(default)]
+    pub rendered_body: String,
 }
 
 struct FireState {
@@ -97,8 +140,12 @@ struct FireState {
     snooze_count: u32,
 }
 
-fn resolve_effective_mode(base_mode: ReminderMode, snooze_count: u32) -> (ReminderMode, bool) {
-    if snooze_count >= 1 {
+fn resolve_effective_mode(
+    base_mode: ReminderMode,
+    snooze_count: u32,
+    auto_escalate_on_snooze: bool,
+) -> (ReminderMode, bool) {
+    if auto_escalate_on_snooze && snooze_count >= 1 {
         (ReminderMode::Strong, true)
     } else {
         (base_mode, false)
@@ -109,13 +156,19 @@ fn compute_scheduled_fire_at_ms(
     reminder: &crate::models::TaskReminder,
     occ: &crate::recurrence::ProjectedOccurrence,
     is_all_day: bool,
+    default_all_day_time: &str,
     task_zone: Tz,
 ) -> Result<Option<i64>> {
     let offset_ms = reminder
         .offset_minutes
         .unwrap_or(0)
         .saturating_mul(MS_PER_MINUTE);
-    if let Some(fixed_time) = reminder.effective_fixed_time(is_all_day) {
+    let fixed_time = reminder.fixed_time.as_deref().or(if is_all_day {
+        Some(default_all_day_time)
+    } else {
+        None
+    });
+    if let Some(fixed_time) = fixed_time {
         let (hour, minute) = parse_hhmm("reminder fixed_time", fixed_time)?;
         let time = NaiveTime::from_hms_opt(hour, minute, 0).ok_or_else(|| {
             DidaError::Validation(format!("invalid reminder fixed_time '{fixed_time}'"))
@@ -141,6 +194,8 @@ fn collect_reminders_in_window(
     is_upcoming_mode: bool,
 ) -> Result<Vec<DueReminder>> {
     let conn = db.conn();
+    let prefs = SettingsRepo::load_preferences_with_conn(&conn)?;
+    let list_names = load_list_names(&conn)?;
     let tasks = TaskRepo::list_with_conn(
         &conn,
         TaskFilter {
@@ -161,6 +216,11 @@ fn collect_reminders_in_window(
             .as_deref()
             .and_then(|s| s.parse::<Tz>().ok())
             .unwrap_or(zone);
+        let list_name = task
+            .list_id
+            .as_deref()
+            .and_then(|id| list_names.get(id))
+            .cloned();
 
         let occurrences = RecurrenceEngine::project_occurrences_with_conn(
             &conn, &task, from_date, to_date, cal,
@@ -175,8 +235,13 @@ fn collect_reminders_in_window(
                 if reminder.deleted_at.is_some() {
                     continue;
                 }
-                let Some(scheduled_fire_at_ms) =
-                    compute_scheduled_fire_at_ms(reminder, &occ, task.is_all_day, task_zone)?
+                let Some(scheduled_fire_at_ms) = compute_scheduled_fire_at_ms(
+                    reminder,
+                    &occ,
+                    task.is_all_day,
+                    &prefs.default_all_day_reminder_time,
+                    task_zone,
+                )?
                 else {
                     continue;
                 };
@@ -208,8 +273,32 @@ fn collect_reminders_in_window(
                     }
                 };
 
-                let (mode, escalated_strong) =
-                    resolve_effective_mode(reminder.mode, snooze_count);
+                let (mode, escalated_strong) = resolve_effective_mode(
+                    reminder.mode,
+                    snooze_count,
+                    prefs.reminder_auto_escalate_on_snooze,
+                );
+                let display_ts = occ.start_at.unwrap_or(effective_fire_at_ms);
+                let time_label = Utc
+                    .timestamp_millis_opt(display_ts)
+                    .single()
+                    .unwrap_or_else(Utc::now)
+                    .with_timezone(&task_zone)
+                    .format("%H:%M")
+                    .to_string();
+                let (rendered_title, rendered_body) = render_reminder_text(
+                    &prefs,
+                    &ReminderTemplateContext {
+                        title: &task.title,
+                        time_label: &time_label,
+                        date_label: &start_date_str,
+                        list_name: list_name.as_deref(),
+                        priority: task.priority,
+                        resistance_level: task.resistance_level,
+                        micro_step_0: task.micro_step_0.as_deref(),
+                        reminder_message: task.reminder_message.as_deref(),
+                    },
+                );
                 items.push(DueReminder {
                     fire_key,
                     task_id: task.id.clone(),
@@ -223,6 +312,13 @@ fn collect_reminders_in_window(
                     is_all_day: task.is_all_day,
                     snooze_count,
                     escalated_strong,
+                    reminder_message: task.reminder_message.clone(),
+                    list_name: list_name.clone(),
+                    priority: task.priority,
+                    resistance_level: task.resistance_level,
+                    micro_step_0: task.micro_step_0.clone(),
+                    rendered_title,
+                    rendered_body,
                 });
             }
         }
@@ -408,6 +504,14 @@ fn validate_fire_identity(
         ));
     }
     Ok(())
+}
+
+fn load_list_names(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT id, name FROM lists WHERE deleted_at IS NULL")?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
 }
 
 fn load_fire_states(conn: &Connection) -> Result<HashMap<String, FireState>> {
@@ -1021,5 +1125,96 @@ mod tests {
             .unwrap();
         assert_eq!(sync_ops_after, sync_ops_before);
         assert_eq!(db.current_hlc(), hlc_before);
+    }
+
+    #[test]
+    fn scheduler_uses_preferences_default_time_escalation_and_renders_copy() {
+        use crate::{
+            AppPreferences, CreateListInput, ListRepo, Priority, ResistanceLevel, SettingsRepo,
+        };
+
+        let db = DidaDb::open_in_memory().unwrap();
+        let cal = HolidayCalendar::bundled();
+
+        let prefs = AppPreferences {
+            reminder_title_template: "待办 · {{清单}} · {{任务名}}".into(),
+            reminder_body_template: "{{日期}} · {{时间}} · {{抗拒度}} · {{自定义语}}".into(),
+            reminder_auto_escalate_on_snooze: false,
+            default_all_day_reminder_time: "08:30".into(),
+            ..AppPreferences::default()
+        };
+        SettingsRepo::save_preferences(&db, &prefs).unwrap();
+
+        let list = ListRepo::create_list(
+            &db,
+            CreateListInput {
+                name: "健康".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let task = TaskRepo::create(
+            &db,
+            CreateTaskInput {
+                title: "晨间体检".into(),
+                list_id: Some(list.id.clone()),
+                priority: Priority::High,
+                resistance_level: ResistanceLevel::L2,
+                is_all_day: true,
+                start_date: Some("2026-12-25".into()),
+                timezone: Some("Asia/Shanghai".into()),
+                reminder_message: Some("空腹抽血".into()),
+                reminders: vec![TaskReminderInput {
+                    offset_minutes: None,
+                    fixed_time: None,
+                    mode: ReminderMode::Soft,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(task.reminders[0].fixed_time.as_deref(), Some("08:30"));
+
+        // Due at 08:30 (not 09:00)
+        let due = ReminderScheduler::poll_due(
+            &db,
+            &cal,
+            sh_ms(2026, 12, 25, 8, 30),
+            60_000,
+            "Asia/Shanghai",
+        )
+        .unwrap();
+        assert_eq!(due.len(), 1);
+        let r = &due[0];
+        assert_eq!(r.rendered_title, "待办 · 健康 · 晨间体检");
+        assert_eq!(r.rendered_body, "2026-12-25 · 08:30 · L2 · 空腹抽血");
+        assert_eq!(r.reminder_message.as_deref(), Some("空腹抽血"));
+        assert_eq!(r.list_name.as_deref(), Some("健康"));
+        assert_eq!(r.priority, Priority::High);
+        assert_eq!(r.resistance_level, ResistanceLevel::L2);
+
+        // With auto_escalate_on_snooze = false, snoozed Soft stays Soft.
+        let snooze_ms = sh_ms(2026, 12, 25, 8, 40);
+        ReminderScheduler::snooze(&db, &r.fire_key, &r.task_id, &r.occurrence_key, &r.reminder_id, snooze_ms)
+            .unwrap();
+        let after_snooze = ReminderScheduler::poll_due(&db, &cal, snooze_ms, 60_000, "Asia/Shanghai").unwrap();
+        assert_eq!(after_snooze.len(), 1);
+        assert_eq!(after_snooze[0].mode, ReminderMode::Soft);
+        assert!(!after_snooze[0].escalated_strong);
+        assert_eq!(after_snooze[0].snooze_count, 1);
+
+        // When auto_escalate_on_snooze = true, it escalates to Strong.
+        SettingsRepo::save_preferences(
+            &db,
+            &AppPreferences {
+                reminder_auto_escalate_on_snooze: true,
+                ..prefs
+            },
+        )
+        .unwrap();
+        let escalated = ReminderScheduler::poll_due(&db, &cal, snooze_ms, 60_000, "Asia/Shanghai").unwrap();
+        assert_eq!(escalated[0].mode, ReminderMode::Strong);
+        assert!(escalated[0].escalated_strong);
     }
 }

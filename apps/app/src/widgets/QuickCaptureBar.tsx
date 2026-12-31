@@ -1,26 +1,90 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Calendar, Clock, CornerDownLeft, Flag, Search } from "lucide-react";
-import { api, hasTauriRuntime, type QuickCaptureDraft } from "../lib/api";
-import { detectLocalTimezone } from "../stores/appStore";
+import { Bell, Calendar, Clock, CornerDownLeft, Flag, Search } from "lucide-react";
+import {
+  api,
+  hasTauriRuntime,
+  type List,
+  type Priority,
+  type QuickCaptureDraft,
+} from "../lib/api";
+import { detectLocalTimezone, getLocalDateString } from "../stores/appStore";
 import { PRIORITY_COLOR, PRIORITY_LABEL } from "../components/PriorityPicker";
-import { formatTimeHHMM } from "../components/calendar/layout";
+import {
+  addDays,
+  diffDays,
+  formatTimeHHMM,
+  shiftMsByDaysAndMinutes,
+} from "../components/calendar/layout";
 
 const PARSE_DEBOUNCE_MS = 140;
+
+type DateOverride = "none" | "today" | "tomorrow" | "clear";
+type ReminderOverride = "none" | "soft" | "strong";
+
+const DATE_OVERRIDE_CYCLE: ReadonlyArray<DateOverride> = [
+  "none",
+  "today",
+  "tomorrow",
+  "clear",
+];
+
+const PRIORITY_CYCLE: ReadonlyArray<Priority> = ["none", "low", "medium", "high"];
+
+const REMINDER_OVERRIDE_CYCLE: ReadonlyArray<ReminderOverride> = [
+  "none",
+  "soft",
+  "strong",
+];
+
+const REMINDER_OVERRIDE_LABEL: Record<ReminderOverride, string> = {
+  none: "无提醒",
+  soft: "轻提醒",
+  strong: "强提醒",
+};
+
+/** Extracts inline `#tag` tokens when NLP draft is unavailable or stale. */
+function extractInlineTags(raw: string): { cleanTitle: string; tags: string[] } {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const cleaned = raw
+    .replace(/(?:^|\s)#([^\s#]{1,24})/g, (match, tagName: string) => {
+      const normalized = tagName.trim();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        tags.push(normalized);
+      }
+      return match.startsWith(" ") ? " " : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    cleanTitle: cleaned || raw.trim(),
+    tags: cleaned ? tags : [],
+  };
+}
 
 export function QuickCaptureBar() {
   const timezone = useMemo(() => detectLocalTimezone(), []);
   const inputRef = useRef<HTMLInputElement>(null);
   const parseSeqRef = useRef(0);
+  const draftSourceRawRef = useRef("");
 
+  const [todayDate, setTodayDate] = useState(() => getLocalDateString());
   const [raw, setRaw] = useState("");
   const [draft, setDraft] = useState<QuickCaptureDraft | null>(null);
+  const [lists, setLists] = useState<List[]>([]);
+  const [selectedListId, setSelectedListId] = useState("");
+  const [dateOverride, setDateOverride] = useState<DateOverride>("none");
+  const [priorityOverride, setPriorityOverride] = useState<Priority | null>(null);
+  const [reminderOverride, setReminderOverride] = useState<ReminderOverride>("none");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
     const handleWindowFocus = () => {
+      setTodayDate(getLocalDateString());
       inputRef.current?.focus();
     };
     window.addEventListener("focus", handleWindowFocus);
@@ -28,12 +92,36 @@ export function QuickCaptureBar() {
   }, []);
 
   useEffect(() => {
+    if (typeof api.listsAll !== "function") return;
+    let cancelled = false;
+    void api
+      .listsAll()
+      .then((tree) => {
+        if (!cancelled && tree?.lists) {
+          setLists(tree.lists);
+        }
+      })
+      .catch(() => {
+        // List loading stays non-blocking inside the floating quick-capture bar.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     const trimmed = raw.trim();
     if (!trimmed) {
       parseSeqRef.current += 1;
+      draftSourceRawRef.current = "";
       setDraft(null);
       setError(null);
       return;
+    }
+
+    if (draftSourceRawRef.current !== trimmed) {
+      draftSourceRawRef.current = "";
+      setDraft(null);
     }
 
     const seq = ++parseSeqRef.current;
@@ -42,6 +130,7 @@ export function QuickCaptureBar() {
         .quickCaptureParse(trimmed, timezone)
         .then((parsed) => {
           if (seq === parseSeqRef.current) {
+            draftSourceRawRef.current = trimmed;
             setDraft(parsed);
             setError(null);
           }
@@ -56,6 +145,52 @@ export function QuickCaptureBar() {
     return () => window.clearTimeout(timer);
   }, [raw, timezone]);
 
+  const trimmedRaw = raw.trim();
+  const activeDraft =
+    draft && draftSourceRawRef.current === trimmedRaw ? draft : null;
+
+  const effectivePriority: Priority =
+    priorityOverride ?? activeDraft?.priority ?? "none";
+
+  const hasManualOverride =
+    dateOverride !== "none" ||
+    priorityOverride !== null ||
+    reminderOverride !== "none" ||
+    selectedListId !== "";
+
+  function resetAll() {
+    parseSeqRef.current += 1;
+    draftSourceRawRef.current = "";
+    setTodayDate(getLocalDateString());
+    setRaw("");
+    setDraft(null);
+    setDateOverride("none");
+    setPriorityOverride(null);
+    setReminderOverride("none");
+    setSelectedListId("");
+    setError(null);
+  }
+
+  function cycleDateOverride() {
+    setTodayDate(getLocalDateString());
+    setDateOverride((prev) => {
+      const idx = DATE_OVERRIDE_CYCLE.indexOf(prev);
+      return DATE_OVERRIDE_CYCLE[(idx + 1) % DATE_OVERRIDE_CYCLE.length];
+    });
+  }
+
+  function cyclePriorityOverride() {
+    const idx = PRIORITY_CYCLE.indexOf(effectivePriority);
+    setPriorityOverride(PRIORITY_CYCLE[(idx + 1) % PRIORITY_CYCLE.length]);
+  }
+
+  function cycleReminderOverride() {
+    setReminderOverride((prev) => {
+      const idx = REMINDER_OVERRIDE_CYCLE.indexOf(prev);
+      return REMINDER_OVERRIDE_CYCLE[(idx + 1) % REMINDER_OVERRIDE_CYCLE.length];
+    });
+  }
+
   async function hideWindow() {
     if (!hasTauriRuntime()) return;
     try {
@@ -68,12 +203,83 @@ export function QuickCaptureBar() {
   async function handleSubmit() {
     const trimmed = raw.trim();
     if (!trimmed || submitting) return;
+    const submitTodayDate = getLocalDateString();
+    setTodayDate(submitTodayDate);
     setSubmitting(true);
     try {
-      await api.quickCaptureSubmit(trimmed, null, timezone);
-      setRaw("");
-      setDraft(null);
-      setError(null);
+      if (!hasManualOverride) {
+        await api.quickCaptureSubmit(trimmed, selectedListId || null, timezone);
+      } else {
+        const freshDraft =
+          draft && draftSourceRawRef.current === trimmed ? draft : null;
+        const inlineFallback = freshDraft ? null : extractInlineTags(trimmed);
+        const submitPriority: Priority =
+          priorityOverride ?? freshDraft?.priority ?? "none";
+        const submitTags = freshDraft
+          ? freshDraft.tags.length > 0
+            ? freshDraft.tags
+            : undefined
+          : inlineFallback && inlineFallback.tags.length > 0
+            ? inlineFallback.tags
+            : undefined;
+
+        let startDate: string | null = freshDraft?.start_date ?? null;
+        let endDate: string | null =
+          freshDraft?.end_date ?? freshDraft?.start_date ?? null;
+        let startAt: number | null = freshDraft?.start_at ?? null;
+        let endAt: number | null = freshDraft?.end_at ?? null;
+        let isAllDay = freshDraft?.is_all_day ?? true;
+
+        if (dateOverride === "clear") {
+          startDate = null;
+          endDate = null;
+          startAt = null;
+          endAt = null;
+          isAllDay = true;
+        } else if (dateOverride === "today" || dateOverride === "tomorrow") {
+          const targetDate =
+            dateOverride === "today"
+              ? submitTodayDate
+              : addDays(submitTodayDate, 1);
+          if (freshDraft && !freshDraft.is_all_day && freshDraft.start_at !== null) {
+            const anchor = freshDraft.start_date ?? submitTodayDate;
+            const dayDelta = diffDays(anchor, targetDate);
+            startDate = targetDate;
+            endDate = targetDate;
+            startAt = shiftMsByDaysAndMinutes(freshDraft.start_at, dayDelta, 0);
+            endAt =
+              freshDraft.end_at !== null
+                ? shiftMsByDaysAndMinutes(freshDraft.end_at, dayDelta, 0)
+                : null;
+            isAllDay = false;
+          } else {
+            startDate = targetDate;
+            endDate = targetDate;
+            startAt = null;
+            endAt = null;
+            isAllDay = true;
+          }
+        }
+
+        await api.taskCreate({
+          title: freshDraft?.title?.trim() || inlineFallback?.cleanTitle || trimmed,
+          start_date: startDate,
+          end_date: endDate,
+          start_at: startAt,
+          end_at: endAt,
+          is_all_day: isAllDay,
+          timezone,
+          priority: submitPriority,
+          list_id: selectedListId || null,
+          tags: submitTags,
+          reminders:
+            reminderOverride !== "none"
+              ? [{ offset_minutes: 0, mode: reminderOverride }]
+              : undefined,
+        });
+      }
+
+      resetAll();
       await hideWindow();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -94,25 +300,41 @@ export function QuickCaptureBar() {
   }
 
   const dateLabel = useMemo(() => {
-    if (!draft?.start_date) return null;
-    if (draft.end_date && draft.end_date !== draft.start_date) {
-      return `${draft.start_date} ~ ${draft.end_date}`;
+    if (dateOverride === "today") return "今天";
+    if (dateOverride === "tomorrow") return "明天";
+    if (dateOverride === "clear") return "无日期";
+    if (!activeDraft?.start_date) return "无日期";
+    if (activeDraft.end_date && activeDraft.end_date !== activeDraft.start_date) {
+      return `${activeDraft.start_date} ~ ${activeDraft.end_date}`;
     }
-    return draft.start_date;
-  }, [draft]);
+    return activeDraft.start_date;
+  }, [dateOverride, activeDraft]);
+
+  const dateChipTitle =
+    dateOverride === "today"
+      ? todayDate
+      : dateOverride === "tomorrow"
+        ? addDays(todayDate, 1)
+        : undefined;
 
   const timeRangeLabel = useMemo(() => {
-    if (!draft || draft.is_all_day || draft.start_at === null) return null;
-    const start = formatTimeHHMM(draft.start_at);
-    if (draft.end_at !== null && draft.end_at > draft.start_at) {
-      return `${start}–${formatTimeHHMM(draft.end_at)}`;
+    if (dateOverride === "clear") return null;
+    if (!activeDraft || activeDraft.is_all_day || activeDraft.start_at === null) {
+      return null;
+    }
+    const start = formatTimeHHMM(activeDraft.start_at);
+    if (activeDraft.end_at !== null && activeDraft.end_at > activeDraft.start_at) {
+      return `${start}–${formatTimeHHMM(activeDraft.end_at)}`;
     }
     return start;
-  }, [draft]);
+  }, [dateOverride, activeDraft]);
 
-  const hasChips = Boolean(
-    draft && (dateLabel || timeRangeLabel || draft.priority !== "none" || draft.tags.length > 0),
-  );
+  const hasDateActive =
+    dateOverride === "today" ||
+    dateOverride === "tomorrow" ||
+    (dateOverride === "none" && Boolean(activeDraft?.start_date));
+
+  const showInteractiveStrip = trimmedRaw.length > 0;
 
   return (
     <div
@@ -167,20 +389,28 @@ export function QuickCaptureBar() {
             <span role="alert" style={{ color: "#ef4444" }}>
               {error}
             </span>
-          ) : hasChips && draft ? (
+          ) : showInteractiveStrip ? (
             <>
-              {dateLabel && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  <Calendar size={10} />
-                  {dateLabel}
-                </span>
-              )}
+              <button
+                type="button"
+                aria-label="切换快添日期"
+                title={dateChipTitle}
+                onClick={cycleDateOverride}
+                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
+                style={{
+                  backgroundColor: hasDateActive
+                    ? "var(--accent-soft)"
+                    : "var(--bg-elevated)",
+                  color: hasDateActive ? "var(--accent)" : "var(--text-secondary)",
+                  border: hasDateActive
+                    ? "1px solid transparent"
+                    : "1px solid var(--border-subtle)",
+                }}
+              >
+                <Calendar size={10} />
+                {dateLabel}
+              </button>
+
               {timeRangeLabel && (
                 <span
                   className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums"
@@ -193,20 +423,76 @@ export function QuickCaptureBar() {
                   {timeRangeLabel}
                 </span>
               )}
-              {draft.priority !== "none" && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: PRIORITY_COLOR[draft.priority],
-                    border: `1px solid ${PRIORITY_COLOR[draft.priority]}`,
-                  }}
-                >
-                  <Flag size={10} fill="currentColor" />
-                  {PRIORITY_LABEL[draft.priority]}优先级
-                </span>
-              )}
-              {draft.tags.map((tag) => (
+
+              <button
+                type="button"
+                aria-label="切换快添优先级"
+                onClick={cyclePriorityOverride}
+                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  color:
+                    effectivePriority === "none"
+                      ? "var(--text-secondary)"
+                      : PRIORITY_COLOR[effectivePriority],
+                  border:
+                    effectivePriority === "none"
+                      ? "1px solid var(--border-subtle)"
+                      : `1px solid ${PRIORITY_COLOR[effectivePriority]}`,
+                }}
+              >
+                <Flag
+                  size={10}
+                  fill={effectivePriority === "none" ? "none" : "currentColor"}
+                />
+                {effectivePriority === "none"
+                  ? "无优先级"
+                  : `${PRIORITY_LABEL[effectivePriority]}优先级`}
+              </button>
+
+              <button
+                type="button"
+                aria-label="切换快添提醒"
+                onClick={cycleReminderOverride}
+                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                style={{
+                  backgroundColor:
+                    reminderOverride === "strong"
+                      ? "rgba(239, 68, 68, 0.14)"
+                      : reminderOverride === "soft"
+                        ? "var(--accent-soft)"
+                        : "var(--bg-elevated)",
+                  color:
+                    reminderOverride === "strong"
+                      ? "#ef4444"
+                      : reminderOverride === "soft"
+                        ? "var(--accent)"
+                        : "var(--text-secondary)",
+                  border:
+                    reminderOverride === "none"
+                      ? "1px solid var(--border-subtle)"
+                      : "1px solid transparent",
+                }}
+              >
+                <Bell size={10} />
+                {REMINDER_OVERRIDE_LABEL[reminderOverride]}
+              </button>
+
+              <select
+                aria-label="快添所属清单"
+                value={selectedListId}
+                onChange={(e) => setSelectedListId(e.target.value)}
+                className="control-surface max-w-[108px] truncate rounded-full px-2 py-0.5 text-[11px]"
+              >
+                <option value="">无清单</option>
+                {lists.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+
+              {activeDraft?.tags.map((tag) => (
                 <span
                   key={tag}
                   className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"

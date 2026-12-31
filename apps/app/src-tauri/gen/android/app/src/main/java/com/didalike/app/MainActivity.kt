@@ -81,6 +81,7 @@ class MainActivity : TauriActivity() {
         DidaExecutors.io.execute {
             AlarmScheduler.ensureChannels(appCtx)
             AlarmScheduler.rescheduleAll(appCtx)
+            CalendarSyncManager.syncNow(appCtx)
             WidgetRefresh.refreshAll(appCtx)
             SyncForegroundService.syncServiceStateForCurrentNetwork(appCtx)
         }
@@ -99,6 +100,31 @@ class MainActivity : TauriActivity() {
                 "window.dispatchEvent(new CustomEvent('dida:android-resume'));",
                 null,
             )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALENDAR_PERMISSIONS) {
+            val appCtx = applicationContext
+            if (CalendarSyncManager.hasCalendarPermissions(appCtx)) {
+                DidaExecutors.io.execute {
+                    CalendarSyncManager.syncNow(appCtx)
+                }
+            }
+            val targetWebView = synchronized(deepLinkLock) {
+                if (webViewReady) webViewRef else null
+            }
+            targetWebView?.post {
+                targetWebView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('dida:android-resume'));",
+                    null,
+                )
+            }
         }
     }
 
@@ -217,6 +243,7 @@ class MainActivity : TauriActivity() {
         private const val PREFS_APP = "dida_app_prefs"
         private const val KEY_ASKED_NOTIF_PERMISSION = "asked_post_notifications"
         private const val REQ_POST_NOTIFICATIONS = 1001
+        internal const val REQ_CALENDAR_PERMISSIONS = 1002
         private const val RESUME_THROTTLE_MS = 400L
         private val ALLOWED_OPEN_VIEWS = setOf("pomodoro", "calendar", "habits", "quick_add", "today")
     }
@@ -239,6 +266,7 @@ class AndroidHyperOsJsBridge(private val activity: MainActivity) {
         DidaExecutors.io.execute {
             AlarmScheduler.ensureChannels(appCtx)
             AlarmScheduler.rescheduleAll(appCtx)
+            CalendarSyncManager.syncNow(appCtx)
             WidgetRefresh.refreshAll(appCtx)
             SyncForegroundService.syncServiceStateForCurrentNetwork(appCtx)
         }
@@ -246,14 +274,58 @@ class AndroidHyperOsJsBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun requestCalendarPermissions(): Boolean {
+        if (CalendarSyncManager.hasCalendarPermissions(activity.applicationContext)) {
+            return true
+        }
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(
+                    Manifest.permission.READ_CALENDAR,
+                    Manifest.permission.WRITE_CALENDAR,
+                ),
+                MainActivity.REQ_CALENDAR_PERMISSIONS,
+            )
+        }
+        return false
+    }
+
+    @JavascriptInterface
+    fun listWritableCalendars(): String {
+        return CalendarSyncManager.listWritableCalendarsJson(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun triggerCalendarSync(): Boolean {
+        val appCtx = activity.applicationContext
+        DidaExecutors.io.execute {
+            CalendarSyncManager.syncNow(appCtx)
+        }
+        return true
+    }
+
+    @JavascriptInterface
     fun triggerTestAlarm(mode: String): Boolean {
         val appCtx = activity.applicationContext
-        val policy = DidaNativeBridge.getDeviceReminderPolicy(appCtx)
+        val upcoming = DidaNativeBridge.listUpcomingReminders(appCtx, horizonMs = 0L)
+        val settings = if (upcoming == null) DidaNativeBridge.getDeviceReminderSettings(appCtx) else null
+        val policy = upcoming?.policy ?: settings?.policy ?: DidaNativeBridge.getDeviceReminderPolicy(appCtx)
         if (policy == "silent") {
             return false
         }
         val requestedStrong = mode == "strong"
         val normalized = if (requestedStrong && policy != "soft_only") "strong" else "soft"
+        val snoozePresets = upcoming?.snoozePresets ?: listOf(10, 20, 30, 60)
+        val autoEscalate = upcoming?.autoEscalateOnSnooze ?: true
+        val defaultFocusMinutes = upcoming?.defaultFocusMinutes ?: 25
+        val defaultIcebreakerMinutes = upcoming?.defaultIcebreakerMinutes ?: 5
+        val strongSoundPreset = upcoming?.strongSoundPreset ?: settings?.strongSoundPreset ?: "alarm_pulse"
+        val customSoundFile = upcoming?.customSoundFile ?: settings?.customSoundFile
+        val soundVolume = upcoming?.soundVolume ?: settings?.soundVolume ?: 0.8
+        val title = if (normalized == "strong") "强提醒测试" else "轻提醒测试"
+        val renderedTitle = if (normalized == "strong") "Faro 强提醒测试" else "Faro 轻提醒测试"
+        val renderedBody = "这是一个测试提醒，不会写入你的任务或日历"
         val intent = Intent(appCtx, StrongAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -262,13 +334,19 @@ class AndroidHyperOsJsBridge(private val activity: MainActivity) {
             putExtra(AlarmScheduler.EXTRA_TASK_ID, "")
             putExtra(AlarmScheduler.EXTRA_OCCURRENCE_KEY, "")
             putExtra(AlarmScheduler.EXTRA_REMINDER_ID, "")
-            putExtra(
-                AlarmScheduler.EXTRA_TITLE,
-                if (normalized == "strong") "强提醒测试" else "轻提醒测试",
-            )
+            putExtra(AlarmScheduler.EXTRA_TITLE, title)
+            putExtra(AlarmScheduler.EXTRA_RENDERED_TITLE, renderedTitle)
+            putExtra(AlarmScheduler.EXTRA_RENDERED_BODY, renderedBody)
             putExtra(AlarmScheduler.EXTRA_MODE, normalized)
             putExtra(AlarmScheduler.EXTRA_ESCALATED_STRONG, false)
             putExtra(AlarmScheduler.EXTRA_SOFT_ONLY, policy == "soft_only")
+            putExtra(AlarmScheduler.EXTRA_SNOOZE_PRESETS, snoozePresets.toIntArray())
+            putExtra(AlarmScheduler.EXTRA_AUTO_ESCALATE, autoEscalate)
+            putExtra(AlarmScheduler.EXTRA_DEFAULT_FOCUS_MIN, defaultFocusMinutes)
+            putExtra(AlarmScheduler.EXTRA_DEFAULT_ICEBREAKER_MIN, defaultIcebreakerMinutes)
+            putExtra(AlarmScheduler.EXTRA_STRONG_SOUND_PRESET, strongSoundPreset)
+            putExtra(AlarmScheduler.EXTRA_CUSTOM_SOUND_FILE, customSoundFile.orEmpty())
+            putExtra(AlarmScheduler.EXTRA_SOUND_VOLUME, soundVolume)
         }
         return try {
             appCtx.startActivity(intent)

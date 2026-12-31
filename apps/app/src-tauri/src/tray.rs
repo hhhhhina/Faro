@@ -87,7 +87,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
     let autostart_item =
         CheckMenuItem::with_id(app, "autostart", "开机自启", true, initial_autostart, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 DidaLike", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Faro · 澄屿", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -113,7 +113,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("DidaLike")
+        .tooltip("Faro · 澄屿")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {

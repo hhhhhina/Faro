@@ -40,6 +40,15 @@ object AlarmScheduler {
     const val EXTRA_SNOOZE_COUNT = "snooze_count"
     const val EXTRA_ESCALATED_STRONG = "escalated_strong"
     const val EXTRA_SOFT_ONLY = "soft_only"
+    const val EXTRA_RENDERED_TITLE = "rendered_title"
+    const val EXTRA_RENDERED_BODY = "rendered_body"
+    const val EXTRA_SNOOZE_PRESETS = "snooze_presets"
+    const val EXTRA_AUTO_ESCALATE = "auto_escalate"
+    const val EXTRA_DEFAULT_FOCUS_MIN = "default_focus_min"
+    const val EXTRA_DEFAULT_ICEBREAKER_MIN = "default_icebreaker_min"
+    const val EXTRA_STRONG_SOUND_PRESET = "strong_sound_preset"
+    const val EXTRA_CUSTOM_SOUND_FILE = "custom_sound_file"
+    const val EXTRA_SOUND_VOLUME = "sound_volume"
 
     fun requestCodeFor(fireKey: String): Int {
         val code = fireKey.hashCode() and 0x7fffffff
@@ -138,7 +147,7 @@ object AlarmScheduler {
             Log.w(TAG, "Skipping alarm reschedule due to native bridge error; keeping existing alarms")
             return
         }
-        if (upcoming.policy == "silent") {
+        if (upcoming.policy == "silent" || !upcoming.androidLocalAlarmEnabled) {
             for (oldKey in previousKeys) {
                 cancelAlarmInternal(appCtx, alarmManager, oldKey)
             }
@@ -193,6 +202,15 @@ object AlarmScheduler {
                 putExtra(EXTRA_FIRE_AT_MS, reminder.fireAtMs)
                 putExtra(EXTRA_SNOOZE_COUNT, reminder.snoozeCount)
                 putExtra(EXTRA_ESCALATED_STRONG, reminder.escalatedStrong)
+                putExtra(EXTRA_RENDERED_TITLE, reminder.renderedTitle)
+                putExtra(EXTRA_RENDERED_BODY, reminder.renderedBody)
+                putExtra(EXTRA_SNOOZE_PRESETS, upcoming.snoozePresets.toIntArray())
+                putExtra(EXTRA_AUTO_ESCALATE, upcoming.autoEscalateOnSnooze)
+                putExtra(EXTRA_DEFAULT_FOCUS_MIN, upcoming.defaultFocusMinutes)
+                putExtra(EXTRA_DEFAULT_ICEBREAKER_MIN, upcoming.defaultIcebreakerMinutes)
+                putExtra(EXTRA_STRONG_SOUND_PRESET, upcoming.strongSoundPreset)
+                putExtra(EXTRA_CUSTOM_SOUND_FILE, upcoming.customSoundFile.orEmpty())
+                putExtra(EXTRA_SOUND_VOLUME, upcoming.soundVolume)
             }
             val pending = PendingIntent.getBroadcast(
                 appCtx,

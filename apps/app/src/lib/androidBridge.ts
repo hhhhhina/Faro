@@ -6,7 +6,15 @@ export type HyperOsSettingKind =
   | "exact_alarm"
   | "fullscreen"
   | "battery"
-  | "notifications";
+  | "notifications"
+  | "calendar";
+
+export interface AndroidWritableCalendar {
+  id: number;
+  displayName: string;
+  accountName: string;
+  isPrimary: boolean;
+}
 
 export interface HyperOsPermissionStatus {
   platform: "android";
@@ -17,6 +25,7 @@ export interface HyperOsPermissionStatus {
   notificationsGranted: boolean;
   fullScreenIntentGranted: boolean;
   batteryOptimizationIgnored: boolean;
+  calendarGranted: boolean;
 }
 
 export interface DidaAndroidBridgeNative {
@@ -25,6 +34,9 @@ export interface DidaAndroidBridgeNative {
   rescheduleAlarms(): boolean;
   triggerTestAlarm(mode: "soft" | "strong"): boolean;
   consumePendingView(): string;
+  requestCalendarPermissions?(): boolean;
+  listWritableCalendars?(): string;
+  triggerCalendarSync?(): boolean;
 }
 
 declare global {
@@ -58,6 +70,7 @@ export function getHyperOsPermissionStatus(): HyperOsPermissionStatus | null {
       notificationsGranted: Boolean(parsed.notificationsGranted),
       fullScreenIntentGranted: Boolean(parsed.fullScreenIntentGranted),
       batteryOptimizationIgnored: Boolean(parsed.batteryOptimizationIgnored),
+      calendarGranted: Boolean(parsed.calendarGranted),
     };
   } catch {
     return null;
@@ -102,5 +115,55 @@ export function consumeAndroidPendingView(): string | null {
     return value && value.trim().length > 0 ? value.trim() : null;
   } catch {
     return null;
+  }
+}
+
+export function requestAndroidCalendarPermissions(): boolean {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.requestCalendarPermissions !== "function") {
+    return false;
+  }
+  try {
+    return Boolean(bridge.requestCalendarPermissions());
+  } catch {
+    return false;
+  }
+}
+
+export function listAndroidWritableCalendars(): AndroidWritableCalendar[] {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.listWritableCalendars !== "function") {
+    return [];
+  }
+  try {
+    const raw = bridge.listWritableCalendars();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is Partial<AndroidWritableCalendar> =>
+          item !== null && typeof item === "object" && typeof item.id === "number",
+      )
+      .map((item) => ({
+        id: item.id as number,
+        displayName: typeof item.displayName === "string" ? item.displayName : "",
+        accountName: typeof item.accountName === "string" ? item.accountName : "",
+        isPrimary: Boolean(item.isPrimary),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function triggerAndroidCalendarSync(): boolean {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.triggerCalendarSync !== "function") {
+    return false;
+  }
+  try {
+    return Boolean(bridge.triggerCalendarSync());
+  } catch {
+    return false;
   }
 }

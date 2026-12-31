@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tauri::{AppHandle, Emitter};
 
 #[cfg(desktop)]
-use dida_core::{DidaDb, DueReminder, ThemeRepo, WidgetStyle};
+use dida_core::{DidaDb, DueReminder, SettingsRepo, ThemeRepo, WidgetStyle};
 #[cfg(not(desktop))]
 use dida_core::{DidaDb, ThemeRepo, WidgetStyle};
 
@@ -96,7 +96,7 @@ pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String>
             kind: "capsule",
             label: "widget-capsule",
             url: "widget.html?kind=capsule",
-            title: "DidaLike · 番茄胶囊",
+            title: "Faro · 番茄胶囊",
             default_width: 260,
             default_height: 64,
             layer: WidgetLayer::AlwaysOnTop,
@@ -106,7 +106,7 @@ pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String>
             kind: "quick-capture",
             label: "quick-capture",
             url: "widget.html?kind=quick-capture",
-            title: "DidaLike · 快速添加",
+            title: "Faro · 快速添加",
             default_width: 560,
             default_height: 140,
             layer: WidgetLayer::Spotlight,
@@ -116,9 +116,9 @@ pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String>
             kind: "strong-alert",
             label: "strong-alert",
             url: "widget.html?kind=alert",
-            title: "DidaLike · 日程提醒",
-            default_width: 440,
-            default_height: 340,
+            title: "Faro · 日程提醒",
+            default_width: 400,
+            default_height: 310,
             layer: WidgetLayer::Alert,
             resizable: false,
         }),
@@ -272,9 +272,19 @@ pub fn open_or_toggle_widget(
         }
 
         if let Some(win) = existing {
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
+            if desc.layer == WidgetLayer::Alert {
+                let settings = SettingsRepo::load_device_reminder_settings(db).unwrap_or_default();
+                desktop_win::position_and_show_alert_window(
+                    &win,
+                    desc.default_width,
+                    desc.default_height,
+                    settings.windows_popup_steal_focus,
+                );
+            } else {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
             tray::sync_widget_check(app, desc.kind, true);
             return Ok(info_from_style(desc, &style, true));
         }
@@ -300,8 +310,11 @@ pub fn open_or_toggle_widget(
                 .always_on_top(true);
 
         match desc.layer {
-            WidgetLayer::Spotlight | WidgetLayer::Alert => {
+            WidgetLayer::Spotlight => {
                 builder = builder.center();
+            }
+            WidgetLayer::Alert => {
+                builder = builder.visible(false);
             }
             WidgetLayer::AlwaysOnTop => {
                 if let (Some(x), Some(y)) = (style.x, style.y) {
@@ -340,7 +353,13 @@ pub fn open_or_toggle_widget(
                         }
                     }
                 });
-                let _ = win.set_focus();
+                let settings = SettingsRepo::load_device_reminder_settings(db).unwrap_or_default();
+                desktop_win::position_and_show_alert_window(
+                    &win,
+                    width,
+                    height,
+                    settings.windows_popup_steal_focus,
+                );
             }
             WidgetLayer::AlwaysOnTop => {}
         }
@@ -456,7 +475,7 @@ mod tests {
         let cases = [
             ("capsule", "widget-capsule", "widget.html?kind=capsule", 260, 64, WidgetLayer::AlwaysOnTop, false),
             ("quick-capture", "quick-capture", "widget.html?kind=quick-capture", 560, 140, WidgetLayer::Spotlight, false),
-            ("strong-alert", "strong-alert", "widget.html?kind=alert", 440, 340, WidgetLayer::Alert, false),
+            ("strong-alert", "strong-alert", "widget.html?kind=alert", 400, 310, WidgetLayer::Alert, false),
         ];
 
         for (kind, label, url, w, h, layer, resizable) in cases {
@@ -476,5 +495,18 @@ mod tests {
                 "widget kind '{removed}' must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn widget_descriptors_use_faro_branding_and_bottom_right_alert_dimensions() {
+        let capsule = resolve_widget_descriptor("capsule").unwrap();
+        assert_eq!(capsule.title, "Faro · 番茄胶囊");
+        let quick = resolve_widget_descriptor("quick-capture").unwrap();
+        assert_eq!(quick.title, "Faro · 快速添加");
+        let alert = resolve_widget_descriptor("strong-alert").unwrap();
+        assert_eq!(alert.title, "Faro · 日程提醒");
+        assert_eq!(alert.default_width, 400);
+        assert_eq!(alert.default_height, 310);
+        assert_eq!(alert.layer, WidgetLayer::Alert);
     }
 }

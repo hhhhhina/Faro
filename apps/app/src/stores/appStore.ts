@@ -17,6 +17,8 @@ import {
 } from "../lib/api";
 import { useEconomyStore } from "./economyStore";
 
+export type CalendarMode = "day" | "week" | "month";
+
 export type AppViewKey =
   | "inbox"
   | "today"
@@ -33,7 +35,7 @@ export type AppViewKey =
 
 export type ActiveView =
   | { key: Exclude<AppViewKey, "list" | "tag" | "calendar"> }
-  | { key: "calendar"; initialDate?: string }
+  | { key: "calendar"; initialDate?: string; initialMode?: CalendarMode }
   | { key: "list"; listId: string }
   | { key: "tag"; tag: string };
 

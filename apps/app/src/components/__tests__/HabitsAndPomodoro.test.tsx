@@ -183,6 +183,39 @@ function makeFocusStats(overrides: Partial<FocusStats> = {}): FocusStats {
   };
 }
 
+const CLOCK_ONLY_TO_FAKE = [
+  "Date",
+  "setInterval",
+  "clearInterval",
+] as const;
+
+const DEBOUNCE_TO_FAKE = [
+  "Date",
+  "setTimeout",
+  "clearTimeout",
+] as const;
+
+async function waitForViewTransition(check: () => void, maxFrames = 30): Promise<void> {
+  for (let i = 0; i < maxFrames; i += 1) {
+    try {
+      check();
+      return;
+    } catch {
+      await act(async () => {
+        if (vi.isFakeTimers()) {
+          vi.advanceTimersByTime(20);
+          await new Promise<void>((resolve) => setTimeout(resolve, 16));
+        } else {
+          await new Promise<void>((resolve) => {
+            window.requestAnimationFrame(() => resolve());
+          });
+        }
+      });
+    }
+  }
+  check();
+}
+
 describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wiring", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -279,8 +312,17 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     cleanup();
+    if (vi.isFakeTimers()) {
+      // Drain jsdom's pending rAF interval while fake timers are still active
+      // so numberOfOngoingAnimationFrameCallbacks resets to 0 before restoring real timers.
+      for (let i = 0; i < 6; i += 1) {
+        act(() => {
+          vi.advanceTimersByTime(20);
+        });
+      }
+      vi.useRealTimers();
+    }
   });
 
   it("HabitsView groups habits strictly under 早间 / 午间 / 晚间 / 全天 with zero overdue labels and invokes habitCheckin", async () => {
@@ -364,8 +406,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
   });
 
   it("PomodoroView binds a task, starts countdown, switches to count-up flow without resetting elapsed time, and calls focusFinish", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    vi.setSystemTime(new Date("2026-12-25T10:00:00+08:00"));
+    vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...CLOCK_ONLY_TO_FAKE] });
 
     const tasks = [
       makeTask("task-1", "撰写产品方案"),
@@ -471,8 +512,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
   });
 
   it("PomodoroView offers overtime flow continuation when countdown reaches 0", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    vi.setSystemTime(new Date("2026-12-25T14:00:00+08:00"));
+    vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...CLOCK_ONLY_TO_FAKE] });
 
     const session: FocusSession = {
       id: "focus-ot-1",
@@ -645,20 +685,25 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     // Navigate to Pomodoro
     fireEvent.click(sidebar.getByRole("button", { name: "番茄专注" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("pomodoro-view")).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("pomodoro-view")).toBeTruthy();
+      },
+      { timeout: 3000 },
+    );
 
     // Navigate to Calendar
     fireEvent.click(sidebar.getByRole("button", { name: "日历" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("calendar-view")).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("calendar-view")).toBeTruthy();
+      },
+      { timeout: 3000 },
+    );
   });
 
   it("preserves an active focus session when navigating away from Pomodoro and back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    vi.setSystemTime(new Date("2026-12-25T15:00:00+08:00"));
+    vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...CLOCK_ONLY_TO_FAKE] });
 
     const session: FocusSession = {
       id: "focus-persist-1",
@@ -683,9 +728,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     // Open Pomodoro and start a focus session
     fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    await waitForViewTransition(() => {
+      expect(screen.getByRole("button", { name: "开始专注" })).toBeTruthy();
     });
 
     await act(async () => {
@@ -702,11 +746,9 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("00:30");
 
     fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "任务" }));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    await waitForViewTransition(() => {
+      expect(screen.getByTestId("task-list-view")).toBeTruthy();
     });
-    expect(screen.getByTestId("task-list-view")).toBeTruthy();
 
     act(() => {
       vi.advanceTimersByTime(45_000);
@@ -714,9 +756,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     // Return to Pomodoro -> exact wall-clock elapsed time (01:15) and session intact
     fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    await waitForViewTransition(() => {
+      expect(screen.getByTestId("pomodoro-elapsed")).toBeTruthy();
     });
 
     expect(mockApi.focusStart).toHaveBeenCalledTimes(1);
@@ -725,8 +766,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
   });
 
   it("keeps short breaks strictly client-side without calling focusStart or focusFinish", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    vi.setSystemTime(new Date("2026-12-25T16:00:00+08:00"));
+    vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...CLOCK_ONLY_TO_FAKE] });
 
     render(<PomodoroView />);
     await act(async () => {
@@ -769,7 +809,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(screen.queryByTestId("appearance-error-banner")).toBeNull();
 
     // 2. Debounced slider applies CSS tokens immediately while batching IPC write
-    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...DEBOUNCE_TO_FAKE] });
     mockApi.localAppearanceSave.mockClear();
     mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
 
@@ -1013,7 +1053,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(readout.textContent).toContain("20 分钟");
   });
 
-  it("SettingsAppearanceModal switches to 桌面与提醒 tab showing only Pomodoro capsule, reminder policy, autostart, and reminder tests", async () => {
+  it("SettingsAppearanceModal switches to 提醒与个性化 tab showing Pomodoro capsule, reminder policy, autostart, and reminder tests", async () => {
     mockApi.widgetListState.mockResolvedValue([
       {
         kind: "capsule",
@@ -1039,8 +1079,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(screen.getByText("明暗模式")).toBeTruthy();
     expect(screen.queryByText("精选预设")).toBeNull();
 
-    // Switch to 桌面与提醒 tab
-    fireEvent.click(screen.getByRole("tab", { name: /桌面与提醒/ }));
+    // Switch to 提醒与个性化 tab
+    fireEvent.click(screen.getByRole("tab", { name: /提醒与个性化/ }));
 
     await waitFor(() => {
       expect(mockApi.widgetListState).toHaveBeenCalledTimes(1);
@@ -1252,10 +1292,10 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       fireEvent.click(within(backupSection).getByRole("button", { name: /导出完整备份/ }));
       await waitFor(() => {
         expect(mockApi.backupExportJson).toHaveBeenCalledTimes(1);
-        expect(backupSection.textContent).toContain("已导出完整备份");
+        expect(backupSection.textContent).toMatch(/已导出完整备份（faro-backup-\d{4}-\d{2}-\d{2}\.json）/);
       });
 
-      const backupFile = new File([backupContent], "didalike-backup.json", {
+      const backupFile = new File([backupContent], "faro-backup.json", {
         type: "application/json",
       });
       fireEvent.change(within(backupSection).getByLabelText("选择备份 JSON 文件"), {
@@ -1263,7 +1303,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       });
 
       await waitFor(() => {
-        expect(backupSection.textContent).toContain("didalike-backup.json");
+        expect(backupSection.textContent).toContain("faro-backup.json");
       });
 
       mockApi.themeGet.mockClear();

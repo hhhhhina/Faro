@@ -11,26 +11,74 @@ use commands::{
     build_command, BackupCommands, Cli, Commands, OutputKind, SyncCommands, SyncLanCommands,
 };
 use dida_core::{
-    discover_lan_hosts, handle_mcp_request, CliEnvelope, DidaDb, IpcExecOutcome, McpScope,
+    discover_lan_hosts, handle_mcp_request_with_meta, CliEnvelope, DidaDb, IpcExecOutcome,
+    McpScope,
 };
-use ipc_client::{execute_command, resolve_db_path};
+use ipc_client::{execute_command, forward_mcp_via_ipc, resolve_db_path, CliMcpHostOps};
 use output::{write_error, write_outcome};
 
+fn normalize_settings_set_args(raw_args: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut i = 1usize; // skip argv[0]
+    let mut saw_settings = false;
+    let mut in_settings_set = false;
+    if let Some(first) = raw_args.first() {
+        out.push(first.clone());
+    }
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
+        if arg == "--" {
+            out.extend_from_slice(&raw_args[i..]);
+            break;
+        }
+        if !in_settings_set {
+            // Skip values belonging to option-taking global flags before subcommand discovery.
+            if matches!(arg.as_str(), "--db" | "--tz") {
+                out.push(arg.clone());
+                if i + 1 < raw_args.len() {
+                    out.push(raw_args[i + 1].clone());
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if !arg.starts_with('-') {
+                if !saw_settings && arg == "settings" {
+                    saw_settings = true;
+                } else if saw_settings && arg == "set" {
+                    in_settings_set = true;
+                }
+            }
+            out.push(arg.clone());
+            i += 1;
+            continue;
+        }
+
+        if let Some(val) = arg.strip_prefix("--json=") {
+            out.push(format!("--patch-json={val}"));
+            i += 1;
+        } else if arg == "--json" {
+            if let Some(next) = raw_args.get(i + 1) {
+                if !next.starts_with('-') {
+                    out.push("--patch-json".to_string());
+                    out.push(next.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            out.push(arg.clone());
+            i += 1;
+        } else {
+            out.push(arg.clone());
+            i += 1;
+        }
+    }
+    out
+}
+
 fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
-    let db_path = match resolve_db_path(db_override) {
-        Ok(p) => p,
-        Err(msg) => {
-            let _ = writeln!(io::stderr(), "faro mcp error: {msg}");
-            return 1;
-        }
-    };
-    let db = match DidaDb::open(&db_path) {
-        Ok(db) => db,
-        Err(err) => {
-            let _ = writeln!(io::stderr(), "faro mcp error: failed to open database: {err}");
-            return 1;
-        }
-    };
+    let mut lazy_local: Option<(DidaDb, CliMcpHostOps)> = None;
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -62,7 +110,35 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
         }
 
         let resp_opt = match serde_json::from_str::<serde_json::Value>(cleaned) {
-            Ok(req) => handle_mcp_request(&db, McpScope::ReadWrite, req),
+            Ok(req) => {
+                if let Some(proxied) = forward_mcp_via_ipc(db_override, &req) {
+                    proxied
+                } else {
+                    if lazy_local.is_none() {
+                        let db_path = match resolve_db_path(db_override) {
+                            Ok(p) => p,
+                            Err(msg) => {
+                                let _ = writeln!(io::stderr(), "faro mcp error: {msg}");
+                                return 1;
+                            }
+                        };
+                        let db = match DidaDb::open(&db_path) {
+                            Ok(db) => db,
+                            Err(err) => {
+                                let _ = writeln!(
+                                    io::stderr(),
+                                    "faro mcp error: failed to open database: {err}"
+                                );
+                                return 1;
+                            }
+                        };
+                        let host_ops = CliMcpHostOps::from_db(db_path, &db);
+                        lazy_local = Some((db, host_ops));
+                    }
+                    let (db, host_ops) = lazy_local.as_ref().expect("lazy local db initialized");
+                    handle_mcp_request_with_meta(db, McpScope::ReadWrite, req, host_ops).response
+                }
+            }
             Err(err) => Some(serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": serde_json::Value::Null,
@@ -87,9 +163,10 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
 
 pub fn run_cli() {
     let raw_args: Vec<String> = std::env::args().collect();
-    let json_hint = raw_args.iter().any(|a| a == "--json");
+    let normalized_args = normalize_settings_set_args(&raw_args);
+    let json_hint = normalized_args.iter().any(|a| a == "--json");
 
-    let cli = match Cli::try_parse_from(&raw_args) {
+    let cli = match Cli::try_parse_from(&normalized_args) {
         Ok(cli) => cli,
         Err(err) => {
             let kind = err.kind();

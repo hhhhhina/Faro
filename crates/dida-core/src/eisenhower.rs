@@ -93,6 +93,7 @@ mod tests {
             micro_step_0: None,
             prep_draft_md: None,
             waiting_reason: None,
+            reminder_message: None,
             tags: Vec::new(),
             reminders: Vec::new(),
         }

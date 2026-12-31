@@ -348,6 +348,8 @@ pub struct Task {
     pub prep_draft_md: Option<String>,
     #[serde(default)]
     pub waiting_reason: Option<String>,
+    #[serde(default)]
+    pub reminder_message: Option<String>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminder>,
 }
@@ -382,6 +384,8 @@ pub struct CreateTaskInput {
     pub prep_draft_md: Option<String>,
     #[serde(default)]
     pub waiting_reason: Option<String>,
+    #[serde(default)]
+    pub reminder_message: Option<String>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminderInput>,
 }
@@ -486,6 +490,12 @@ pub struct UpdateTaskInput {
         deserialize_with = "deserialize_double_option"
     )]
     pub waiting_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub reminder_message: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     pub reminders: Option<Vec<TaskReminderInput>>,
 }

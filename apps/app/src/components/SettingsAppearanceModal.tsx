@@ -22,14 +22,18 @@ import {
 } from "lucide-react";
 import type {
   AmbientMode,
+  AnimationLevel,
+  CalendarDefaultMode,
   ColorMode,
   CornerRadius,
   Density,
+  DeskCalendarMode,
   GlassStyle,
   SidebarMode,
   VisibleModules,
 } from "../lib/api";
 import { useAppStore } from "../stores/appStore";
+import { usePreferencesStore } from "../stores/preferencesStore";
 import { useThemeStore } from "../stores/themeStore";
 import { AmbientBackdrop } from "./AmbientBackdrop";
 import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
@@ -46,10 +50,37 @@ const SETTINGS_TABS: Array<{
   subtitle: string;
   icon: typeof Palette;
 }> = [
-  { id: "appearance", label: "外观", subtitle: "材质、氛围与字号", icon: Palette },
-  { id: "desktop", label: "桌面与提醒", subtitle: "胶囊浮窗与策略", icon: BellRing },
+  { id: "appearance", label: "外观与动效", subtitle: "材质、动效与主页日历", icon: Palette },
+  { id: "desktop", label: "提醒与个性化", subtitle: "弹窗、音效、模板与偏好", icon: BellRing },
   { id: "data", label: "数据与同步", subtitle: "多端同步与备份", icon: Database },
   { id: "ai_memory", label: "AI 与记忆", subtitle: "简报、MCP 与单点 AI", icon: Brain },
+];
+
+const ANIMATION_LEVEL_OPTIONS: Array<{
+  value: AnimationLevel;
+  label: string;
+  desc: string;
+}> = [
+  { value: "smooth", label: "丝滑流畅", desc: "流体弹簧与折光翻页" },
+  { value: "vivid", label: "炫酷景深", desc: "更强 3D 景深与弹性过渡" },
+  { value: "minimal", label: "极简轻动效", desc: "轻柔淡变，极致省电" },
+];
+
+const DESK_CALENDAR_MODE_OPTIONS: Array<{
+  value: DeskCalendarMode;
+  label: string;
+}> = [
+  { value: "day", label: "大数字（一页一天）" },
+  { value: "month", label: "小数字（一页一月）" },
+];
+
+const CALENDAR_DEFAULT_VIEW_OPTIONS: Array<{
+  value: CalendarDefaultMode;
+  label: string;
+}> = [
+  { value: "day", label: "日" },
+  { value: "week", label: "周" },
+  { value: "month", label: "月" },
 ];
 
 export interface SettingsAppearanceModalProps {
@@ -156,6 +187,10 @@ export function SettingsAppearanceModal({
 
   const theme = useThemeStore((s) => s.theme);
   const localAppearance = useThemeStore((s) => s.localAppearance);
+  const preferences = usePreferencesStore((s) => s.preferences);
+  const updatePreferences = usePreferencesStore((s) => s.updatePreferences);
+  const prefsError = usePreferencesStore((s) => s.error);
+  const clearPrefsError = usePreferencesStore((s) => s.clearError);
   const themeError = useThemeStore((s) => s.error);
   const clearThemeError = useThemeStore((s) => s.clearError);
   const updateTheme = useThemeStore((s) => s.updateTheme);
@@ -196,6 +231,7 @@ export function SettingsAppearanceModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    void usePreferencesStore.getState().loadAll().catch(() => {});
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         handleClose();
@@ -483,9 +519,9 @@ export function SettingsAppearanceModal({
                   </h3>
                   <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
                     {activeTab === "appearance"
-                      ? "液态玻璃外观、动态氛围、侧边栏形态与内容字号"
+                      ? "液态玻璃外观、动效强度、主页日历与内容字号"
                       : activeTab === "desktop"
-                        ? "番茄悬浮胶囊、提醒策略与系统自启设置"
+                        ? "提醒通道、音效与模板、专注与新建任务偏好及设备设置"
                         : activeTab === "ai_memory"
                           ? "Faro 记忆灯塔、BYOA MCP 网关与可选本机单点 AI"
                           : "局域网 / WebDAV 端到端加密同步、数据导入导出与主题迁移"}
@@ -686,6 +722,29 @@ export function SettingsAppearanceModal({
                             type="button"
                             aria-label="关闭外观错误提示"
                             onClick={clearThemeError}
+                            className="rounded p-0.5 hover:bg-black/10"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      )}
+
+                      {prefsError && (
+                        <div
+                          role="alert"
+                          data-testid="preferences-error-banner"
+                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                          style={{
+                            borderColor: "rgba(239, 68, 68, 0.35)",
+                            backgroundColor: "rgba(239, 68, 68, 0.12)",
+                            color: "#ef4444",
+                          }}
+                        >
+                          <span>偏好设置保存失败：{prefsError}</span>
+                          <button
+                            type="button"
+                            aria-label="关闭偏好设置错误提示"
+                            onClick={clearPrefsError}
                             className="rounded p-0.5 hover:bg-black/10"
                           >
                             <X size={13} />
@@ -1256,7 +1315,211 @@ export function SettingsAppearanceModal({
                         </div>
                       </section>
 
-                      {/* Card 4: Module visibility toggles */}
+                      {/* Card 4: Motion & Home Desk Calendar */}
+                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
+                        <h4
+                          className="flex items-center gap-1.5 text-[12px] font-semibold"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Sparkles size={13} style={{ color: "var(--accent)" }} />
+                          动效与主页日历
+                        </h4>
+
+                        <div className="space-y-1.5">
+                          <span
+                            className="block text-[11px] font-medium"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            切页与翻页动画强度
+                          </span>
+                          <div
+                            role="radiogroup"
+                            aria-label="动画强度"
+                            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                          >
+                            {ANIMATION_LEVEL_OPTIONS.map((opt) => {
+                              const active = preferences.animation_level === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() =>
+                                    void updatePreferences({ animation_level: opt.value }).catch(
+                                      () => {},
+                                    )
+                                  }
+                                  className="dida-transition cloudy-press flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
+                                  style={{
+                                    borderColor: active
+                                      ? "var(--accent)"
+                                      : "var(--border-subtle)",
+                                    backgroundColor: active
+                                      ? "var(--accent-soft)"
+                                      : "var(--bg-elevated)",
+                                  }}
+                                >
+                                  <span
+                                    className="text-[12px] font-semibold leading-tight"
+                                    style={{
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-primary)",
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </span>
+                                  <span
+                                    className="mt-0.5 text-[10px]"
+                                    style={{ color: "var(--text-tertiary)" }}
+                                  >
+                                    {opt.desc}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              主页日历默认形态
+                            </span>
+                            <div
+                              role="radiogroup"
+                              aria-label="主页日历形态"
+                              className="flex gap-1.5"
+                            >
+                              {DESK_CALENDAR_MODE_OPTIONS.map((opt) => {
+                                const active = preferences.desk_calendar_mode === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={active}
+                                    onClick={() =>
+                                      void updatePreferences({
+                                        desk_calendar_mode: opt.value,
+                                      }).catch(() => {})
+                                    }
+                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border px-2 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: active
+                                        ? "var(--accent)"
+                                        : "var(--border-subtle)",
+                                      backgroundColor: active
+                                        ? "var(--accent-soft)"
+                                        : "var(--bg-elevated)",
+                                      color: active
+                                        ? "var(--accent)"
+                                        : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <span
+                              className="block text-[11px] font-medium"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              日历默认视图
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <div
+                                role="radiogroup"
+                                aria-label="日历默认视图"
+                                className="flex flex-1 gap-1.5"
+                              >
+                                {CALENDAR_DEFAULT_VIEW_OPTIONS.map((opt) => {
+                                  const active = preferences.calendar_default_mode === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={active}
+                                      onClick={() =>
+                                        void updatePreferences({
+                                          calendar_default_mode: opt.value,
+                                        }).catch(() => {})
+                                      }
+                                      className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
+                                      style={{
+                                        borderColor: active
+                                          ? "var(--accent)"
+                                          : "var(--border-subtle)",
+                                        backgroundColor: active
+                                          ? "var(--accent-soft)"
+                                          : "var(--bg-elevated)",
+                                        color: active
+                                          ? "var(--accent)"
+                                          : "var(--text-secondary)",
+                                      }}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={preferences.calendar_show_lunar}
+                                aria-label="默认显示农历"
+                                onClick={() =>
+                                  void updatePreferences({
+                                    calendar_show_lunar: !preferences.calendar_show_lunar,
+                                  }).catch(() => {})
+                                }
+                                className="dida-transition flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium"
+                                style={{
+                                  borderColor: preferences.calendar_show_lunar
+                                    ? "var(--accent)"
+                                    : "var(--border-subtle)",
+                                  backgroundColor: preferences.calendar_show_lunar
+                                    ? "var(--accent-soft)"
+                                    : "var(--bg-elevated)",
+                                  color: preferences.calendar_show_lunar
+                                    ? "var(--accent)"
+                                    : "var(--text-secondary)",
+                                }}
+                              >
+                                <span>农历</span>
+                                <span
+                                  className="flex h-[16px] w-[28px] shrink-0 items-center rounded-full p-0.5 transition-colors"
+                                  style={{
+                                    backgroundColor: preferences.calendar_show_lunar
+                                      ? "var(--accent)"
+                                      : "var(--border-strong)",
+                                  }}
+                                >
+                                  <span
+                                    className="h-[12px] w-[12px] rounded-full bg-white shadow-sm transition-transform"
+                                    style={{
+                                      transform: preferences.calendar_show_lunar
+                                        ? "translateX(12px)"
+                                        : "translateX(0)",
+                                    }}
+                                  />
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Card 5: Module visibility toggles */}
                       <section className="glass-surface space-y-2.5 rounded-2xl p-4">
                         <h4
                           className="flex items-center gap-1.5 text-[12px] font-semibold"

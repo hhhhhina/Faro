@@ -210,7 +210,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
     });
 
     fireEvent.click(screen.getByRole("button", { name: "查看日程" }));
-    expect(onOpenCalendar).toHaveBeenCalledWith("2026-12-30");
+    expect(onOpenCalendar).toHaveBeenCalledWith("2026-12-30", "day");
 
     const resetBtn = screen.getByRole("button", { name: "回今天" });
     fireEvent.click(resetBtn);
@@ -278,6 +278,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       expect(useAppStore.getState().activeView).toEqual({
         key: "calendar",
         initialDate: "2026-12-30",
+        initialMode: "day",
       });
     });
   });

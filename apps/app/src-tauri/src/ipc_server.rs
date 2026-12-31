@@ -9,14 +9,21 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use dida_core::{
-    execute_ipc_command, handle_mcp_request, CliEnvelope, DidaDb, HolidayCalendar, IpcCommand,
-    IpcExecRequest, McpScope, MemoryRepo, SyncEngine,
+    execute_ipc_command_with_host, handle_mcp_request_with_meta, CliEnvelope, DidaDb,
+    HolidayCalendar, IpcCommand, IpcExecRequest, McpHostOps, McpScope, MemoryRepo,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const CONN_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IpcMutationSignals {
+    pub data_changed: bool,
+    pub appearance_changed: bool,
+    pub reminders_changed: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcConnectionInfo {
@@ -40,7 +47,8 @@ impl IpcServer {
         db: Arc<DidaDb>,
         cal: Arc<HolidayCalendar>,
         webdav_sync_lock: Arc<Mutex<()>>,
-        on_mutated: Arc<dyn Fn() + Send + Sync>,
+        host_ops: Arc<dyn McpHostOps + Send + Sync>,
+        on_mutated: Arc<dyn Fn(IpcMutationSignals) + Send + Sync>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -85,6 +93,7 @@ impl IpcServer {
                     let db_ref = Arc::clone(&db);
                     let cal_ref = Arc::clone(&cal);
                     let sync_lock_ref = Arc::clone(&webdav_sync_lock);
+                    let host_ref = Arc::clone(&host_ops);
                     let cb_ref = Arc::clone(&on_mutated);
 
                     thread::spawn(move || {
@@ -94,6 +103,7 @@ impl IpcServer {
                             &db_ref,
                             &cal_ref,
                             &sync_lock_ref,
+                            &host_ref,
                             &cb_ref,
                         );
                     });
@@ -217,7 +227,8 @@ fn handle_connection(
     db: &Arc<DidaDb>,
     cal: &Arc<HolidayCalendar>,
     webdav_sync_lock: &Arc<Mutex<()>>,
-    on_mutated: &Arc<dyn Fn() + Send + Sync>,
+    host_ops: &Arc<dyn McpHostOps + Send + Sync>,
+    on_mutated: &Arc<dyn Fn(IpcMutationSignals) + Send + Sync>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(CONN_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(CONN_IO_TIMEOUT))?;
@@ -240,7 +251,7 @@ fn handle_connection(
             &mut stream,
             200,
             "OK",
-            br#"{"ok":true,"app":"didalike"}"#,
+            br#"{"ok":true,"app":"faro"}"#,
         ),
         ("POST", "/v1/exec") => {
             if !is_authorized(req.authorization.as_deref(), expected_token) {
@@ -266,15 +277,50 @@ fn handle_connection(
                 }
             };
 
-            let outcome = if matches!(exec_req.command, IpcCommand::SyncNow) {
+            let is_sync_now = matches!(exec_req.command, IpcCommand::SyncNow);
+            let appearance_changed = matches!(
+                exec_req.command,
+                IpcCommand::SettingsUpdate { .. }
+                    | IpcCommand::SettingsReset { .. }
+                    | IpcCommand::Undo { .. }
+                    | IpcCommand::BackupRestore { .. }
+            );
+            let reminders_changed = matches!(
+                exec_req.command,
+                IpcCommand::Add { .. }
+                    | IpcCommand::Update { .. }
+                    | IpcCommand::Done { .. }
+                    | IpcCommand::Reschedule { .. }
+                    | IpcCommand::Delete { .. }
+                    | IpcCommand::Batch { .. }
+                    | IpcCommand::Undo { .. }
+                    | IpcCommand::BackupRestore { .. }
+                    | IpcCommand::ImportTicktick { .. }
+                    | IpcCommand::ImportIcs { .. }
+                    | IpcCommand::TaskAttachPrep { .. }
+                    | IpcCommand::TaskDiagnose { .. }
+                    | IpcCommand::TaskRestore { .. }
+                    | IpcCommand::DumpResolve { .. }
+                    | IpcCommand::HabitCreate { .. }
+                    | IpcCommand::HabitUpdate { .. }
+                    | IpcCommand::HabitArchive { .. }
+                    | IpcCommand::SettingsUpdate { .. }
+                    | IpcCommand::SettingsReset { .. }
+            );
+
+            let outcome = if is_sync_now {
                 let _guard = webdav_sync_lock.lock().unwrap_or_else(|e| e.into_inner());
-                execute_ipc_command(db, cal, exec_req.command)
+                execute_ipc_command_with_host(db, cal, exec_req.command, host_ops.as_ref())
             } else {
-                execute_ipc_command(db, cal, exec_req.command)
+                execute_ipc_command_with_host(db, cal, exec_req.command, host_ops.as_ref())
             };
 
             if outcome.mutated {
-                on_mutated();
+                on_mutated(IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed,
+                    reminders_changed,
+                });
             }
 
             let (status, reason) = if outcome.exit_code == 1 {
@@ -315,14 +361,16 @@ fn handle_connection(
                 }
             };
 
-            let seq_before = SyncEngine::latest_seq(db).unwrap_or(0);
-            let rpc_resp = handle_mcp_request(db, scope, rpc_req);
-            let seq_after = SyncEngine::latest_seq(db).unwrap_or(0);
-            if seq_after > seq_before {
-                on_mutated();
+            let outcome = handle_mcp_request_with_meta(db, scope, rpc_req, host_ops.as_ref());
+            if outcome.mutated {
+                on_mutated(IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed: outcome.appearance_changed,
+                    reminders_changed: outcome.reminders_changed,
+                });
             }
 
-            match rpc_resp {
+            match outcome.response {
                 Some(resp) => {
                     let body = serde_json::to_vec(&resp)
                         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
@@ -657,7 +705,8 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(move || {
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
         )
@@ -677,7 +726,7 @@ mod tests {
         assert_eq!(health_status, 200);
         let health_json: serde_json::Value = serde_json::from_slice(&health_body).unwrap();
         assert_eq!(health_json["ok"], true);
-        assert_eq!(health_json["app"], "didalike");
+        assert_eq!(health_json["app"], "faro");
 
         let batch_req = IpcExecRequest {
             command: IpcCommand::Batch {
@@ -819,7 +868,8 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(move || {
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
         )
@@ -911,7 +961,8 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(move || {
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
         )
@@ -968,7 +1019,8 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::clone(&sync_lock),
-            Arc::new(|| {}),
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(|_sig| {}),
         )
         .unwrap();
 
@@ -1020,7 +1072,8 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(move || {
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
         )
@@ -1155,6 +1208,163 @@ mod tests {
         let ipc_json: serde_json::Value = serde_json::from_slice(&body_ipc).unwrap();
         assert_eq!(ipc_json["result"]["isError"], false);
         assert_eq!(changes.load(Ordering::SeqCst), 2);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn mcp_local_setting_mutation_triggers_hot_reload_even_with_zero_sync_ops() {
+        let ipc_path = temp_ipc_path("mcp-local-hot-reload");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
+        let signals_cb = Arc::clone(&signals_log);
+
+        let mcp_cfg = MemoryRepo::save_mcp_config(&db, true, false, None).unwrap();
+        let rw_token = mcp_cfg.read_write_token.expect("read_write_token generated");
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |sig| {
+                signals_cb.lock().unwrap().push(sig);
+            }),
+        )
+        .unwrap();
+
+        let sync_ops_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops_before, 0);
+
+        let req_bytes = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": {
+                    "local_appearance": { "sidebar_mode": "collapsed" },
+                    "reminder_settings": { "windows_system_toast_enabled": false },
+                    "source_agent": "test-mcp"
+                }
+            }
+        }))
+        .unwrap();
+        let (status, body) = send_raw_http(
+            server.port(),
+            "POST",
+            "/mcp",
+            Some(&rw_token),
+            Some(&req_bytes),
+        );
+        assert_eq!(status, 200);
+        let resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(resp["result"]["isError"], false, "unexpected response: {resp}");
+
+        let sync_ops_after: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops_after, 0, "device-local settings must emit 0 sync_ops");
+
+        let recorded = signals_log.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![IpcMutationSignals {
+                data_changed: true,
+                appearance_changed: true,
+                reminders_changed: true,
+            }]
+        );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());
+    }
+
+    #[test]
+    fn ipc_v1_exec_task_diagnose_and_dump_resolve_set_reminders_changed() {
+        let ipc_path = temp_ipc_path("v1-reminders-changed");
+        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let cal = Arc::new(HolidayCalendar::bundled());
+        let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
+        let signals_cb = Arc::clone(&signals_log);
+
+        let task = TaskRepo::create(&db, CreateTaskInput::title("拖延任务")).unwrap();
+        let dump = MemoryRepo::add_brain_dump(&db, "明天给设计发邮件", "test").unwrap();
+
+        let server = IpcServer::start(
+            ipc_path.clone(),
+            Arc::clone(&db),
+            Arc::clone(&cal),
+            Arc::new(Mutex::new(())),
+            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(move |sig| {
+                signals_cb.lock().unwrap().push(sig);
+            }),
+        )
+        .unwrap();
+
+        let diag_bytes = serde_json::to_vec(&IpcExecRequest {
+            command: IpcCommand::TaskDiagnose {
+                id: task.id,
+                action: dida_core::DiagnoseAction::MoveWaiting,
+                detail: Some("等待回复".into()),
+            },
+        })
+        .unwrap();
+        let (st_diag, body_diag) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&diag_bytes),
+        );
+        assert_eq!(st_diag, 200);
+        let env_diag: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body_diag).unwrap();
+        assert!(env_diag.ok, "unexpected TaskDiagnose envelope: {env_diag:?}");
+
+        let resolve_bytes = serde_json::to_vec(&IpcExecRequest {
+            command: IpcCommand::DumpResolve {
+                id: dump.id,
+                tasks: Some(vec![CreateTaskInput::title("给设计发邮件")]),
+                tz: "Asia/Shanghai".into(),
+                source_agent: Some("test-cli".into()),
+            },
+        })
+        .unwrap();
+        let (st_res, body_res) = send_raw_http(
+            server.port(),
+            "POST",
+            "/v1/exec",
+            Some(server.token()),
+            Some(&resolve_bytes),
+        );
+        assert_eq!(st_res, 200);
+        let env_res: CliEnvelope<serde_json::Value> = serde_json::from_slice(&body_res).unwrap();
+        assert!(env_res.ok, "unexpected DumpResolve envelope: {env_res:?}");
+
+        let recorded = signals_log.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed: false,
+                    reminders_changed: true,
+                },
+                IpcMutationSignals {
+                    data_changed: true,
+                    appearance_changed: false,
+                    reminders_changed: true,
+                },
+            ]
+        );
 
         drop(server);
         let _ = std::fs::remove_dir_all(ipc_path.parent().unwrap());

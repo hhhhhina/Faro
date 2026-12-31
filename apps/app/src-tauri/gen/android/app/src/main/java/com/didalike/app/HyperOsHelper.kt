@@ -65,6 +65,7 @@ object HyperOsHelper {
         }
 
         val batteryOptimizationIgnored = pm?.isIgnoringBatteryOptimizations(appCtx.packageName) == true
+        val calendarGranted = CalendarSyncManager.hasCalendarPermissions(appCtx)
 
         return JSONObject()
             .put("platform", "android")
@@ -75,6 +76,7 @@ object HyperOsHelper {
             .put("notificationsGranted", notificationsGranted)
             .put("fullScreenIntentGranted", fullScreenIntentGranted)
             .put("batteryOptimizationIgnored", batteryOptimizationIgnored)
+            .put("calendarGranted", calendarGranted)
             .toString()
     }
 
@@ -86,6 +88,7 @@ object HyperOsHelper {
             "fullscreen" -> openFullScreenIntentSettings(context)
             "battery" -> openBatterySettings(context)
             "notifications" -> openNotificationSettings(context)
+            "calendar" -> openAppDetailsFallback(context)
             else -> openAppDetailsFallback(context)
         }
     }

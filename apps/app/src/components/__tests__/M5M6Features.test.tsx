@@ -197,6 +197,10 @@ describe("M5 & M6 Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, Brain Dum
       loading: false,
       error: null,
     });
+    // Pin Date to 2026-12-30 so refreshAll() keeps deterministic local date across rollovers
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 30, 12, 0, 0));
+
     useAppStore.setState({
       activeView: { key: "today" },
       tasks: [],
@@ -233,6 +237,7 @@ describe("M5 & M6 Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, Brain Dum
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   it("1. WishPoolView displays spend/T3 progress, combo & loot bag, and handles create, lock T3, and redeem with VFX overlay", async () => {
