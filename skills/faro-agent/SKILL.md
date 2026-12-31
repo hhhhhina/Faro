@@ -43,6 +43,8 @@ Parameter names, enums, and required fields are discoverable from the server's o
 - **ReadWrite (26):** `update_settings`, `reset_settings`, `create_task`, `update_task`, `delete_task`, `restore_task`, `complete_task`, `diagnose_task`, `attach_prep_draft`, `batch_plan`, `undo_batch`, `create_list`, `update_list`, `delete_list`, `create_habit`, `update_habit`, `archive_habit`, `checkin_habit`, `create_wish`, `update_wish`, `delete_wish`, `redeem_wish`, `upsert_memory`, `update_memory`, `delete_memory`, `ingest_brain_dump`.
 
 Behaviors that are **not** obvious from the schemas:
+- Identifier arguments are always `<entity>_id`: `task_id` (not `id`), `list_id`, `habit_id`, `wish_id`, `memory_id`, plus `batch_id` / `dump_id`. When unsure of any other argument name, call `tools/list` once and read the `inputSchema`.
+- Minimal stdio handshake: send `initialize` (with `protocolVersion`, `capabilities`, `clientInfo`), then the id-less notification `notifications/initialized` (no response is written), then `tools/list` / `tools/call`. Keep one `faro mcp` process for the whole session.
 - `update_task` / `update_list` / `update_habit`: `null` clears nullable fields; omitted fields stay unchanged.
 - `update_settings` / `reset_settings` are undoable and reject `ai_provider` and secret keys; `get_settings` never returns secrets.
 - `batch_plan` is atomic; use `dry_run` first, then `strict` to roll back on conflicts. Surface the returned `batch_id` and revert with `undo_batch`.
@@ -77,6 +79,14 @@ Exit codes:
 - `0` — Success (`ok: true`, including `--dry-run` previews with conflicts).
 - `2` — Domain/input rejection: schedule conflict under `--strict`, forbidden setting key, validation error, not found, or already-undone `batch_id` (`ok: false`).
 - `1` — Unexpected runtime, IO, IPC transport, or database error (`ok: false`).
+
+## Argument Formats (verified against the CLI parser)
+
+- **`<DT>` (`--start` / `--end`)**: `2027-01-01T14:00`, `2027-01-01 14:00`, or RFC3339 with offset; interpreted in `--tz`. Date-only values are for `--date` / `--all-day`.
+- **`--remind <SPEC>`** (repeatable, or comma-separated): `-15m` (15 minutes before; also `h`/`d` suffixes, e.g. `-1h`, `-1d`), `strong:-10m` (explicit mode: `soft|strong|ongoing`), or `soft@09:00` (fixed clock time `HH:MM`). Bare offsets default to `soft`.
+  - **A value starting with `-` must use the `=` form**: `--remind=-15m` (`--remind -15m` is rejected by the argument parser with exit `2`).
+- **`--repeat <RULE>`**: `daily`, `weekly:1,3,5`, `cn_workday`, `cn_holiday`, or a RecurrenceRule JSON object.
+- `--dry-run` on `add` / `update` does not echo the parsed task (`task: null`); verify with `faro show <ID> --json` after a real write, or preview multi-step plans with `faro batch --dry-run`, which returns `conflicts` and `batch_id: null`.
 
 ## Standard JSON Envelope
 
