@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, History, RotateCcw, Terminal, X } from "lucide-react";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { SPRING_SNAPPY } from "./MotionPrimitives";
 
@@ -22,6 +23,12 @@ export function UndoHistoryDrawer() {
   const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(
+    open,
+    () => setUndoDrawerOpen(false),
+    "undo-history",
+  );
 
   useEffect(() => {
     if (!open) return;

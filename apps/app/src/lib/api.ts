@@ -1045,6 +1045,30 @@ export async function onWidgetStyleChanged(
   };
 }
 
+export async function onNavBack(callback: () => void): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen("faro://nav-back", () => {
+    callback();
+  });
+  return () => {
+    unlisten();
+  };
+}
+
+export async function onNavForward(callback: () => void): Promise<() => void> {
+  if (!hasTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten: UnlistenFn = await listen("faro://nav-forward", () => {
+    callback();
+  });
+  return () => {
+    unlisten();
+  };
+}
+
 export const windowControls = {
   async minimize(): Promise<void> {
     if (!hasTauriRuntime()) return;

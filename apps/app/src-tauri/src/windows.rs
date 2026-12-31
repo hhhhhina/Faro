@@ -192,6 +192,8 @@ pub fn ensure_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         desktop_win::apply_window_backdrop(&win, false, "liquid");
     }
 
+    desktop_win::install_xbutton_nav_hook(&win);
+
     let _ = win.set_focus();
     Ok(win)
 }

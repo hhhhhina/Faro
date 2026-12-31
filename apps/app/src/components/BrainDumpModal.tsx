@@ -16,6 +16,7 @@ import {
   type CreateTaskInput,
   type ResistanceLevel,
 } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { SPRING_LIQUID } from "./MotionPrimitives";
 
@@ -63,6 +64,8 @@ export function BrainDumpModal({ open, onClose }: BrainDumpModalProps) {
   const [resolving, setResolving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(open, onClose, "brain-dump");
 
   async function loadPendingDumps() {
     if (typeof api.brainDumpList !== "function") return;

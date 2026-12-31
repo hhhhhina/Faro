@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api, type ResistanceLevel, type Task } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { useEconomyStore } from "../stores/economyStore";
 import { useFocusStore } from "../stores/focusStore";
@@ -69,6 +70,8 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
   const [claiming, setClaiming] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(task !== null, onClose, "single-step-tunnel");
 
   useEffect(() => {
     if (!task) return;

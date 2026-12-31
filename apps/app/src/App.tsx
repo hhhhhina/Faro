@@ -10,16 +10,24 @@ import {
   X,
 } from "lucide-react";
 import faroIcon from "./assets/faro-icon.webp";
-import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import {
+  api,
+  hasTauriRuntime,
+  onDataChanged,
+  onNavBack,
+  onNavForward,
+  onWidgetStyleChanged,
+} from "./lib/api";
 import {
   consumeAndroidPendingView,
   isAndroidNative,
   rescheduleAndroidAlarms,
   triggerAndroidCalendarSync,
 } from "./lib/androidBridge";
-import { useAppStore } from "./stores/appStore";
+import { useAppStore, type ActiveView } from "./stores/appStore";
 import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
+import { useNavigationStore } from "./stores/navigationStore";
 import { usePreferencesStore } from "./stores/preferencesStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
@@ -39,6 +47,14 @@ import { CalendarView } from "./components/calendar/CalendarView";
 import { PomodoroView } from "./components/PomodoroView";
 import { WishPoolView } from "./components/WishPoolView";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
+
+declare global {
+  interface Window {
+    __faroBack?: () => boolean;
+  }
+}
+
+const NAV_EVENT_DEDUPE_MS = 120;
 
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
@@ -73,6 +89,115 @@ export function App() {
     ],
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const lastNavEventAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    let unlistenNavBack: (() => void) | undefined;
+    let unlistenNavForward: (() => void) | undefined;
+
+    const applyHistoryView = (target: ActiveView) => {
+      void useAppStore
+        .getState()
+        .setActiveView(target, { recordHistory: false });
+    };
+    const triggerBack = (): boolean =>
+      useNavigationStore
+        .getState()
+        .goBack(useAppStore.getState().activeView, applyHistoryView);
+    const triggerForward = (): boolean =>
+      useNavigationStore
+        .getState()
+        .goForward(useAppStore.getState().activeView, applyHistoryView);
+
+    const shouldAcceptSideButtonNav = (): boolean => {
+      const now = Date.now();
+      if (now - lastNavEventAtRef.current < NAV_EVENT_DEDUPE_MS) {
+        return false;
+      }
+      lastNavEventAtRef.current = now;
+      return true;
+    };
+
+    const faroBackHandler = (): boolean => triggerBack();
+    window.__faroBack = faroBackHandler;
+
+    const handleMousePrevent = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+    const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        if (shouldAcceptSideButtonNav()) {
+          triggerBack();
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        if (shouldAcceptSideButtonNav()) {
+          triggerForward();
+        }
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        triggerBack();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        triggerForward();
+      }
+    };
+
+    window.addEventListener("mousedown", handleMousePrevent);
+    window.addEventListener("auxclick", handleMousePrevent);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("keydown", handleKeyDown);
+
+    if (hasTauriRuntime()) {
+      void onNavBack(() => {
+        if (!active || !shouldAcceptSideButtonNav()) return;
+        triggerBack();
+      })
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlistenNavBack = fn;
+          }
+        })
+        .catch(() => {});
+
+      void onNavForward(() => {
+        if (!active || !shouldAcceptSideButtonNav()) return;
+        triggerForward();
+      })
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlistenNavForward = fn;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener("mousedown", handleMousePrevent);
+      window.removeEventListener("auxclick", handleMousePrevent);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("keydown", handleKeyDown);
+      unlistenNavBack?.();
+      unlistenNavForward?.();
+      if (window.__faroBack === faroBackHandler) {
+        delete window.__faroBack;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();

@@ -32,6 +32,7 @@ import {
   type TaskReminderInput,
   type UpdateTaskInput,
 } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { AnimatedCheckbox, SPRING_SMOOTH } from "./MotionPrimitives";
 import { PRIORITY_COLOR, PriorityPicker } from "./PriorityPicker";
@@ -403,6 +404,12 @@ export function TaskDetailDrawer() {
   }, [task, selectTask]);
 
   const isDeleted = Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
+
+  useBackHandler(
+    selectedTaskId !== null,
+    () => selectTask(null),
+    "task-detail",
+  );
 
   useEffect(() => {
     if (!task) return;

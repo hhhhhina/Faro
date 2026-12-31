@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Calendar,
   CheckCircle2,
   CheckSquare,
@@ -20,7 +22,9 @@ import {
 import faroIcon from "../assets/faro-icon.webp";
 import { windowControls, type SidebarMode } from "../lib/api";
 import { isAndroidNative } from "../lib/androidBridge";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore, type ActiveView } from "../stores/appStore";
+import { useNavigationStore } from "../stores/navigationStore";
 import { useThemeStore } from "../stores/themeStore";
 import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
 
@@ -72,6 +76,12 @@ export function Sidebar({
   );
   const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
   const androidMode = isAndroidNative();
+
+  useBackHandler(
+    Boolean(mobileDrawerOpen && onCloseMobileDrawer),
+    () => onCloseMobileDrawer?.(),
+    "mobile-drawer",
+  );
 
   useEffect(() => {
     if (!mobileDrawerOpen || !onCloseMobileDrawer) return;
@@ -576,15 +586,66 @@ export function Sidebar({
   );
 }
 
-/** Frameless desktop top-right drag strip & window controls (hidden on Android). */
+/** Frameless desktop top bar with subtle history controls, drag strip & window buttons (hidden on Android). */
 export function DesktopWindowTitleBar() {
+  const canGoBack = useNavigationStore(
+    (s) => s.backStack.length > 0 || s.overlays.length > 0,
+  );
+  const canGoForward = useNavigationStore(
+    (s) => s.forwardStack.length > 0 && s.overlays.length === 0,
+  );
+
   if (isAndroidNative()) return null;
+
+  const handleBack = () => {
+    useNavigationStore
+      .getState()
+      .goBack(useAppStore.getState().activeView, (view) => {
+        void useAppStore
+          .getState()
+          .setActiveView(view, { recordHistory: false });
+      });
+  };
+  const handleForward = () => {
+    useNavigationStore
+      .getState()
+      .goForward(useAppStore.getState().activeView, (view) => {
+        void useAppStore
+          .getState()
+          .setActiveView(view, { recordHistory: false });
+      });
+  };
+
   return (
     <div
       data-tauri-drag-region
       data-testid="desktop-window-bar"
-      className="hidden h-9 shrink-0 items-center justify-end px-2.5 select-none md:flex"
+      className="hidden h-9 shrink-0 items-center justify-between px-2.5 select-none md:flex"
     >
+      <div className="liquid-pill flex items-center gap-0.5 px-1 py-0.5">
+        <button
+          type="button"
+          aria-label="返回上一步"
+          title="返回上一步 (Alt+←)"
+          disabled={!canGoBack}
+          onClick={handleBack}
+          className="faro-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <ArrowLeft size={12} />
+        </button>
+        <button
+          type="button"
+          aria-label="前进"
+          title="前进 (Alt+→)"
+          disabled={!canGoForward}
+          onClick={handleForward}
+          className="faro-transition cloudy-press-icon flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          <ArrowRight size={12} />
+        </button>
+      </div>
       <div className="liquid-pill flex items-center gap-0.5 px-1.5 py-0.5">
         <button
           type="button"

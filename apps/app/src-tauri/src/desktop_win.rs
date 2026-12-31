@@ -1,5 +1,42 @@
 use tauri::WebviewWindow;
 
+/// Navigation direction decoded from Win32 mouse side buttons or browser app commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavDirection {
+    Back,
+    Forward,
+}
+
+/// Decodes Win32 `WM_XBUTTONUP` (`HIWORD(wparam)` `XBUTTON1=1` / `XBUTTON2=2`) and
+/// `WM_APPCOMMAND` (`GET_APPCOMMAND_LPARAM(lparam)` `APPCOMMAND_BROWSER_BACKWARD=1` /
+/// `APPCOMMAND_BROWSER_FORWARD=2`) into a navigation direction.
+pub fn decode_nav_message(msg: u32, wparam: usize, lparam: isize) -> Option<NavDirection> {
+    const WM_XBUTTONUP: u32 = 0x020C;
+    const WM_APPCOMMAND: u32 = 0x0319;
+    const XBUTTON1: u16 = 0x0001;
+    const XBUTTON2: u16 = 0x0002;
+    const FAPPCOMMAND_MASK: u16 = 0xF000;
+    const APPCOMMAND_BROWSER_BACKWARD: u16 = 1;
+    const APPCOMMAND_BROWSER_FORWARD: u16 = 2;
+
+    match msg {
+        WM_XBUTTONUP => match ((wparam >> 16) & 0xFFFF) as u16 {
+            XBUTTON1 => Some(NavDirection::Back),
+            XBUTTON2 => Some(NavDirection::Forward),
+            _ => None,
+        },
+        WM_APPCOMMAND => {
+            let cmd = (((lparam as usize) >> 16) as u16) & !FAPPCOMMAND_MASK;
+            match cmd {
+                APPCOMMAND_BROWSER_BACKWARD => Some(NavDirection::Back),
+                APPCOMMAND_BROWSER_FORWARD => Some(NavDirection::Forward),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Escapes text for safe insertion into Windows Toast XML templates and strips invalid XML 1.0
 /// control characters. Callers pass the escaped text via environment variables instead of
 /// interpolating it into PowerShell source code.
@@ -111,23 +148,133 @@ pub fn is_autostart_registry_value_valid(value_type: u32, data_len: u32) -> bool
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use std::collections::HashMap;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::sync::Once;
+    use std::sync::{Mutex, Once, OnceLock};
 
-    use tauri::WebviewWindow;
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, RECT};
+    use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE,
-        HWND_TOPMOST, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
-        WS_EX_TOPMOST,
+        CallWindowProcW, DefWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
+        SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE, HWND_TOPMOST, SPI_GETWORKAREA,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_NCDESTROY, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
     };
+
+    struct NavHookEntry {
+        orig_wndproc: isize,
+        app: AppHandle,
+    }
+
+    static NAV_HOOKS: OnceLock<Mutex<HashMap<isize, NavHookEntry>>> = OnceLock::new();
+
+    fn nav_hooks() -> &'static Mutex<HashMap<isize, NavHookEntry>> {
+        NAV_HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    unsafe extern "system" fn nav_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let key = hwnd as isize;
+        let (orig_wndproc, app_opt) = {
+            let mut map = match nav_hooks().lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if msg == WM_NCDESTROY {
+                match map.remove(&key) {
+                    Some(entry) => (entry.orig_wndproc, Some(entry.app)),
+                    None => (0, None),
+                }
+            } else {
+                match map.get(&key) {
+                    Some(entry) => (entry.orig_wndproc, Some(entry.app.clone())),
+                    None => (0, None),
+                }
+            }
+        };
+
+        if msg == WM_NCDESTROY && orig_wndproc != 0 {
+            let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig_wndproc) };
+        } else if let Some(app) = app_opt {
+            if let Some(dir) = super::decode_nav_message(msg, wparam, lparam) {
+                let event = match dir {
+                    super::NavDirection::Back => "faro://nav-back",
+                    super::NavDirection::Forward => "faro://nav-forward",
+                };
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.emit(event, ());
+                });
+                return 1;
+            }
+        }
+
+        if orig_wndproc != 0 {
+            let prev: WNDPROC = unsafe {
+                Some(core::mem::transmute::<
+                    isize,
+                    unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+                >(orig_wndproc))
+            };
+            unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+        } else {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+
+    pub fn install_xbutton_nav_hook(window: &WebviewWindow) {
+        let Ok(tauri_hwnd) = window.hwnd() else {
+            return;
+        };
+        let hwnd = tauri_hwnd.0 as HWND;
+        let key = hwnd as isize;
+        if key == 0 {
+            return;
+        }
+
+        let orig_wndproc = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+        if orig_wndproc == 0 || orig_wndproc == nav_wndproc as *const () as isize {
+            return;
+        }
+
+        {
+            let mut map = match nav_hooks().lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if map.contains_key(&key) {
+                return;
+            }
+            map.insert(
+                key,
+                NavHookEntry {
+                    orig_wndproc,
+                    app: window.app_handle().clone(),
+                },
+            );
+        }
+
+        let prev =
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, nav_wndproc as *const () as isize) };
+        if prev == 0 {
+            let mut map = match nav_hooks().lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            map.remove(&key);
+        }
+    }
 
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "Faro";
@@ -413,10 +560,13 @@ mod imp {
     }
 
     pub fn show_windows_toast(_title: &str, _body: &str) {}
+
+    pub fn install_xbutton_nav_hook(_window: &WebviewWindow) {}
 }
 
 pub use imp::{
-    autostart_is_enabled, position_and_show_alert_window, set_autostart, show_windows_toast,
+    autostart_is_enabled, install_xbutton_nav_hook, position_and_show_alert_window,
+    set_autostart, show_windows_toast,
 };
 
 #[cfg(test)]
@@ -467,6 +617,40 @@ mod tests {
         assert_eq!(
             compute_bottom_right_position(0, 0, 1000, 800, 400, 310, -10),
             (600, 490)
+        );
+    }
+
+    #[test]
+    fn xbutton_and_appcommand_decode_back_and_forward_cleanly() {
+        const WM_XBUTTONUP_CODE: u32 = 0x020C;
+        const WM_APPCOMMAND_CODE: u32 = 0x0319;
+        const WM_LBUTTONUP_CODE: u32 = 0x0202;
+
+        // XBUTTON1 (1) / XBUTTON2 (2) in HIWORD(wparam)
+        assert_eq!(
+            decode_nav_message(WM_XBUTTONUP_CODE, 1 << 16, 0),
+            Some(NavDirection::Back)
+        );
+        assert_eq!(
+            decode_nav_message(WM_XBUTTONUP_CODE, 2 << 16, 0),
+            Some(NavDirection::Forward)
+        );
+        assert_eq!(decode_nav_message(WM_XBUTTONUP_CODE, 3 << 16, 0), None);
+        assert_eq!(decode_nav_message(WM_LBUTTONUP_CODE, 1 << 16, 0), None);
+
+        // APPCOMMAND_BROWSER_BACKWARD (1) / FORWARD (2) in HIWORD(lparam) & 0x0FFF (masking FAPPCOMMAND_MOUSE 0x8000)
+        assert_eq!(
+            decode_nav_message(WM_APPCOMMAND_CODE, 0, ((0x8000u32 | 1) << 16) as i32 as isize),
+            Some(NavDirection::Back)
+        );
+        assert_eq!(
+            decode_nav_message(WM_APPCOMMAND_CODE, 0, ((0x8000u32 | 2) << 16) as i32 as isize),
+            Some(NavDirection::Forward)
+        );
+        // Volume mute / unrelated appcommand ignored
+        assert_eq!(
+            decode_nav_message(WM_APPCOMMAND_CODE, 0, ((0x8000u32 | 8) << 16) as i32 as isize),
+            None
         );
     }
 }

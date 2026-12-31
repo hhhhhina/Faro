@@ -18,6 +18,7 @@ import {
   type ReminderMode,
   type Task,
 } from "../../lib/api";
+import { useBackHandler } from "../../hooks/useBackHandler";
 import { useAppStore, type CalendarMode } from "../../stores/appStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
@@ -137,6 +138,12 @@ export function CalendarView({
   );
   const [timeblockDraft, setTimeblockDraft] = useState<TimeblockDraft | null>(null);
   const timeblockInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackHandler(
+    timeblockDraft !== null,
+    () => setTimeblockDraft(null),
+    "calendar-timeblock",
+  );
 
   useEffect(() => {
     if (!timeblockDraft) return;

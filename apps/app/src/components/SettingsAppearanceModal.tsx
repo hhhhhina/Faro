@@ -32,6 +32,7 @@ import type {
   SidebarMode,
   VisibleModules,
 } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useThemeStore } from "../stores/themeStore";
@@ -222,6 +223,8 @@ export function SettingsAppearanceModal({
       setSettingsDrawerOpen(false);
     }
   }, [flushPendingSaves, onClose, setSettingsDrawerOpen]);
+
+  useBackHandler(isOpen, handleClose, "settings-modal");
 
   useEffect(() => {
     return () => {

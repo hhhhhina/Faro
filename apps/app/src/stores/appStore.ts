@@ -16,6 +16,7 @@ import {
   type UpdateTaskInput,
 } from "../lib/api";
 import { useEconomyStore } from "./economyStore";
+import { useNavigationStore } from "./navigationStore";
 
 export type CalendarMode = "day" | "week" | "month";
 
@@ -154,7 +155,10 @@ export interface AppStoreState {
   loading: boolean;
   error: string | null;
 
-  setActiveView: (view: ActiveView) => Promise<void>;
+  setActiveView: (
+    view: ActiveView,
+    options?: { recordHistory?: boolean },
+  ) => Promise<void>;
   selectTask: (id: string | null, fallbackTask?: Task | null) => void;
   setUndoDrawerOpen: (open: boolean) => void;
   setSettingsDrawerOpen: (open: boolean) => void;
@@ -196,7 +200,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   loading: false,
   error: null,
 
-  setActiveView: async (view) => {
+  setActiveView: async (view, options) => {
+    if (options?.recordHistory ?? true) {
+      useNavigationStore.getState().recordNavigation(get().activeView, view);
+    }
     set({ activeView: view, error: null });
     await get().refreshAll();
   },

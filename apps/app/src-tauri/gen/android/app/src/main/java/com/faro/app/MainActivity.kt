@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,6 +22,7 @@ class MainActivity : TauriActivity() {
     private var pendingOpenView: String? = null
     private var webViewRef: WebView? = null
     private var lastResumeDispatchMs: Long = 0L
+    private var backCallbackRegistered: Boolean = false
 
     @Volatile
     private var webViewReady: Boolean = false
@@ -72,6 +74,28 @@ class MainActivity : TauriActivity() {
             webViewReady = false
         }
         webView.addJavascriptInterface(AndroidHyperOsJsBridge(this), "FaroAndroidBridge")
+        if (!backCallbackRegistered) {
+            backCallbackRegistered = true
+            onBackPressedDispatcher.addCallback(
+                this,
+                object : OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() {
+                        val wv = synchronized(deepLinkLock) {
+                            if (webViewReady) webViewRef else null
+                        }
+                        if (wv == null) {
+                            moveTaskToBack(true)
+                            return
+                        }
+                        wv.evaluateJavascript("window.__faroBack ? !!window.__faroBack() : false") { result ->
+                            if (result != "true") {
+                                runOnUiThread { moveTaskToBack(true) }
+                            }
+                        }
+                    }
+                },
+            )
+        }
         // Keep pendingOpenView queued until App.tsx mounts and calls consumePendingView().
     }
 
