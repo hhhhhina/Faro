@@ -727,4 +727,102 @@ describe("Task 4: CollapsibleSection, Compact Reminder Popup & Slim Composer", (
     expect(await screen.findByText("操作批次 4")).toBeTruthy();
     expect(screen.getByText("操作批次 5")).toBeTruthy();
   });
+
+  it("TaskComposerCard clears NLP-applied date, time, priority, and tags when input is cleared on inbox", async () => {
+    const meetingStartAt = new Date(2026, 11, 26, 14, 0, 0, 0).getTime();
+    mockApi.quickCaptureParse.mockImplementation(async (raw: string) => {
+      if (raw.includes("明天 14:00")) {
+        return {
+          title: "开会",
+          start_date: "2026-12-26",
+          end_date: "2026-12-26",
+          start_at: meetingStartAt,
+          end_at: null,
+          is_all_day: false,
+          priority: "high",
+          tags: ["会议"],
+        };
+      }
+      return {
+        title: raw,
+        start_date: null,
+        end_date: null,
+        start_at: null,
+        end_at: null,
+        is_all_day: true,
+        priority: "none",
+        tags: [],
+      };
+    });
+
+    const onCreateTask = vi.fn(async (input) =>
+      makeTask({
+        id: "created-milk",
+        title: input.title,
+        start_date: input.start_date ?? null,
+        end_date: input.end_date ?? null,
+        start_at: input.start_at ?? null,
+        end_at: input.end_at ?? null,
+        is_all_day: input.is_all_day ?? true,
+        priority: input.priority ?? "none",
+        tags: input.tags ?? [],
+      }),
+    );
+
+    render(
+      <TaskComposerCard
+        activeView={{ key: "inbox" }}
+        viewTitle="收集箱"
+        lists={SAMPLE_LISTS}
+        tags={[]}
+        todayDate="2026-12-25"
+        timezone="Asia/Shanghai"
+        onCreateTask={onCreateTask}
+      />,
+    );
+
+    const input = screen.getByTestId("quick-add-input");
+    vi.useFakeTimers();
+
+    // 1. Parse NLP date/time/priority/tag
+    fireEvent.change(input, { target: { value: "明天 14:00 开会" } });
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /明天 14:00/ })).toBeTruthy();
+    expect(screen.getByText(/高优先级/)).toBeTruthy();
+    expect(screen.getByText("#会议")).toBeTruthy();
+
+    // 2. Clear input -> NLP-applied fields must reset
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.queryByTestId("composer-inline-chips")).toBeNull();
+
+    // 3. Type plain task and submit -> must NOT retain stale 明天 14:00 / high / #会议
+    fireEvent.change(input, { target: { value: "买牛奶" } });
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => {
+      expect(onCreateTask).toHaveBeenCalledTimes(1);
+    });
+    expect(onCreateTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "买牛奶",
+        start_date: null,
+        end_date: null,
+        start_at: null,
+        end_at: null,
+        is_all_day: true,
+        priority: "none",
+        tags: undefined,
+      }),
+    );
+  });
 });

@@ -323,14 +323,32 @@ export function TaskComposerCard({
       nlpSeqRef.current += 1;
       nlpCleanTitleRef.current = null;
       nlpSourceRawRef.current = "";
+
+      const dirty = manualDirtyRef.current;
+      if (nlpAppliedRef.current.date && !dirty.has("date")) {
+        const nextDefault =
+          activeViewKey === "today" || activeViewKey === "next7"
+            ? todayDate
+            : "";
+        setStartDate(nextDefault);
+        setEndDate(nextDefault);
+      }
+      if (nlpAppliedRef.current.time && !dirty.has("time")) {
+        setIsAllDay(true);
+        setStartTime("");
+        setEndTime("");
+      }
+      if (nlpAppliedRef.current.priority && !dirty.has("priority")) {
+        setPriority(defaultTaskPriority);
+      }
       nlpAppliedRef.current = { date: false, time: false, priority: false };
-      if (!manualDirtyRef.current.has("date") && !manualDirtyRef.current.has("time")) {
+      if (!dirty.has("date") && !dirty.has("time")) {
         setDateChipActive(false);
       }
-      if (!manualDirtyRef.current.has("priority")) {
+      if (!dirty.has("priority")) {
         setPriorityNlpActive(false);
       }
-      if (nlpTagsRef.current.size > 0 && !manualDirtyRef.current.has("tags")) {
+      if (nlpTagsRef.current.size > 0 && !dirty.has("tags")) {
         const prevNlp = nlpTagsRef.current;
         setSelectedTags((prev) => prev.filter((t) => !prevNlp.has(t)));
       }
