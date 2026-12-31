@@ -187,37 +187,40 @@ mod imp {
         lparam: LPARAM,
     ) -> LRESULT {
         let key = hwnd as isize;
+        let nav_dir = if msg == WM_NCDESTROY {
+            None
+        } else {
+            super::decode_nav_message(msg, wparam, lparam)
+        };
         let (orig_wndproc, app_opt) = {
             let mut map = match nav_hooks().lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
             if msg == WM_NCDESTROY {
-                match map.remove(&key) {
-                    Some(entry) => (entry.orig_wndproc, Some(entry.app)),
-                    None => (0, None),
-                }
+                let orig = map.remove(&key).map(|entry| entry.orig_wndproc).unwrap_or(0);
+                (orig, None)
             } else {
                 match map.get(&key) {
-                    Some(entry) => (entry.orig_wndproc, Some(entry.app.clone())),
+                    Some(entry) => (entry.orig_wndproc, nav_dir.map(|_| entry.app.clone())),
                     None => (0, None),
                 }
             }
         };
 
         if msg == WM_NCDESTROY && orig_wndproc != 0 {
-            let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig_wndproc) };
-        } else if let Some(app) = app_opt {
-            if let Some(dir) = super::decode_nav_message(msg, wparam, lparam) {
-                let event = match dir {
-                    super::NavDirection::Back => "faro://nav-back",
-                    super::NavDirection::Forward => "faro://nav-forward",
-                };
-                tauri::async_runtime::spawn(async move {
-                    let _ = app.emit(event, ());
-                });
-                return 1;
+            if unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) } == nav_wndproc as *const () as isize {
+                let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig_wndproc) };
             }
+        } else if let (Some(dir), Some(app)) = (nav_dir, app_opt) {
+            let event = match dir {
+                super::NavDirection::Back => "faro://nav-back",
+                super::NavDirection::Forward => "faro://nav-forward",
+            };
+            tauri::async_runtime::spawn(async move {
+                let _ = app.emit(event, ());
+            });
+            return 1;
         }
 
         if orig_wndproc != 0 {
