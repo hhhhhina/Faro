@@ -718,7 +718,7 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
     render(<StrongAlertWindow />);
 
     expect(await screen.findByText("攻克大重构设计稿")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "先试 5 分钟破冰" }));
+    fireEvent.click(screen.getByRole("button", { name: "先试 5 分钟" }));
 
     await waitFor(() => {
       expect(mockApi.reminderStartIcebreaker).toHaveBeenCalledWith(

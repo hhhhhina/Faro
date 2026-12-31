@@ -95,6 +95,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 describe("Task 9 translucent design system, task views, matrix & undo drawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage?.clear?.();
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("style");
 
@@ -468,8 +469,12 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<TaskDetailDrawer />);
 
+    // Expand Reminders and Subtasks collapsible sections
+    fireEvent.click(screen.getByRole("button", { name: /提醒/ }));
+    fireEvent.click(screen.getByRole("button", { name: /子任务/ }));
+
     // Important #1: All-day reminder locks selector to fixed time with hint
-    expect(screen.getByText("全天任务按固定时刻提醒")).toBeTruthy();
+    expect(await screen.findByText("全天任务按固定时刻提醒")).toBeTruthy();
     const triggerSelect = screen.getByLabelText("提醒触发方式") as HTMLSelectElement;
     expect(triggerSelect.disabled).toBe(true);
     expect(triggerSelect.textContent).toContain("固定时刻");
@@ -606,8 +611,10 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     expect(activeBadge.style.color).not.toBe("rgb(239, 68, 68)");
     expect(activeBadge.style.color).not.toBe("#ef4444");
 
-    // Past multi-day task (end < today) IS red overdue
-    const pastBadge = within(screen.getByTestId("task-row-multi-past")).getByText(
+    // Past multi-day task (end < today) lives inside collapsed 已逾期 group and IS red overdue
+    fireEvent.click(screen.getByRole("button", { name: /已逾期/ }));
+    const pastRow = await screen.findByTestId("task-row-multi-past");
+    const pastBadge = within(pastRow).getByText(
       "2026-12-20 ~ 2026-12-24",
     );
     expect(["rgb(239, 68, 68)", "#ef4444"]).toContain(pastBadge.style.color);
@@ -871,7 +878,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     expect(screen.getByRole("heading", { name: "#工作" })).toBeTruthy();
 
     // Quick-add inside tag view inherits active tag
-    const input = screen.getByPlaceholderText(/添加任务到/);
+    const input = screen.getByPlaceholderText(/添加任务/);
     fireEvent.change(input, { target: { value: "准备周会" } });
     fireEvent.submit(input.closest("form")!);
 
@@ -1031,19 +1038,23 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<TaskDetailDrawer />);
 
-    const unified = screen.getByTestId("unified-content-section");
-    expect(within(unified).getByText("内容与子任务")).toBeTruthy();
-    expect(within(unified).getByText("1/1")).toBeTruthy();
+    // Notes and Subtasks are collapsed by default with summary badges visible
+    const subtasksToggle = screen.getByRole("button", { name: /子任务/ });
+    const notesToggle = screen.getByRole("button", { name: /备注/ });
+    expect(subtasksToggle.getAttribute("data-section-id")).toBe("task-detail-subtasks");
+    expect(notesToggle.getAttribute("data-section-id")).toBe("task-detail-notes");
+    expect(subtasksToggle.textContent).toContain("1/1");
     expect(screen.queryByText("Markdown 备注")).toBeNull();
-    expect(screen.queryByText(/^子任务（/)).toBeNull();
 
-    // Quick-focus + 子任务 button focuses the inline subtask input
-    const subInput = within(unified).getByPlaceholderText("+ 添加子任务...");
-    fireEvent.click(within(unified).getByRole("button", { name: "+ 子任务" }));
-    expect(document.activeElement).toBe(subInput);
+    // Expand both sections
+    fireEvent.click(subtasksToggle);
+    fireEvent.click(notesToggle);
+
+    const subInput = await screen.findByPlaceholderText("+ 添加子任务...");
+    expect(subInput).toBeTruthy();
 
     // Promote unchecked Markdown - [ ] items to real subtasks
-    const promoteBtn = within(unified).getByRole("button", {
+    const promoteBtn = await screen.findByRole("button", {
       name: /将 Markdown 待办转为子任务/,
     });
     fireEvent.click(promoteBtn);
@@ -1076,8 +1087,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       });
     });
 
-    fireEvent.click(within(unified).getByRole("button", { name: "预览" }));
-    const todoCheckbox = within(unified).getByRole("checkbox", {
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const todoCheckbox = screen.getByRole("checkbox", {
       name: "确认会议纪要",
     }) as HTMLInputElement;
     expect(todoCheckbox.checked).toBe(false);
@@ -1285,6 +1296,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
         selectedTaskFallback: taskA,
       });
     });
+    fireEvent.click(screen.getByRole("button", { name: /备注/ }));
     const notesBox = (await screen.findByPlaceholderText(/支持标题、列表/)) as HTMLTextAreaElement;
     expect(notesBox.value).toBe(taskA.notes_md);
 

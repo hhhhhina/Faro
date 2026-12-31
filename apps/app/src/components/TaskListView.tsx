@@ -36,6 +36,7 @@ import {
   SmoothCollapse,
   SpringPopover,
 } from "./MotionPrimitives";
+import { CollapsibleSection } from "./CollapsibleSection";
 import { BrainDumpModal } from "./BrainDumpModal";
 import { DeskCalendarCard } from "./DeskCalendarCard";
 import { HabitPanel } from "./HabitPanel";
@@ -341,6 +342,44 @@ export function TaskListView() {
   }, [activeView, lists, todayDate]);
 
   const tree = useMemo(() => buildTaskTree(tasks), [tasks]);
+  const groupedTree = useMemo(() => {
+    const overdueNodes: TaskTreeNode[] = [];
+    const primaryNodes: TaskTreeNode[] = [];
+    const laterNodes: TaskTreeNode[] = [];
+    const completedNodes: TaskTreeNode[] = [];
+
+    if (isTrash || isCompleted) {
+      return {
+        overdueNodes,
+        primaryNodes: tree,
+        laterNodes,
+        completedNodes,
+      };
+    }
+
+    for (const node of tree) {
+      if (node.task.status === "done") {
+        completedNodes.push(node);
+        continue;
+      }
+      const dueAnchor = node.task.end_date ?? node.task.start_date;
+      if (dueAnchor !== null && dueAnchor < todayDate) {
+        overdueNodes.push(node);
+        continue;
+      }
+      if (
+        activeView.key === "today" &&
+        node.task.start_date !== null &&
+        node.task.start_date > todayDate
+      ) {
+        laterNodes.push(node);
+        continue;
+      }
+      primaryNodes.push(node);
+    }
+
+    return { overdueNodes, primaryNodes, laterNodes, completedNodes };
+  }, [tree, isTrash, isCompleted, activeView.key, todayDate]);
   const { pendingTodayCount, doneInTasksCount } = useMemo(() => {
     let pending = 0;
     let done = 0;
@@ -1203,8 +1242,56 @@ export function TaskListView() {
           ) : (
             <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
               <AnimatePresence mode="popLayout" initial={false}>
-                {tree.map((node) => renderNode(node, 0))}
+                {groupedTree.primaryNodes.map((node) => renderNode(node, 0))}
               </AnimatePresence>
+
+              {groupedTree.overdueNodes.length > 0 && (
+                <CollapsibleSection
+                  sectionId="task-list-overdue"
+                  title="已逾期"
+                  badge={groupedTree.overdueNodes.length}
+                  className="pt-1"
+                  bodyClassName="pt-1.5"
+                >
+                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {groupedTree.overdueNodes.map((node) => renderNode(node, 0))}
+                    </AnimatePresence>
+                  </div>
+                </CollapsibleSection>
+              )}
+
+              {groupedTree.laterNodes.length > 0 && (
+                <CollapsibleSection
+                  sectionId="task-list-later"
+                  title="稍后"
+                  badge={groupedTree.laterNodes.length}
+                  className="pt-1"
+                  bodyClassName="pt-1.5"
+                >
+                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {groupedTree.laterNodes.map((node) => renderNode(node, 0))}
+                    </AnimatePresence>
+                  </div>
+                </CollapsibleSection>
+              )}
+
+              {groupedTree.completedNodes.length > 0 && (
+                <CollapsibleSection
+                  sectionId="task-list-completed"
+                  title="已完成"
+                  badge={groupedTree.completedNodes.length}
+                  className="pt-1"
+                  bodyClassName="pt-1.5"
+                >
+                  <div className="flex flex-col" style={{ gap: "var(--density-gap)" }}>
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {groupedTree.completedNodes.map((node) => renderNode(node, 0))}
+                    </AnimatePresence>
+                  </div>
+                </CollapsibleSection>
+              )}
             </div>
           )}
         </div>

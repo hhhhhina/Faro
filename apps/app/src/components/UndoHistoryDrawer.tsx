@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, History, RotateCcw, Terminal, X } from "lucide-react";
 import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
+import { CollapsibleSection } from "./CollapsibleSection";
 import { SPRING_SNAPPY } from "./MotionPrimitives";
 
 function formatTimestamp(ms: number): string {
@@ -133,7 +134,7 @@ export function UndoHistoryDrawer() {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {undoHistory.map((entry) => {
+              {undoHistory.slice(0, 3).map((entry) => {
                 const isCli = entry.source.toLowerCase() === "cli";
                 const isUndone = entry.undone_at !== null;
                 const isBusy = busyBatchId === entry.batch_id;
@@ -211,6 +212,97 @@ export function UndoHistoryDrawer() {
                   </div>
                 );
               })}
+
+              {undoHistory.length > 3 && (
+                <CollapsibleSection
+                  sectionId="undo-history-older"
+                  title="更早的操作"
+                  badge={undoHistory.length - 3}
+                  className="pt-1"
+                  bodyClassName="pt-2"
+                >
+                  <div className="space-y-2.5">
+                    {undoHistory.slice(3).map((entry) => {
+                      const isCli = entry.source.toLowerCase() === "cli";
+                      const isUndone = entry.undone_at !== null;
+                      const isBusy = busyBatchId === entry.batch_id;
+                      return (
+                        <div
+                          key={entry.batch_id}
+                          data-testid={`undo-entry-${entry.batch_id}`}
+                          className="glass-card p-3.5"
+                          style={{
+                            opacity: isUndone ? 0.65 : 1,
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="mb-1.5 flex items-center gap-1.5">
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold uppercase"
+                                  style={{
+                                    backgroundColor: isCli
+                                      ? "var(--accent-soft)"
+                                      : "var(--bg-hover)",
+                                    color: isCli
+                                      ? "var(--accent)"
+                                      : "var(--text-secondary)",
+                                  }}
+                                >
+                                  {isCli && <Terminal size={10} />}
+                                  {isCli ? "CLI" : "GUI"}
+                                </span>
+                                <span
+                                  className="text-[0.6875rem]"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
+                                  {formatTimestamp(entry.created_at)}
+                                </span>
+                                {isUndone && (
+                                  <span
+                                    className="rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
+                                    style={{
+                                      backgroundColor: "var(--bg-hover)",
+                                      color: "var(--text-tertiary)",
+                                    }}
+                                  >
+                                    已撤销
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className="text-sm font-medium leading-snug"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                {entry.summary}
+                              </p>
+                              <p
+                                className="mt-1 truncate font-mono text-[0.625rem]"
+                                style={{ color: "var(--text-tertiary)" }}
+                              >
+                                {entry.batch_id}
+                              </p>
+                            </div>
+
+                            {!isUndone && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUndo(entry.batch_id)}
+                                className="faro-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                <RotateCcw size={12} />
+                                {isBusy ? "撤销中" : "撤销"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CollapsibleSection>
+              )}
             </div>
           )}
         </div>

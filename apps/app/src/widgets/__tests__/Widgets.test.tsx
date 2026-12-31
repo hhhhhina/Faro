@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mockApi = vi.hoisted(() => ({
   tasksList: vi.fn(),
@@ -496,7 +496,13 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       expect(screen.getByText("日程提醒")).toBeTruthy();
       expect(screen.queryByText("强提醒")).toBeNull();
       expect(screen.queryByText("二次提醒 · 已自动升级强提醒")).toBeNull();
-      expect(screen.getByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeTruthy();
+      expect(screen.queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /稍后/ }));
+      expect(
+        within(await screen.findByRole("menu")).getByText(
+          "稍后提醒将在下次到点时自动升级为强提醒",
+        ),
+      ).toBeTruthy();
       await waitFor(() => {
         expect(oscStarts.length).toBeGreaterThan(0);
       });
@@ -547,7 +553,9 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
         );
         const view = render(<StrongAlertWindow />);
         expect(await screen.findByText(`推迟测试 ${minutes}`)).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: `${minutes} 分钟` }));
+        fireEvent.click(screen.getByRole("button", { name: /稍后/ }));
+        const menu = await screen.findByRole("menu");
+        fireEvent.click(within(menu).getByRole("button", { name: `${minutes} 分钟` }));
         await waitFor(() => {
           expect(mockApi.reminderSnooze).toHaveBeenCalledWith(
             `fire-snooze-${minutes}`,
@@ -574,7 +582,7 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       });
       expect(await screen.findByText("站会提醒")).toBeTruthy();
 
-      fireEvent.click(screen.getByRole("button", { name: "完成任务" }));
+      fireEvent.click(screen.getByRole("button", { name: "完成" }));
       await waitFor(() => {
         expect(mockApi.taskComplete).toHaveBeenCalledWith("task-2");
         expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
@@ -596,7 +604,7 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       render(<StrongAlertWindow />);
       expect(await screen.findByText("喝水提醒")).toBeTruthy();
 
-      fireEvent.click(screen.getByRole("button", { name: "关闭提醒" }));
+      fireEvent.click(screen.getByRole("button", { name: "忽略" }));
       await waitFor(() => {
         expect(mockApi.reminderDismiss).toHaveBeenCalledWith(
           "fire-3",
@@ -681,7 +689,7 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     render(<StrongAlertWindow />);
     expect(await screen.findByText("重复任务提醒")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "完成任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("数据库读取失败");
     expect(mockApi.taskComplete).not.toHaveBeenCalled();

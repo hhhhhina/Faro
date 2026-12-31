@@ -117,8 +117,8 @@ pub fn resolve_widget_descriptor(kind: &str) -> Result<WidgetDescriptor, String>
             label: "strong-alert",
             url: "widget.html?kind=alert",
             title: "Faro · 日程提醒",
-            default_width: 400,
-            default_height: 310,
+            default_width: 360,
+            default_height: 190,
             layer: WidgetLayer::Alert,
             resizable: false,
         }),
@@ -477,7 +477,7 @@ mod tests {
         let cases = [
             ("capsule", "widget-capsule", "widget.html?kind=capsule", 260, 64, WidgetLayer::AlwaysOnTop, false),
             ("quick-capture", "quick-capture", "widget.html?kind=quick-capture", 560, 140, WidgetLayer::Spotlight, false),
-            ("strong-alert", "strong-alert", "widget.html?kind=alert", 400, 310, WidgetLayer::Alert, false),
+            ("strong-alert", "strong-alert", "widget.html?kind=alert", 360, 190, WidgetLayer::Alert, false),
         ];
 
         for (kind, label, url, w, h, layer, resizable) in cases {
@@ -507,8 +507,8 @@ mod tests {
         assert_eq!(quick.title, "Faro · 快速添加");
         let alert = resolve_widget_descriptor("strong-alert").unwrap();
         assert_eq!(alert.title, "Faro · 日程提醒");
-        assert_eq!(alert.default_width, 400);
-        assert_eq!(alert.default_height, 310);
+        assert_eq!(alert.default_width, 360);
+        assert_eq!(alert.default_height, 190);
         assert_eq!(alert.layer, WidgetLayer::Alert);
     }
 }

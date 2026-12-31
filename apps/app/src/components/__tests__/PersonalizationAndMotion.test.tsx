@@ -1458,6 +1458,10 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
     const titleInput = screen.getByTestId("quick-add-input");
     fireEvent.change(titleInput, { target: { value: "年度架构复盘" } });
 
+    // Expand ＋ 细节 panel to access full detail triggers
+    fireEvent.click(screen.getByTestId("composer-more-toggle"));
+    expect(await screen.findByTestId("composer-details-panel")).toBeTruthy();
+
     // Date & time popover
     fireEvent.click(screen.getByTestId("composer-date-trigger"));
     fireEvent.change(screen.getByLabelText("任务日期"), {
@@ -1472,10 +1476,10 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
       target: { value: "15:30" },
     });
 
-    // Reminder popover: switch to strong mode and add 提前 15 分
+    // Reminder popover: switch to strong mode and add 提前 15 分钟
     fireEvent.click(screen.getByTestId("composer-reminder-trigger"));
     fireEvent.click(screen.getByRole("button", { name: /强提醒/ }));
-    fireEvent.click(screen.getByRole("button", { name: "提前 15 分" }));
+    fireEvent.click(screen.getByRole("button", { name: "提前 15 分钟" }));
 
     // Recurrence popover
     fireEvent.click(screen.getByTestId("composer-recurrence-trigger"));
@@ -1499,10 +1503,6 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
     const newTagInput = screen.getByPlaceholderText(/新标签/);
     fireEvent.change(newTagInput, { target: { value: "架构" } });
     fireEvent.keyDown(newTagInput, { key: "Enter" });
-
-    // Expand Row 3 details panel
-    fireEvent.click(screen.getByTestId("composer-more-toggle"));
-    expect(await screen.findByTestId("composer-details-panel")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("专属提醒语"), {
       target: { value: "带上年度指标表，提前打开白板" },
@@ -1654,6 +1654,7 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
     );
 
     // User manually picks date=2026-12-30 and priority=medium BEFORE NLP resolves
+    fireEvent.click(screen.getByTestId("composer-more-toggle"));
     fireEvent.click(screen.getByTestId("composer-date-trigger"));
     fireEvent.change(screen.getByLabelText("任务日期"), {
       target: { value: "2026-12-30" },
@@ -1747,6 +1748,7 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
 
     render(<TaskDetailDrawer />);
 
+    fireEvent.click(screen.getByRole("button", { name: /高级/ }));
     const input = (await screen.findByTestId(
       "detail-reminder-message-input",
     )) as HTMLInputElement;
@@ -1797,6 +1799,9 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
       },
       { timeout: 1000 },
     );
+
+    // Expand ＋ 细节 to override priority, reminder, and list
+    fireEvent.click(screen.getByTestId("quick-capture-more-toggle"));
 
     // Cycle priority: none -> low -> medium -> high
     const priorityChip = screen.getByLabelText("切换快添优先级");
@@ -1872,6 +1877,7 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
     fireEvent.change(input, { target: { value: "全新任务 #新标签" } });
     expect(screen.queryByText("#旧标签")).toBeNull();
 
+    fireEvent.click(screen.getByTestId("quick-capture-more-toggle"));
     const dateChip = screen.getByLabelText("切换快添日期");
     fireEvent.click(dateChip); // none -> today (2026-12-31)
     expect(dateChip.textContent).toContain("今天");
@@ -1901,6 +1907,7 @@ describe("TaskComposerCard, TaskDetailDrawer parity & interactive QuickCaptureBa
       window.dispatchEvent(new Event("focus"));
     });
     fireEvent.change(input, { target: { value: "元旦任务" } });
+    fireEvent.click(screen.getByTestId("quick-capture-more-toggle"));
     const dateChip2 = screen.getByLabelText("切换快添日期");
     fireEvent.click(dateChip2); // none -> today (2027-01-01)
     expect(dateChip2.getAttribute("title")).toBe("2027-01-01");
@@ -2166,12 +2173,15 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
       expect(screen.getByText("先列三条关键结果")).toBeTruthy();
       expect(screen.queryByText("原始标题")).toBeNull();
       expect(screen.getByRole("button", { name: "开始专注（45 分钟）" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "先试 3 分钟破冰" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "5 分钟" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "15 分钟" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "45 分钟" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "10 分钟" })).toBeNull();
-      expect(screen.queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
+      expect(screen.getByRole("button", { name: "先试 3 分钟" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "5 分钟" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /稍后/ }));
+      const snoozeMenu = screen.getByRole("menu");
+      expect(within(snoozeMenu).getByRole("button", { name: "5 分钟" })).toBeTruthy();
+      expect(within(snoozeMenu).getByRole("button", { name: "15 分钟" })).toBeTruthy();
+      expect(within(snoozeMenu).getByRole("button", { name: "45 分钟" })).toBeTruthy();
+      expect(within(snoozeMenu).queryByRole("button", { name: "10 分钟" })).toBeNull();
+      expect(within(snoozeMenu).queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
 
       // Configured marimba preset played via Web Audio
       expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
