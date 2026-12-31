@@ -47,16 +47,11 @@ const mockApi = vi.hoisted(() => ({
   memoryUpsert: vi.fn(),
   memoryUpdate: vi.fn(),
   memoryDelete: vi.fn(),
-  brainDumpAdd: vi.fn(),
-  brainDumpList: vi.fn(),
-  brainDumpResolve: vi.fn(),
-  brainDumpDismiss: vi.fn(),
   mcpConfigGet: vi.fn(),
   mcpConfigSave: vi.fn(),
   aiProviderGet: vi.fn(),
   aiProviderSave: vi.fn(),
   aiScoutTask: vi.fn(),
-  aiOrganizeBrainDump: vi.fn(),
 }));
 
 const mockWindow = vi.hoisted(() => ({
@@ -83,9 +78,7 @@ vi.mock("../../lib/api", async () => {
 
 import type {
   AgentMemory,
-  AiDumpCandidate,
   AiProviderPublicConfig,
-  BrainDumpItem,
   DueReminder,
   EconomySummary,
   FocusBrief,
@@ -102,7 +95,6 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
-import { BrainDumpModal } from "../BrainDumpModal";
 import { LootFeedbackOverlay } from "../LootFeedbackOverlay";
 import { SettingsAiMemoryTab } from "../SettingsAiMemoryTab";
 import { SingleStepTunnelModal } from "../SingleStepTunnelModal";
@@ -452,84 +444,14 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
     });
   });
 
-  it("4. BrainDumpModal adds raw dump, previews structured candidates, and resolves into tasks", async () => {
-    const newDump: BrainDumpItem = {
-      id: "dump-1",
-      raw_text: "明天联系设计师确认图标；顺便写完季度复盘大纲",
-      source: "quick_capture",
-      status: "pending",
-      result_task_ids: [],
-      created_at: 1735502000000,
-      updated_at: 1735502000000,
-      deleted_at: null,
-    };
-    const candidates: AiDumpCandidate[] = [
-      {
-        title: "联系设计师确认图标",
-        resistance_level: "l1",
-        start_date: "2026-12-31",
-        tags: ["设计"],
-        micro_step_0: null,
-      },
-      {
-        title: "写完季度复盘大纲",
-        resistance_level: "l3",
-        start_date: "2026-12-30",
-        tags: ["复盘"],
-        micro_step_0: "写下 3 个章节标题",
-      },
-    ];
-
-    mockApi.brainDumpList.mockResolvedValue([]);
-    mockApi.brainDumpAdd.mockResolvedValue(newDump);
-    mockApi.aiOrganizeBrainDump.mockResolvedValue(candidates);
-    mockApi.brainDumpResolve.mockResolvedValue({
-      dump: { ...newDump, status: "processed", result_task_ids: ["t-a", "t-b"] },
-      tasks: [
-        makeTask({ id: "t-a", title: "联系设计师确认图标", resistance_level: "l1" }),
-        makeTask({ id: "t-b", title: "写完季度复盘大纲", resistance_level: "l3" }),
-      ],
-      batch_id: "batch-dump-1",
-      already_processed: false,
-    });
-
-    render(<BrainDumpModal open onClose={vi.fn()} />);
-
-    const textarea = screen.getByLabelText("倾倒盒输入");
-    fireEvent.change(textarea, {
-      target: { value: "明天联系设计师确认图标；顺便写完季度复盘大纲" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "放入倾倒盒" }));
-
-    const dumpCard = await screen.findByTestId("brain-dump-item-dump-1");
-    expect(mockApi.brainDumpAdd).toHaveBeenCalledWith(
-      "明天联系设计师确认图标；顺便写完季度复盘大纲",
-      "quick_capture",
-    );
-
-    // Organize preview
-    fireEvent.click(within(dumpCard).getByRole("button", { name: "一键整理预览" }));
-    const preview = await screen.findByTestId("brain-dump-preview-panel");
-    expect(mockApi.aiOrganizeBrainDump).toHaveBeenCalledWith("dump-1", "2026-12-30");
-    expect(within(preview).getByDisplayValue("联系设计师确认图标")).toBeTruthy();
-    expect(within(preview).getByDisplayValue("写完季度复盘大纲")).toBeTruthy();
-
-    // Confirm resolve into tasks
-    fireEvent.click(within(preview).getByRole("button", { name: "确认入库" }));
+  it("4. TaskListView routes brain-dump and delegation entry to AI Hub (no legacy BrainDumpModal)", async () => {
+    render(<TaskListView />);
+    const aiHubBtn = await screen.findByTestId("open-ai-hub-btn");
+    expect(aiHubBtn.textContent).toContain("委托 AI");
+    expect(screen.queryByTestId("open-brain-dump-btn")).toBeNull();
+    fireEvent.click(aiHubBtn);
     await waitFor(() => {
-      expect(mockApi.brainDumpResolve).toHaveBeenCalledWith(
-        "dump-1",
-        expect.arrayContaining([
-          expect.objectContaining({ title: "联系设计师确认图标", resistance_level: "l1" }),
-          expect.objectContaining({
-            title: "写完季度复盘大纲",
-            resistance_level: "l3",
-            micro_step_0: "写下 3 个章节标题",
-          }),
-        ]),
-        "2026-12-30",
-      );
-      expect(screen.queryByTestId("brain-dump-item-dump-1")).toBeNull();
+      expect(useAppStore.getState().activeView.key).toBe("ai");
     });
   });
 

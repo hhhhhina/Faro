@@ -1470,9 +1470,120 @@ export interface FocusBrief {
   stuck_tasks: BriefTaskItem[];
   pending_dumps_count: number;
   pending_dumps: BrainDumpItem[];
+  pending_requests?: number;
+  pending_proposals?: number;
   facts: ObjectiveFacts;
   active_memories: AgentMemory[];
   economy: EconomySummary;
+}
+
+export type AiWritePolicy = "auto" | "approve";
+
+export interface AiLastSeen {
+  agent_name: string;
+  seen_at: number;
+  calls_today: number;
+  day_key: string;
+}
+
+export type AiRequestKind = "dump" | "request";
+
+export type AiRequestStatus =
+  | "pending"
+  | "claimed"
+  | "done"
+  | "rejected"
+  | "cancelled"
+  | "processed"
+  | "dismissed";
+
+export interface AiRequest {
+  id: string;
+  text: string;
+  source: string;
+  kind: AiRequestKind;
+  status: AiRequestStatus;
+  context_json: Record<string, unknown> | null;
+  result_summary: string | null;
+  batch_id: string | null;
+  created_at: number;
+  claimed_at: number | null;
+  done_at: number | null;
+  updated_at: number;
+}
+
+export type AiProposalStatus =
+  | "pending"
+  | "applying"
+  | "accepted"
+  | "rejected"
+  | "stale";
+
+export interface AiProposal {
+  id: string;
+  request_id: string | null;
+  tool: string;
+  args: Record<string, unknown>;
+  summary: string;
+  status: AiProposalStatus;
+  stale_reason: string | null;
+  created_at: number;
+  decided_at: number | null;
+  batch_id: string | null;
+}
+
+export interface AiHubStatus {
+  write_policy: AiWritePolicy;
+  last_seen: AiLastSeen | null;
+  pending_requests: number;
+  pending_proposals: number;
+  tool_count: number;
+}
+
+export interface AiProposalAcceptOutcome {
+  proposal: AiProposal;
+  applied: boolean;
+  mutated: boolean;
+  sync_changed: boolean;
+  appearance_changed: boolean;
+  reminders_changed: boolean;
+  result: Record<string, unknown> | null;
+}
+
+export interface AiAcceptAllOutcome {
+  accepted: number;
+  stale: number;
+  outcomes: AiProposalAcceptOutcome[];
+}
+
+const FALLBACK_AI_HUB_STATE: {
+  policy: AiWritePolicy;
+  lastSeen: AiLastSeen | null;
+  requests: AiRequest[];
+  proposals: AiProposal[];
+  activity: BatchUndoEntry[];
+  nextId: number;
+} = {
+  policy: "auto",
+  lastSeen: null,
+  requests: [],
+  proposals: [],
+  activity: [],
+  nextId: 1,
+};
+
+function buildFallbackAiHubStatus(): AiHubStatus {
+  return {
+    write_policy: FALLBACK_AI_HUB_STATE.policy,
+    last_seen: FALLBACK_AI_HUB_STATE.lastSeen,
+    pending_requests: FALLBACK_AI_HUB_STATE.requests.filter(
+      (r) => r.kind === "request" && r.status === "pending",
+    ).length,
+    pending_proposals: FALLBACK_AI_HUB_STATE.proposals.filter(
+      (p) => p.status === "pending",
+    ).length,
+    tool_count: 40,
+  };
 }
 
 export interface McpPublicConfig {
@@ -2390,5 +2501,163 @@ export const api = {
       return saved;
     }
     return invoke<DeviceReminderSettings>("reminder_sound_clear");
+  },
+
+  // AI Hub (Requests, Proposals, Policy & Activity)
+  aiHubStatusGet: async (): Promise<AiHubStatus> => {
+    if (!hasTauriRuntime()) return buildFallbackAiHubStatus();
+    return invoke<AiHubStatus>("ai_hub_status_get");
+  },
+  aiWritePolicySet: async (policy: AiWritePolicy): Promise<AiHubStatus> => {
+    if (!hasTauriRuntime()) {
+      FALLBACK_AI_HUB_STATE.policy = policy;
+      return buildFallbackAiHubStatus();
+    }
+    await invoke<AiWritePolicy>("ai_write_policy_set", { policy });
+    return invoke<AiHubStatus>("ai_hub_status_get");
+  },
+  aiRequestCreate: async (
+    text: string,
+    kind?: AiRequestKind,
+    contextJson?: Record<string, unknown> | null,
+  ): Promise<AiRequest> => {
+    const resolvedKind: AiRequestKind = kind ?? "request";
+    if (!hasTauriRuntime()) {
+      const now = Date.now();
+      const item: AiRequest = {
+        id: `local-req-${FALLBACK_AI_HUB_STATE.nextId++}`,
+        text: text.trim(),
+        source: resolvedKind === "dump" ? "quick_capture" : "ai_hub",
+        kind: resolvedKind,
+        status: "pending",
+        context_json: contextJson ?? null,
+        result_summary: null,
+        batch_id: null,
+        created_at: now,
+        claimed_at: null,
+        done_at: null,
+        updated_at: now,
+      };
+      FALLBACK_AI_HUB_STATE.requests = [item, ...FALLBACK_AI_HUB_STATE.requests];
+      return item;
+    }
+    return invoke<AiRequest>("ai_request_create", {
+      text,
+      kind: resolvedKind,
+      contextJson: contextJson ?? null,
+    });
+  },
+  aiRequestList: async (opts?: {
+    kind?: AiRequestKind;
+    status?: string;
+    limit?: number;
+  }): Promise<AiRequest[]> => {
+    if (!hasTauriRuntime()) {
+      const limit = opts?.limit ?? 50;
+      return FALLBACK_AI_HUB_STATE.requests
+        .filter((r) => (!opts?.kind || r.kind === opts.kind))
+        .filter((r) => (!opts?.status || opts.status === "all" || r.status === opts.status))
+        .slice(0, limit);
+    }
+    return invoke<AiRequest[]>("ai_request_list", {
+      kind: opts?.kind ?? null,
+      status: opts?.status ?? null,
+      limit: opts?.limit ?? 50,
+    });
+  },
+  aiRequestCancel: async (id: string): Promise<AiRequest> => {
+    if (!hasTauriRuntime()) {
+      const now = Date.now();
+      const found = FALLBACK_AI_HUB_STATE.requests.find((r) => r.id === id);
+      if (!found) {
+        throw new Error(`request not found: ${id}`);
+      }
+      const updated: AiRequest = { ...found, status: "cancelled", updated_at: now };
+      FALLBACK_AI_HUB_STATE.requests = FALLBACK_AI_HUB_STATE.requests.map((r) =>
+        r.id === id ? updated : r,
+      );
+      return updated;
+    }
+    return invoke<AiRequest>("ai_request_cancel", { id });
+  },
+  aiProposalList: async (opts?: {
+    status?: string;
+    limit?: number;
+  }): Promise<AiProposal[]> => {
+    if (!hasTauriRuntime()) {
+      const limit = opts?.limit ?? 50;
+      return FALLBACK_AI_HUB_STATE.proposals
+        .filter((p) => (!opts?.status || opts.status === "all" || p.status === opts.status))
+        .slice(0, limit);
+    }
+    return invoke<AiProposal[]>("ai_proposal_list", {
+      status: opts?.status ?? null,
+      limit: opts?.limit ?? 50,
+    });
+  },
+  aiProposalAccept: async (id: string): Promise<AiProposalAcceptOutcome> => {
+    if (!hasTauriRuntime()) {
+      const found = FALLBACK_AI_HUB_STATE.proposals.find((p) => p.id === id);
+      if (!found) {
+        throw new Error(`proposal not found: ${id}`);
+      }
+      const now = Date.now();
+      const updated: AiProposal = { ...found, status: "accepted", decided_at: now };
+      FALLBACK_AI_HUB_STATE.proposals = FALLBACK_AI_HUB_STATE.proposals.map((p) =>
+        p.id === id ? updated : p,
+      );
+      return {
+        proposal: updated,
+        applied: true,
+        mutated: false,
+        sync_changed: false,
+        appearance_changed: false,
+        reminders_changed: false,
+        result: null,
+      };
+    }
+    return invoke<AiProposalAcceptOutcome>("ai_proposal_accept", { id });
+  },
+  aiProposalAcceptAll: async (): Promise<AiAcceptAllOutcome> => {
+    if (!hasTauriRuntime()) {
+      const now = Date.now();
+      const outcomes: AiProposalAcceptOutcome[] = [];
+      FALLBACK_AI_HUB_STATE.proposals = FALLBACK_AI_HUB_STATE.proposals.map((p) => {
+        if (p.status !== "pending") return p;
+        const updated: AiProposal = { ...p, status: "accepted", decided_at: now };
+        outcomes.push({
+          proposal: updated,
+          applied: true,
+          mutated: false,
+          sync_changed: false,
+          appearance_changed: false,
+          reminders_changed: false,
+          result: null,
+        });
+        return updated;
+      });
+      return { accepted: outcomes.length, stale: 0, outcomes };
+    }
+    return invoke<AiAcceptAllOutcome>("ai_proposal_accept_all");
+  },
+  aiProposalReject: async (id: string): Promise<AiProposal> => {
+    if (!hasTauriRuntime()) {
+      const found = FALLBACK_AI_HUB_STATE.proposals.find((p) => p.id === id);
+      if (!found) {
+        throw new Error(`proposal not found: ${id}`);
+      }
+      const updated: AiProposal = { ...found, status: "rejected", decided_at: Date.now() };
+      FALLBACK_AI_HUB_STATE.proposals = FALLBACK_AI_HUB_STATE.proposals.map((p) =>
+        p.id === id ? updated : p,
+      );
+      return updated;
+    }
+    return invoke<AiProposal>("ai_proposal_reject", { id });
+  },
+  aiActivityList: async (limit?: number): Promise<BatchUndoEntry[]> => {
+    if (!hasTauriRuntime()) {
+      return FALLBACK_AI_HUB_STATE.activity.slice(0, limit ?? 50);
+    }
+    return invoke<BatchUndoEntry[]>("ai_activity_list", { limit: limit ?? 50 });
   },
 };

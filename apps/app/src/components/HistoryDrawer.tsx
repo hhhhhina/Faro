@@ -54,6 +54,7 @@ export function HistoryDrawer() {
 
   const [completedTasks, setCompletedTasks] = useState<Task[]>([]);
   const [trashTasks, setTrashTasks] = useState<Task[]>([]);
+  const [aiActivityEntries, setAiActivityEntries] = useState<BatchUndoEntry[] | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -108,9 +109,41 @@ export function HistoryDrawer() {
     };
   }, [open, activeTab, timezone, dataVersion]);
 
+  useEffect(() => {
+    if (!open || activeTab !== "ai_activity") return;
+    if (typeof api.aiActivityList !== "function") {
+      setAiActivityEntries(null);
+      return;
+    }
+    let cancelled = false;
+    setListLoading(true);
+    setError(null);
+    void api
+      .aiActivityList(50)
+      .then((items) => {
+        if (!cancelled) {
+          setAiActivityEntries(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAiActivityEntries(null);
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setListLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeTab, dataVersion]);
+
   const aiEntries = useMemo(
-    () => undoHistory.filter((entry) => AI_SOURCE_RE.test(entry.source)),
-    [undoHistory],
+    () =>
+      aiActivityEntries ??
+      undoHistory.filter((entry) => AI_SOURCE_RE.test(entry.source)),
+    [aiActivityEntries, undoHistory],
   );
 
   async function handleReopen(task: Task) {
@@ -151,6 +184,12 @@ export function HistoryDrawer() {
     setFeedback(null);
     try {
       const summary = await undoBatch(batchId);
+      if (activeTab === "ai_activity" && typeof api.aiActivityList === "function") {
+        const refreshed = await api.aiActivityList(50).catch(() => null);
+        if (Array.isArray(refreshed)) {
+          setAiActivityEntries(refreshed);
+        }
+      }
       setFeedback(
         `已撤销「${summary.summary}」，恢复 ${summary.restored_task_count} 项任务`,
       );

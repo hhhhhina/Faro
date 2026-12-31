@@ -100,7 +100,6 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
-import { BrainDumpModal } from "../BrainDumpModal";
 import { Sidebar } from "../Sidebar";
 import { SingleStepTunnelModal } from "../SingleStepTunnelModal";
 import { HistoryDrawer } from "../HistoryDrawer";
@@ -370,8 +369,7 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     expect(useAppStore.getState().activeView.key).toBe("today");
   });
 
-  it("1b. BrainDumpModal, SingleStepTunnelModal, HistoryDrawer and mobile drawer register in LIFO back stack", async () => {
-    const closeBrainDump = vi.fn();
+  it("1b. SingleStepTunnelModal, HistoryDrawer and mobile drawer register in LIFO back stack", async () => {
     const closeTunnel = vi.fn();
     const closeMobileDrawer = vi.fn();
     const task = makeTask();
@@ -380,7 +378,6 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
       <>
         <Sidebar mobileDrawerOpen onCloseMobileDrawer={closeMobileDrawer} />
         <HistoryDrawer />
-        <BrainDumpModal open onClose={closeBrainDump} />
         <SingleStepTunnelModal task={null} onClose={closeTunnel} />
       </>,
     );
@@ -393,20 +390,17 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
       <>
         <Sidebar mobileDrawerOpen onCloseMobileDrawer={closeMobileDrawer} />
         <HistoryDrawer />
-        <BrainDumpModal open onClose={closeBrainDump} />
         <SingleStepTunnelModal task={task} onClose={closeTunnel} />
       </>,
     );
 
-    expect(useNavigationStore.getState().overlays.length).toBe(4);
+    expect(useNavigationStore.getState().overlays.length).toBe(3);
 
-    // LIFO order: tunnel -> history drawer -> brain dump -> mobile drawer
+    // LIFO order: tunnel -> history drawer -> mobile drawer
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     expect(closeTunnel).toHaveBeenCalledTimes(1);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     expect(useAppStore.getState().historyDrawerOpen).toBe(false);
-    expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
-    expect(closeBrainDump).toHaveBeenCalledTimes(1);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     expect(closeMobileDrawer).toHaveBeenCalledTimes(1);
     expect(useNavigationStore.getState().popTopOverlay()).toBe(false);

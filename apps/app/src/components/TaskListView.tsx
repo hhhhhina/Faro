@@ -9,13 +9,13 @@ import {
   FolderKanban,
   Gift,
   Grid2x2,
-  Inbox,
   List as ListIcon,
   Package,
   Plus,
   Repeat,
   Shield,
   ShieldCheck,
+  Sparkles,
   Stethoscope,
   Tag as TagIcon,
   Trash2,
@@ -33,6 +33,7 @@ import {
   resolveTodayScope,
   useAppStore,
 } from "../stores/appStore";
+import { useAiHubStore } from "../stores/aiHubStore";
 import { useEconomyStore } from "../stores/economyStore";
 import {
   AnimatedCheckbox,
@@ -42,7 +43,6 @@ import {
   SpringPopover,
 } from "./MotionPrimitives";
 import { CollapsibleSection } from "./CollapsibleSection";
-import { BrainDumpModal } from "./BrainDumpModal";
 import { DeskCalendarCard } from "./DeskCalendarCard";
 import { EisenhowerView } from "./EisenhowerView";
 import { PRIORITY_COLOR, PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
@@ -268,6 +268,8 @@ export function TaskListView() {
   const economySummary = useEconomyStore((s) => s.summary);
   const shimmerSeq = useEconomyStore((s) => s.shimmerSeq);
   const refreshEconomySummary = useEconomyStore((s) => s.refreshSummary);
+  const aiStatus = useAiHubStore((s) => s.status);
+  const createAiRequest = useAiHubStore((s) => s.createRequest);
 
   const [addingList, setAddingList] = useState(false);
   const [newListName, setNewListName] = useState("");
@@ -283,7 +285,6 @@ export function TaskListView() {
   const [inlineSubtaskSubmitting, setInlineSubtaskSubmitting] = useState(false);
   const inlineSubtaskSubmittingRef = useRef(false);
   const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
-  const [brainDumpOpen, setBrainDumpOpen] = useState(false);
   const [wishPillShimmering, setWishPillShimmering] = useState(false);
 
   const closeFilterPopover = useCallback(() => {
@@ -1176,9 +1177,9 @@ export function TaskListView() {
 
           <button
             type="button"
-            data-testid="open-brain-dump-btn"
-            aria-label="打开倾倒盒"
-            onClick={() => setBrainDumpOpen(true)}
+            data-testid="open-ai-hub-btn"
+            aria-label="打开 AI 工作台委托"
+            onClick={() => void setActiveView({ key: "ai" })}
             className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-95"
             style={{
               borderColor: "var(--border-subtle)",
@@ -1186,8 +1187,8 @@ export function TaskListView() {
               color: "var(--text-primary)",
             }}
           >
-            <Inbox size={11} style={{ color: "var(--accent)" }} />
-            <span>倾倒盒</span>
+            <Sparkles size={11} style={{ color: "var(--accent)" }} />
+            <span>委托 AI</span>
           </button>
 
           <span
@@ -1230,6 +1231,18 @@ export function TaskListView() {
             todayDate={todayDate}
             timezone={timezone}
             onCreateTask={createTask}
+            aiConnected={Boolean(aiStatus?.last_seen)}
+            onAskAiRefine={(task) => {
+              void createAiRequest(
+                `帮我整理并拆解任务「${task.title}」`,
+                "request",
+                { task_id: task.id, title: task.title },
+              )
+                .then(() => {
+                  void setActiveView({ key: "ai" });
+                })
+                .catch(() => {});
+            }}
           />
 
           {/* Task tree */}
@@ -1312,10 +1325,6 @@ export function TaskListView() {
       <SingleStepTunnelModal
         task={tunnelTask}
         onClose={() => setTunnelTask(null)}
-      />
-      <BrainDumpModal
-        open={brainDumpOpen}
-        onClose={() => setBrainDumpOpen(false)}
       />
     </section>
   );

@@ -52,6 +52,10 @@ const mockApi = vi.hoisted(() => ({
   memoryList: vi.fn(),
   mcpConfigGet: vi.fn(),
   aiProviderGet: vi.fn(),
+  aiHubStatusGet: vi.fn(),
+  aiRequestList: vi.fn(),
+  aiProposalList: vi.fn(),
+  aiActivityList: vi.fn(),
   brainDumpList: vi.fn(),
   syncStatus: vi.fn(),
   syncLanClientStatus: vi.fn(),
@@ -211,6 +215,16 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
     mockApi.memoryList.mockResolvedValue([]);
     mockApi.mcpConfigGet.mockResolvedValue(null);
     mockApi.aiProviderGet.mockResolvedValue(null);
+    mockApi.aiHubStatusGet.mockResolvedValue({
+      write_policy: "auto",
+      last_seen: null,
+      pending_requests: 0,
+      pending_proposals: 0,
+      tool_count: 40,
+    });
+    mockApi.aiRequestList.mockResolvedValue([]);
+    mockApi.aiProposalList.mockResolvedValue([]);
+    mockApi.aiActivityList.mockResolvedValue([]);
     mockApi.brainDumpList.mockResolvedValue([]);
     mockApi.syncStatus.mockResolvedValue({
       device_id: "dev-1",
@@ -335,11 +349,11 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
       "AI",
     ]);
 
-    // Navigate to AI shell — SettingsAiMemoryTab is collapsed by default
+    // Navigate to AI Hub — SettingsAiMemoryTab is collapsed by default
     fireEvent.click(within(sidebarNav).getByRole("button", { name: "AI" }));
     const advancedBtn = await screen.findByRole(
       "button",
-      { name: /高级：记忆与连接配置/ },
+      { name: /高级（记忆与可选模型）/ },
       { timeout: 3000 },
     );
     expect(advancedBtn.getAttribute("aria-expanded")).toBe("false");
@@ -478,6 +492,9 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
       return [];
     });
     mockApi.undoHistory.mockResolvedValue(undoEntries);
+    mockApi.aiActivityList.mockResolvedValue(
+      undoEntries.filter((e) => /(mcp|ai|agent|cli)/i.test(e.source)),
+    );
 
     useAppStore.setState({
       activeView: { key: "focus", tab: "timer" },
@@ -526,11 +543,12 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
     fireEvent.click(screen.getByRole("button", { name: /更早记录/ }));
     expect(await screen.findByText("CLI 清理")).toBeTruthy();
 
-    // AI Activity tab -> only mcp/ai/agent/cli entries
+    // AI Activity tab -> loaded via api.aiActivityList()
     fireEvent.click(screen.getByRole("tab", { name: "AI 活动" }));
     expect(await screen.findByText("AI 批量排期")).toBeTruthy();
     expect(screen.getByText("CLI 清理")).toBeTruthy();
     expect(screen.queryByText("本地操作 1")).toBeNull();
+    expect(mockApi.aiActivityList).toHaveBeenCalled();
     fireEvent.click(within(screen.getByTestId("history-entry-u-3")).getByRole("button", { name: "撤销" }));
     await waitFor(() => {
       expect(mockApi.undoBatch).toHaveBeenCalledWith("u-3");

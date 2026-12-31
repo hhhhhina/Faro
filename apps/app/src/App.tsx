@@ -26,13 +26,14 @@ import {
   triggerAndroidCalendarSync,
 } from "./lib/androidBridge";
 import { resolveFocusTab, useAppStore, type ActiveView } from "./stores/appStore";
+import { useAiHubStore } from "./stores/aiHubStore";
 import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
 import { useNavigationStore } from "./stores/navigationStore";
 import { usePreferencesStore } from "./stores/preferencesStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
-import { CollapsibleSection } from "./components/CollapsibleSection";
+import { AiHubView } from "./components/AiHubView";
 import { FocusHubView } from "./components/FocusHubView";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
@@ -42,7 +43,6 @@ import {
   resolveMotionProfile,
   SPRING_SNAPPY,
 } from "./components/MotionPrimitives";
-import { SettingsAiMemoryTab } from "./components/SettingsAiMemoryTab";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
 import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
 import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
@@ -56,48 +56,6 @@ declare global {
 }
 
 const NAV_EVENT_DEDUPE_MS = 120;
-
-function AiHubShell() {
-  return (
-    <section
-      data-testid="ai-hub-shell"
-      className="custom-scrollbar flex h-full min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-6"
-    >
-      <header className="glass-card flex items-center gap-3 p-4">
-        <span
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            color: "var(--accent)",
-          }}
-        >
-          <Sparkles size={18} />
-        </span>
-        <div className="min-w-0">
-          <h1
-            className="text-lg font-bold tracking-tight"
-            style={{ color: "var(--text-primary)" }}
-          >
-            AI 工作台
-          </h1>
-          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-            聚焦简报、智能整理与个性化设置调优将在下方展开
-          </p>
-        </div>
-      </header>
-
-      <div className="glass-surface rounded-2xl p-4">
-        <CollapsibleSection
-          sectionId="ai-advanced"
-          title="高级：记忆与连接配置"
-          bodyClassName="pt-3"
-        >
-          <SettingsAiMemoryTab />
-        </CollapsibleSection>
-      </div>
-    </section>
-  );
-}
 
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
@@ -246,6 +204,7 @@ export function App() {
     void useThemeStore.getState().loadAppearance();
     void usePreferencesStore.getState().loadAll();
     void useAppStore.getState().refreshAll();
+    void useAiHubStore.getState().loadAll();
     void useEconomyStore
       .getState()
       .refreshSummary(useAppStore.getState().todayDate);
@@ -317,6 +276,7 @@ export function App() {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
+      void useAiHubStore.getState().loadAll();
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
       const current = useAppStore.getState().activeView;
@@ -342,6 +302,7 @@ export function App() {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
+      void useAiHubStore.getState().loadAll();
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
       void useEconomyStore
@@ -419,7 +380,7 @@ export function App() {
           />
         );
       case "ai":
-        return <AiHubShell />;
+        return <AiHubView />;
       default:
         return <TaskListView />;
     }
@@ -624,7 +585,22 @@ export function App() {
         </div>
 
         <HistoryDrawer />
-        <SettingsAppearanceModal />
+        <SettingsAppearanceModal
+          onAskAiSetting={(group) => {
+            const text =
+              group === "appearance"
+                ? "帮我调整外观设置"
+                : group === "reminders"
+                  ? "帮我调整提醒与偏好设置"
+                  : `帮我调整 ${group} 设置`;
+            setSettingsDrawerOpen(false);
+            void useAiHubStore
+              .getState()
+              .createRequest(text, "request", { settings_group: group })
+              .catch(() => {});
+            void setActiveView({ key: "ai" });
+          }}
+        />
         <LootFeedbackOverlay />
       </div>
     </MotionConfig>

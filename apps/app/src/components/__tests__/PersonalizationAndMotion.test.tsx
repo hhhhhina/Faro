@@ -2466,7 +2466,7 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     }
   });
 
-  it("Fix Round 1: AI tab mentions 39 faro mcp / /mcp tools and catalog rejects duplicate snooze presets", async () => {
+  it("Fix Round 1: AI tab mentions 40 faro mcp / /mcp tools and catalog rejects duplicate snooze presets", async () => {
     const view = render(<SettingsAppearanceModal open onClose={() => {}} />);
     fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
     fireEvent.click(screen.getByRole("button", { name: /高级提醒与默认偏好/ }));
@@ -2478,10 +2478,10 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     expect(mockApi.appPreferencesSave).not.toHaveBeenCalled();
     view.unmount();
 
-    // SettingsAiMemoryTab explicitly mentions 39 tools and faro mcp / /mcp
+    // SettingsAiMemoryTab explicitly mentions 40 tools and faro mcp / /mcp
     render(<SettingsAiMemoryTab />);
     const aiTab = await screen.findByTestId("settings-ai-memory-tab");
-    expect(aiTab.textContent).toContain("39 个全量控制工具");
+    expect(aiTab.textContent).toContain("40 个全量控制工具");
     expect(aiTab.textContent).toContain("faro mcp");
     expect(aiTab.textContent).toContain("/mcp");
   });
