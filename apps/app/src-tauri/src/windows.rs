@@ -8,9 +8,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tauri::{AppHandle, Emitter};
 
 #[cfg(desktop)]
-use dida_core::{DidaDb, DueReminder, SettingsRepo, ThemeRepo, WidgetStyle};
+use faro_core::{FaroDb, DueReminder, SettingsRepo, ThemeRepo, WidgetStyle};
 #[cfg(not(desktop))]
-use dida_core::{DidaDb, ThemeRepo, WidgetStyle};
+use faro_core::{FaroDb, ThemeRepo, WidgetStyle};
 
 #[cfg(desktop)]
 use crate::{desktop_win, tray};
@@ -151,12 +151,12 @@ fn info_from_style(desc: WidgetDescriptor, style: &WidgetStyle, open: bool) -> W
 }
 
 #[cfg(desktop)]
-pub fn apply_main_backdrop_from_db(win: &WebviewWindow, db: &DidaDb) {
+pub fn apply_main_backdrop_from_db(win: &WebviewWindow, db: &FaroDb) {
     let theme = ThemeRepo::load_theme(db).unwrap_or_default();
-    let is_dark = matches!(theme.color_mode, dida_core::ColorMode::Dark);
+    let is_dark = matches!(theme.color_mode, faro_core::ColorMode::Dark);
     let glass_style = match theme.glass_style {
-        dida_core::GlassStyle::Liquid => "liquid",
-        dida_core::GlassStyle::Frosted => "frosted",
+        faro_core::GlassStyle::Liquid => "liquid",
+        faro_core::GlassStyle::Frosted => "frosted",
     };
     desktop_win::apply_window_backdrop(win, is_dark, glass_style);
 }
@@ -206,7 +206,7 @@ pub fn is_widget_open(app: &AppHandle, kind: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn list_widgets_state(app: &AppHandle, db: &DidaDb) -> Result<Vec<WidgetRuntimeInfo>, String> {
+pub fn list_widgets_state(app: &AppHandle, db: &FaroDb) -> Result<Vec<WidgetRuntimeInfo>, String> {
     #[cfg(not(desktop))]
     {
         let _ = (app, db);
@@ -232,7 +232,7 @@ pub fn list_widgets_state(app: &AppHandle, db: &DidaDb) -> Result<Vec<WidgetRunt
 
 pub fn open_or_toggle_widget(
     app: &AppHandle,
-    db: &DidaDb,
+    db: &FaroDb,
     kind: &str,
     open: Option<bool>,
 ) -> Result<WidgetRuntimeInfo, String> {
@@ -379,7 +379,7 @@ pub fn open_or_toggle_widget(
     }
 }
 
-pub fn toggle_quick_capture(app: &AppHandle, db: &DidaDb) -> Result<(), String> {
+pub fn toggle_quick_capture(app: &AppHandle, db: &FaroDb) -> Result<(), String> {
     #[cfg(desktop)]
     {
         open_or_toggle_widget(app, db, "quick-capture", None).map(|_| ())
@@ -394,17 +394,17 @@ pub fn toggle_quick_capture(app: &AppHandle, db: &DidaDb) -> Result<(), String> 
 #[cfg(desktop)]
 pub fn open_reminder_alert(
     app: &AppHandle,
-    db: &DidaDb,
+    db: &FaroDb,
     payload: &DueReminder,
 ) -> Result<(), String> {
     open_or_toggle_widget(app, db, "strong-alert", Some(true))?;
-    let _ = app.emit("dida://strong-alert", payload);
+    let _ = app.emit("faro://strong-alert", payload);
     Ok(())
 }
 
 pub fn set_widget_locked(
     app: &AppHandle,
-    db: &DidaDb,
+    db: &FaroDb,
     kind: &str,
     locked: bool,
 ) -> Result<WidgetRuntimeInfo, String> {
@@ -425,13 +425,13 @@ pub fn set_widget_locked(
         .unwrap_or(false);
     #[cfg(not(desktop))]
     let open = false;
-    let _ = app.emit("dida://widget-style-changed", desc.kind);
+    let _ = app.emit("faro://widget-style-changed", desc.kind);
     Ok(info_from_style(desc, &updated_style, open))
 }
 
 pub fn save_widget_geometry(
     app: &AppHandle,
-    db: &DidaDb,
+    db: &FaroDb,
     kind: &str,
     x: i32,
     y: i32,
@@ -449,7 +449,7 @@ pub fn save_widget_geometry(
     style.width = Some(width);
     style.height = Some(height);
     ThemeRepo::save_local_appearance(db, &appearance).map_err(|err| err.to_string())?;
-    let _ = app.emit("dida://widget-style-changed", desc.kind);
+    let _ = app.emit("faro://widget-style-changed", desc.kind);
     Ok(())
 }
 

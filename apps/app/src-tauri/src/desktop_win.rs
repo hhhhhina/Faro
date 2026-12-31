@@ -131,8 +131,7 @@ mod imp {
 
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "Faro";
-    const LEGACY_RUN_VALUE_NAME: &str = "DidaLike";
-    const AUMID_KEY_PATH: &str = r"Software\Classes\AppUserModelId\com.didalike.app";
+    const AUMID_KEY_PATH: &str = r"Software\Classes\AppUserModelId\com.faro.app";
     const AUMID_DISPLAY_NAME: &str = "Faro · 澄屿";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static REGISTER_AUMID: Once = Once::new();
@@ -295,25 +294,15 @@ mod imp {
         }
 
         let current = has_valid_run_value(hkey, RUN_VALUE_NAME);
-        let legacy = match current {
-            Ok(true) => Ok(false),
-            _ => has_valid_run_value(hkey, LEGACY_RUN_VALUE_NAME),
-        };
         unsafe {
             RegCloseKey(hkey);
         }
-        match (current, legacy) {
-            (Ok(true), _) | (_, Ok(true)) => Ok(true),
-            (Err(err), _) => Err(err),
-            (_, Err(err)) => Err(err),
-            _ => Ok(false),
-        }
+        current
     }
 
     pub fn set_autostart(enabled: bool) -> Result<bool, String> {
         let key_w = to_wide(RUN_KEY_PATH);
         let name_w = to_wide(RUN_VALUE_NAME);
-        let legacy_w = to_wide(LEGACY_RUN_VALUE_NAME);
         let mut hkey: HKEY = std::ptr::null_mut();
 
         if enabled {
@@ -335,9 +324,6 @@ mod imp {
                     (value_w.len() * std::mem::size_of::<u16>()) as u32,
                 )
             };
-            if set_status == ERROR_SUCCESS {
-                let _ = unsafe { RegDeleteValueW(hkey, legacy_w.as_ptr()) };
-            }
             unsafe {
                 RegCloseKey(hkey);
             }
@@ -358,18 +344,12 @@ mod imp {
                 return Err(format!("failed to open autostart registry key (code {status})"));
             }
             let del_current = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
-            let del_legacy = unsafe { RegDeleteValueW(hkey, legacy_w.as_ptr()) };
             unsafe {
                 RegCloseKey(hkey);
             }
             if del_current != ERROR_SUCCESS && del_current != ERROR_FILE_NOT_FOUND {
                 return Err(format!(
                     "failed to delete autostart registry value (code {del_current})"
-                ));
-            }
-            if del_legacy != ERROR_SUCCESS && del_legacy != ERROR_FILE_NOT_FOUND {
-                return Err(format!(
-                    "failed to delete legacy autostart registry value (code {del_legacy})"
                 ));
             }
             Ok(false)
@@ -384,9 +364,9 @@ mod imp {
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$($env:DIDA_TOAST_TITLE)</text><text>$($env:DIDA_TOAST_BODY)</text></binding></visual></toast>")
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$($env:FARO_TOAST_TITLE)</text><text>$($env:FARO_TOAST_BODY)</text></binding></visual></toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.didalike.app').Show($toast)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.faro.app').Show($toast)
 } catch {}"#;
 
         let _ = Command::new("powershell.exe")
@@ -398,8 +378,8 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                 "-Command",
                 SCRIPT,
             ])
-            .env("DIDA_TOAST_TITLE", safe_title)
-            .env("DIDA_TOAST_BODY", safe_body)
+            .env("FARO_TOAST_TITLE", safe_title)
+            .env("FARO_TOAST_BODY", safe_body)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

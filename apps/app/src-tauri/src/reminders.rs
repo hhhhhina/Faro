@@ -15,13 +15,13 @@ use tauri::{AppHandle, Manager};
 use tauri::AppHandle;
 
 #[cfg(desktop)]
-use dida_core::{
-    render_reminder_text, DeviceReminderPolicy, DeviceReminderSettings, DidaDb, DueReminder,
+use faro_core::{
+    render_reminder_text, DeviceReminderPolicy, DeviceReminderSettings, FaroDb, DueReminder,
     HolidayCalendar, Priority, ReminderMode, ReminderScheduler, ReminderTemplateContext,
     ResistanceLevel, SettingsRepo,
 };
 #[cfg(not(desktop))]
-use dida_core::{DeviceReminderPolicy, DeviceReminderSettings, DidaDb, DueReminder, ReminderMode};
+use faro_core::{DeviceReminderPolicy, DeviceReminderSettings, FaroDb, DueReminder, ReminderMode};
 
 use crate::commands::AppState;
 #[cfg(desktop)]
@@ -53,12 +53,12 @@ pub fn should_spawn_background_daemons_from_val(val: Option<&str>) -> bool {
 }
 
 pub fn should_spawn_background_daemons() -> bool {
-    let raw = std::env::var("DIDA_DISABLE_BACKGROUND_DAEMONS").ok();
+    let raw = std::env::var("FARO_DISABLE_BACKGROUND_DAEMONS").ok();
     should_spawn_background_daemons_from_val(raw.as_deref())
 }
 
 pub fn resolve_default_tz() -> String {
-    std::env::var("DIDA_TZ")
+    std::env::var("FARO_TZ")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -192,12 +192,12 @@ pub struct ReminderWorker {
 
 #[cfg(desktop)]
 impl ReminderWorker {
-    pub fn start(app: AppHandle, db: Arc<DidaDb>, cal: Arc<HolidayCalendar>) -> Self {
+    pub fn start(app: AppHandle, db: Arc<FaroDb>, cal: Arc<HolidayCalendar>) -> Self {
         let signal = Arc::new((Mutex::new((false, 0u64)), Condvar::new()));
         let worker_signal = Arc::clone(&signal);
 
         let handle = thread::Builder::new()
-            .name("dida-reminder-ticker".into())
+            .name("faro-reminder-ticker".into())
             .spawn(move || {
                 let (lock, cvar) = &*worker_signal;
 
@@ -225,14 +225,14 @@ impl ReminderWorker {
                                     now_ms,
                                 ) {
                                     eprintln!(
-                                        "[dida-app] warning: failed to mark reminder '{}' fired: {err}",
+                                        "[faro-app] warning: failed to mark reminder '{}' fired: {err}",
                                         due.fire_key
                                     );
                                 }
                             }
                         }
                         Err(err) => {
-                            eprintln!("[dida-app] warning: reminder poll failed: {err}");
+                            eprintln!("[faro-app] warning: reminder poll failed: {err}");
                         }
                     }
 
@@ -323,7 +323,7 @@ pub fn should_skip_soft_over_strong(
 }
 
 #[cfg(desktop)]
-fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
+fn open_alert_window(app: &AppHandle, db: &Arc<FaroDb>, due: &DueReminder) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut guard) = state.active_alert.lock() {
             let alert_window_open = app
@@ -342,7 +342,7 @@ fn open_alert_window(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
     // to prevent CreateCoreWebView2Controller STA deadlocks.
     tauri::async_runtime::spawn(async move {
         if let Err(open_err) = windows::open_reminder_alert(&app_for_ui, &db_for_ui, &due_for_ui) {
-            eprintln!("[dida-app] warning: failed to open reminder alert window: {open_err}");
+            eprintln!("[faro-app] warning: failed to open reminder alert window: {open_err}");
         }
     });
 }
@@ -387,7 +387,7 @@ pub fn resolve_windows_dispatch(
 }
 
 #[cfg(desktop)]
-pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminder) {
+pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<FaroDb>, due: &DueReminder) {
     let settings = SettingsRepo::load_device_reminder_settings(db).unwrap_or_default();
     let Some(dispatch) = resolve_windows_dispatch(&settings, due) else {
         return;
@@ -435,7 +435,7 @@ pub fn dispatch_due_reminder(app: &AppHandle, db: &Arc<DidaDb>, due: &DueReminde
 
 pub fn trigger_test_reminder(
     app: &AppHandle,
-    db: &Arc<DidaDb>,
+    db: &Arc<FaroDb>,
     mode: ReminderMode,
 ) -> Result<(), String> {
     #[cfg(not(desktop))]
@@ -590,8 +590,8 @@ mod tests {
             escalated_strong: true,
             reminder_message: None,
             list_name: None,
-            priority: dida_core::Priority::None,
-            resistance_level: dida_core::ResistanceLevel::L1,
+            priority: faro_core::Priority::None,
+            resistance_level: faro_core::ResistanceLevel::L1,
             micro_step_0: None,
             rendered_title: String::new(),
             rendered_body: String::new(),
@@ -629,8 +629,8 @@ mod tests {
             escalated_strong: false,
             reminder_message: None,
             list_name: None,
-            priority: dida_core::Priority::None,
-            resistance_level: dida_core::ResistanceLevel::L1,
+            priority: faro_core::Priority::None,
+            resistance_level: faro_core::ResistanceLevel::L1,
             micro_step_0: None,
             rendered_title: String::new(),
             rendered_body: String::new(),
@@ -655,8 +655,8 @@ mod tests {
             escalated_strong: false,
             reminder_message: None,
             list_name: None,
-            priority: dida_core::Priority::None,
-            resistance_level: dida_core::ResistanceLevel::L1,
+            priority: faro_core::Priority::None,
+            resistance_level: faro_core::ResistanceLevel::L1,
             micro_step_0: None,
             rendered_title: String::new(),
             rendered_body: String::new(),
@@ -695,8 +695,8 @@ mod tests {
             escalated_strong: false,
             reminder_message: None,
             list_name: None,
-            priority: dida_core::Priority::None,
-            resistance_level: dida_core::ResistanceLevel::L1,
+            priority: faro_core::Priority::None,
+            resistance_level: faro_core::ResistanceLevel::L1,
             micro_step_0: None,
             rendered_title: "Faro 提醒 · 站会".into(),
             rendered_body: "准备发言".into(),

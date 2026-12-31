@@ -6,7 +6,7 @@ use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use dida_core::{
+use faro_core::{
     compute_quadrant, export_full_backup_json, generate_random_hex, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
     parse_quick_capture, preview_ics, preview_ticktick_csv, AgentMemory, AiDumpCandidate,
@@ -14,7 +14,7 @@ use dida_core::{
     BackupRestoreMode, BackupRestoreSummary, BatchUndoEntry, BrainDumpItem,
     BrainDumpResolveResult, BrainDumpStatus, CalendarRangeData, CreateHabitInput, CreateListInput,
     CreateTaskInput, CreateWishInput, DeviceRegistry, DeviceReminderPolicy,
-    DeviceReminderPolicyRepo, DeviceReminderSettings, DiagnoseAction, DidaDb, DidaError,
+    DeviceReminderPolicyRepo, DeviceReminderSettings, DiagnoseAction, FaroDb, FaroError,
     DueReminder, EconomyRepo, EconomySummary, FocusBrief, FocusMode, FocusRepo, FocusSession,
     FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
     ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, LedgerEntry, List, ListRepo,
@@ -222,7 +222,7 @@ impl Default for FocusRuntimeSnapshot {
 }
 
 pub struct AppState {
-    pub db: Arc<DidaDb>,
+    pub db: Arc<FaroDb>,
     pub cal: Arc<HolidayCalendar>,
     pub sync_service: Arc<SyncService>,
     pub sounds_dir: PathBuf,
@@ -237,7 +237,7 @@ pub struct EisenhowerTaskItem {
     pub quadrant: Quadrant,
 }
 
-fn err_to_string(err: DidaError) -> String {
+fn err_to_string(err: FaroError) -> String {
     err.to_string()
 }
 
@@ -299,7 +299,7 @@ pub fn tasks_list(state: State<'_, AppState>, filter: TaskFilter) -> Result<Vec<
 pub fn task_get(state: State<'_, AppState>, id: String) -> Result<Option<Task>, String> {
     match TaskRepo::get(&state.db, &id) {
         Ok(task) => Ok(Some(task)),
-        Err(DidaError::NotFound(_)) => Ok(None),
+        Err(FaroError::NotFound(_)) => Ok(None),
         Err(err) => Err(err_to_string(err)),
     }
 }
@@ -610,7 +610,7 @@ pub fn theme_get(state: State<'_, AppState>) -> Result<ThemeConfig, String> {
 }
 
 fn persist_theme_and_notify(
-    db: &DidaDb,
+    db: &FaroDb,
     sync_service: &SyncService,
     config: &ThemeConfig,
 ) -> Result<ThemeConfig, String> {
@@ -626,7 +626,7 @@ pub fn theme_save(
     config: ThemeConfig,
 ) -> Result<ThemeConfig, String> {
     let saved = persist_theme_and_notify(&state.db, &state.sync_service, &config)?;
-    let _ = app.emit("dida://widget-style-changed", ());
+    let _ = app.emit("faro://widget-style-changed", ());
     Ok(saved)
 }
 
@@ -645,7 +645,7 @@ pub fn theme_import_json(
 ) -> Result<ThemeConfig, String> {
     let cfg = ThemeConfig::import_json(&raw).map_err(err_to_string)?;
     let saved = persist_theme_and_notify(&state.db, &state.sync_service, &cfg)?;
-    let _ = app.emit("dida://widget-style-changed", ());
+    let _ = app.emit("faro://widget-style-changed", ());
     Ok(saved)
 }
 
@@ -661,7 +661,7 @@ pub fn local_appearance_save(
     config: LocalAppearanceConfig,
 ) -> Result<LocalAppearanceConfig, String> {
     let saved = ThemeRepo::save_local_appearance(&state.db, &config).map_err(err_to_string)?;
-    let _ = app.emit("dida://widget-style-changed", ());
+    let _ = app.emit("faro://widget-style-changed", ());
     Ok(saved)
 }
 
@@ -674,7 +674,7 @@ fn resolve_tz_arg(tz: Option<String>) -> String {
 }
 
 fn emit_data_changed(app: &AppHandle) {
-    let _ = app.emit("dida://data-changed", ());
+    let _ = app.emit("faro://data-changed", ());
     if let Some(state) = app.try_state::<AppState>() {
         state.sync_service.notify_local_change();
     }
@@ -967,7 +967,7 @@ pub fn reminder_active_alert(state: State<'_, AppState>) -> Result<Option<DueRem
 
 #[allow(clippy::too_many_arguments)]
 pub fn start_focus_for_reminder_in_db(
-    db: &DidaDb,
+    db: &FaroDb,
     focus_runtime: &Mutex<FocusRuntimeSnapshot>,
     fire_key: &str,
     task_id: &str,
@@ -1030,8 +1030,8 @@ pub fn start_focus_for_reminder_in_db(
                     DEFAULT_MIN_PERSIST_SEC,
                     None,
                 ) {
-                    Ok(_) | Err(DidaError::NotFound(_)) => {}
-                    Err(DidaError::Validation(msg))
+                    Ok(_) | Err(FaroError::NotFound(_)) => {}
+                    Err(FaroError::Validation(msg))
                         if msg.contains("already finished")
                             || msg.contains("deleted focus session") => {}
                     Err(err) => return Err(err),
@@ -1106,11 +1106,11 @@ pub async fn reminder_start_focus(
     )?;
     clear_active_alert_if_match(&state, &fire_key);
     reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
-    let _ = app.emit("dida://focus-sync", &snapshot);
+    let _ = app.emit("faro://focus-sync", &snapshot);
     emit_data_changed(&app);
     #[cfg(desktop)]
     if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
-        eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
+        eprintln!("[faro-app] warning: failed to open capsule widget: {err}");
     }
     Ok(session)
 }
@@ -1134,7 +1134,7 @@ pub fn device_reminder_policy_set(
 }
 
 pub fn hydrate_focus_runtime_from_db(
-    db: &DidaDb,
+    db: &FaroDb,
     current: &FocusRuntimeSnapshot,
 ) -> Result<FocusRuntimeSnapshot, String> {
     let open_row: Option<(String, Option<String>, String, String, i64, i64)> = {
@@ -1260,7 +1260,7 @@ pub fn focus_runtime_sync(
         }
         *guard = snapshot.clone();
     }
-    let _ = app.emit("dida://focus-sync", &snapshot);
+    let _ = app.emit("faro://focus-sync", &snapshot);
     Ok(())
 }
 
@@ -1368,7 +1368,7 @@ pub struct LanClientSyncResult {
     pub latest_host_seq: i64,
 }
 
-pub(crate) fn load_lan_client_status(db: &DidaDb) -> Result<LanClientStatusResponse, String> {
+pub(crate) fn load_lan_client_status(db: &FaroDb) -> Result<LanClientStatusResponse, String> {
     let cfg = LanClientConfigRepo::load(db).map_err(err_to_string)?;
     // Never expose device_token over IPC.
     Ok(LanClientStatusResponse {
@@ -1448,7 +1448,7 @@ pub async fn sync_lan_pair_with_host(
 
     if result.applied_ops > 0 {
         emit_data_changed(&app);
-        let _ = app.emit("dida://widget-style-changed", ());
+        let _ = app.emit("faro://widget-style-changed", ());
     }
     Ok(result)
 }
@@ -1476,7 +1476,7 @@ pub async fn sync_lan_sync_now(
 
     if summary.applied_ops > 0 {
         emit_data_changed(&app);
-        let _ = app.emit("dida://widget-style-changed", ());
+        let _ = app.emit("faro://widget-style-changed", ());
     }
     Ok(LanClientSyncResult {
         paired: true,
@@ -1500,13 +1500,13 @@ pub async fn sync_webdav_sync_now(
             .map_err(|err| format!("WebDAV sync task failed: {err}"))??;
     if summary.applied_ops > 0 {
         emit_data_changed(&app);
-        let _ = app.emit("dida://widget-style-changed", ());
+        let _ = app.emit("faro://widget-style-changed", ());
     }
     Ok(summary)
 }
 
 // =============================================================================
-// M5 Economy, Wishes, Prep, Diagnosis & 5-Min Icebreaker
+// Economy, Wishes, Prep, Diagnosis & 5-Min Icebreaker
 // =============================================================================
 
 #[tauri::command]
@@ -1660,7 +1660,7 @@ pub fn task_diagnose(
 }
 
 pub(crate) fn start_icebreaker_in_db(
-    db: &DidaDb,
+    db: &FaroDb,
     focus_runtime: &Mutex<FocusRuntimeSnapshot>,
     fire_key: &str,
     task_id: &str,
@@ -1733,8 +1733,8 @@ pub(crate) fn start_icebreaker_in_db(
                     DEFAULT_MIN_PERSIST_SEC,
                     None,
                 ) {
-                    Ok(_) | Err(DidaError::NotFound(_)) => {}
-                    Err(DidaError::Validation(msg))
+                    Ok(_) | Err(FaroError::NotFound(_)) => {}
+                    Err(FaroError::Validation(msg))
                         if msg.contains("already finished")
                             || msg.contains("deleted focus session") => {}
                     Err(err) => return Err(err),
@@ -1793,18 +1793,18 @@ pub async fn reminder_start_icebreaker(
         clear_active_alert_if_match(&state, &fire_key);
         reminders::remove_ongoing_and_refresh_tooltip(&app, &state, &fire_key);
     }
-    let _ = app.emit("dida://focus-sync", &snapshot);
+    let _ = app.emit("faro://focus-sync", &snapshot);
     let _ = app.emit("focus-runtime-changed", &snapshot);
     emit_data_changed(&app);
     #[cfg(desktop)]
     if let Err(err) = windows::open_or_toggle_widget(&app, &state.db, "capsule", Some(true)) {
-        eprintln!("[dida-app] warning: failed to open capsule widget: {err}");
+        eprintln!("[faro-app] warning: failed to open capsule widget: {err}");
     }
     Ok(snapshot)
 }
 
 // =============================================================================
-// M6 Memory Hub, Brain Dump, MCP & AI Provider
+// Memory Hub, Brain Dump, MCP & AI Provider
 // =============================================================================
 
 #[tauri::command]
@@ -1939,7 +1939,7 @@ pub fn brain_dump_dismiss(
 }
 
 pub(crate) fn save_mcp_config_granular(
-    db: &DidaDb,
+    db: &FaroDb,
     enabled: bool,
     rotate_read_token: Option<bool>,
     rotate_read_write_token: Option<bool>,
@@ -2118,7 +2118,7 @@ pub async fn ai_organize_brain_dump(
 }
 
 // =============================================================================
-// M7 Preferences, Device Reminder Settings & Custom Sound Storage
+// Preferences, Device Reminder Settings & Custom Sound Storage
 // =============================================================================
 
 const ALLOWED_SOUND_EXTS: &[&str] = &["mp3", "wav", "ogg", "m4a", "flac"];
@@ -2265,7 +2265,7 @@ fn write_custom_sound_atomic(
 
 pub fn import_custom_sound_bytes(
     sounds_dir: &Path,
-    db: &DidaDb,
+    db: &FaroDb,
     filename: &str,
     raw_bytes: &[u8],
 ) -> Result<DeviceReminderSettings, String> {
@@ -2311,10 +2311,10 @@ pub fn import_custom_sound_bytes(
 pub fn import_custom_sound_from_disk_path(
     sounds_dir: &Path,
     source_path: &str,
-) -> dida_core::Result<(String, String)> {
+) -> faro_core::Result<(String, String)> {
     let trimmed = source_path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(DidaError::Validation(
+        return Err(FaroError::Validation(
             "custom sound source path cannot be empty".into(),
         ));
     }
@@ -2322,7 +2322,7 @@ pub fn import_custom_sound_from_disk_path(
     let display_name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| DidaError::Validation("invalid custom sound filename".into()))?
+        .ok_or_else(|| FaroError::Validation("invalid custom sound filename".into()))?
         .to_string();
     let clean_name = SettingsRepo::validate_custom_sound_filename(&display_name)?;
     let ext = Path::new(&clean_name)
@@ -2331,58 +2331,58 @@ pub fn import_custom_sound_from_disk_path(
         .map(|e| e.to_ascii_lowercase())
         .filter(|e| ALLOWED_SOUND_EXTS.contains(&e.as_str()))
         .ok_or_else(|| {
-            DidaError::Validation(
+            FaroError::Validation(
                 "unsupported audio format; expected mp3|wav|ogg|m4a|flac".into(),
             )
         })?;
 
     let meta = std::fs::metadata(path).map_err(|err| {
-        DidaError::Validation(format!("failed to inspect custom sound file: {err}"))
+        FaroError::Validation(format!("failed to inspect custom sound file: {err}"))
     })?;
     if !meta.is_file() {
-        return Err(DidaError::Validation(
+        return Err(FaroError::Validation(
             "custom sound source path must be a regular file".into(),
         ));
     }
     if meta.len() == 0 {
-        return Err(DidaError::Validation(
+        return Err(FaroError::Validation(
             "custom sound file cannot be empty".into(),
         ));
     }
     if meta.len() > MAX_CUSTOM_SOUND_BYTES as u64 {
-        return Err(DidaError::Validation(format!(
+        return Err(FaroError::Validation(format!(
             "custom sound file exceeds maximum size of {} bytes",
             MAX_CUSTOM_SOUND_BYTES
         )));
     }
 
     let file = std::fs::File::open(path).map_err(|err| {
-        DidaError::Validation(format!("failed to open custom sound file: {err}"))
+        FaroError::Validation(format!("failed to open custom sound file: {err}"))
     })?;
     let mut raw_bytes = Vec::new();
     file.take((MAX_CUSTOM_SOUND_BYTES as u64) + 1)
         .read_to_end(&mut raw_bytes)
-        .map_err(|err| DidaError::Validation(format!("failed to read custom sound file: {err}")))?;
+        .map_err(|err| FaroError::Validation(format!("failed to read custom sound file: {err}")))?;
     if raw_bytes.is_empty() {
-        return Err(DidaError::Validation(
+        return Err(FaroError::Validation(
             "custom sound file cannot be empty".into(),
         ));
     }
     if raw_bytes.len() > MAX_CUSTOM_SOUND_BYTES {
-        return Err(DidaError::Validation(format!(
+        return Err(FaroError::Validation(format!(
             "custom sound file exceeds maximum size of {} bytes",
             MAX_CUSTOM_SOUND_BYTES
         )));
     }
 
     let stored_filename = write_custom_sound_atomic(sounds_dir, &ext, &raw_bytes)
-        .map_err(DidaError::Validation)?;
+        .map_err(FaroError::Validation)?;
     Ok((stored_filename, clean_name))
 }
 
 pub fn read_custom_sound_data_url(
     sounds_dir: &Path,
-    db: &DidaDb,
+    db: &FaroDb,
 ) -> Result<Option<String>, String> {
     let settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
     let Some(file_name) = settings.custom_sound_file.as_deref() else {
@@ -2423,7 +2423,7 @@ pub fn read_custom_sound_data_url(
 
 pub fn clear_custom_sound(
     sounds_dir: &Path,
-    db: &DidaDb,
+    db: &FaroDb,
 ) -> Result<DeviceReminderSettings, String> {
     let mut settings = SettingsRepo::load_device_reminder_settings(db).map_err(err_to_string)?;
     settings.custom_sound_file = None;
@@ -2442,8 +2442,8 @@ pub fn clear_custom_sound(
 }
 
 fn emit_local_reminder_settings_changed(app: &AppHandle) {
-    let _ = app.emit("dida://widget-style-changed", ());
-    let _ = app.emit("dida://data-changed", ());
+    let _ = app.emit("faro://widget-style-changed", ());
+    let _ = app.emit("faro://data-changed", ());
     reminders::notify_worker(app);
 }
 
@@ -2536,12 +2536,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use dida_core::{LanSyncClient, TaskView};
+    use faro_core::{LanSyncClient, TaskView};
 
     #[test]
     fn persist_theme_and_notify_pushes_theme_change_live_over_ws() {
-        let host_db = Arc::new(DidaDb::open_in_memory().unwrap());
-        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let host_db = Arc::new(FaroDb::open_in_memory().unwrap());
+        let client_db = Arc::new(FaroDb::open_in_memory().unwrap());
         let service = SyncService::start_with_bind_addr(
             Arc::clone(&host_db),
             "127.0.0.1:0",
@@ -2682,7 +2682,7 @@ mod tests {
 
     #[test]
     fn start_focus_for_reminder_in_db_binds_task_updates_runtime_and_dismisses() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let cal = HolidayCalendar::bundled();
         let task = TaskRepo::create(
             &db,
@@ -2767,7 +2767,7 @@ mod tests {
 
     #[test]
     fn start_focus_for_reminder_in_db_finishes_prior_active_session_without_orphaning() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let task_a = TaskRepo::create(
             &db,
             CreateTaskInput {
@@ -2884,7 +2884,7 @@ mod tests {
 
     #[test]
     fn start_focus_for_reminder_in_db_rolls_back_atomically_on_invalid_fire_key_or_dismiss_failure() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let task = TaskRepo::create(
             &db,
             CreateTaskInput {
@@ -3011,11 +3011,11 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "dida-hydrate-test-{}-{nanos}",
+            "faro-hydrate-test-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = DidaDb::open(&dir.join("dida.db")).unwrap();
+        let db = FaroDb::open(&dir.join("faro.db")).unwrap();
 
         let task = TaskRepo::create(
             &db,
@@ -3076,16 +3076,16 @@ mod tests {
 
     #[test]
     fn load_lan_client_status_redacts_device_token() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let unpaired = load_lan_client_status(&db).unwrap();
         assert!(!unpaired.paired);
         assert_eq!(unpaired.host_device_id, None);
         assert_eq!(unpaired.host_addr, None);
 
         let secret_token = "super-secret-lan-bearer-token-99999";
-        dida_core::LanClientConfigRepo::save(
+        faro_core::LanClientConfigRepo::save(
             &db,
-            &dida_core::LanClientConfig {
+            &faro_core::LanClientConfig {
                 host_device_id: "win-host-device-01".to_string(),
                 host_addr: "192.168.1.88:47821".to_string(),
                 device_token: secret_token.to_string(),
@@ -3105,14 +3105,14 @@ mod tests {
         );
         assert!(!serialized.contains("device_token"));
 
-        dida_core::LanClientConfigRepo::clear(&db).unwrap();
+        faro_core::LanClientConfigRepo::clear(&db).unwrap();
         let after_clear = load_lan_client_status(&db).unwrap();
         assert!(!after_clear.paired);
     }
 
     #[test]
     fn save_mcp_config_granular_rotates_individual_tokens_without_sync_ops() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let initial = save_mcp_config_granular(&db, true, None, None, None).unwrap();
         assert!(initial.enabled);
         let r1 = initial.read_token.clone().unwrap();
@@ -3149,7 +3149,7 @@ mod tests {
 
     #[test]
     fn start_icebreaker_in_db_sets_5_minute_countdown_for_reminder_and_direct_task() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let task = TaskRepo::create(
             &db,
             CreateTaskInput {
@@ -3187,7 +3187,7 @@ mod tests {
             .as_nanos();
         let sounds_dir =
             std::env::temp_dir().join(format!("faro-sound-test-{}-{nanos}", std::process::id()));
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
 
         // Reject bad extension, empty payload, path traversal, and oversized payload (> 5 MB)
         assert!(import_custom_sound_bytes(&sounds_dir, &db, "bad.exe", b"mz").is_err());

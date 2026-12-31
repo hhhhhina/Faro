@@ -805,74 +805,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dida-app"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "dida-core",
- "dida-ffi",
- "getrandom 0.4.4",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "window-vibrancy",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dida-cli"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "clap",
- "dida-core",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dida-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "chacha20poly1305",
- "chrono",
- "chrono-tz",
- "csv",
- "getrandom 0.4.4",
- "mdns-sd",
- "qrcode",
- "quick-xml 0.37.5",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.24",
- "tungstenite",
- "tyme4rs",
- "ureq",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "dida-ffi"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "dida-core",
- "jni",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1089,6 +1021,74 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "faro-app"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "faro-core",
+ "faro-ffi",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "window-vibrancy",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "faro-cli"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "faro-core",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "faro-core"
+version = "0.8.0"
+dependencies = [
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "chrono",
+ "chrono-tz",
+ "csv",
+ "getrandom 0.4.4",
+ "mdns-sd",
+ "qrcode",
+ "quick-xml 0.37.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.24",
+ "tungstenite",
+ "tyme4rs",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "faro-ffi"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "faro-core",
+ "jni",
+ "serde",
+ "serde_json",
+ "uuid",
+]
 
 [[package]]
 name = "fastrand"

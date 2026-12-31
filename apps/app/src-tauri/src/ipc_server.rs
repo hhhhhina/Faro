@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use dida_core::{
-    execute_ipc_command_with_host, handle_mcp_request_with_meta, CliEnvelope, DidaDb,
+use faro_core::{
+    execute_ipc_command_with_host, handle_mcp_request_with_meta, CliEnvelope, FaroDb,
     HolidayCalendar, IpcCommand, IpcExecRequest, McpHostOps, McpScope, MemoryRepo,
 };
 
@@ -44,7 +44,7 @@ pub struct IpcServer {
 impl IpcServer {
     pub fn start(
         ipc_file_path: PathBuf,
-        db: Arc<DidaDb>,
+        db: Arc<FaroDb>,
         cal: Arc<HolidayCalendar>,
         webdav_sync_lock: Arc<Mutex<()>>,
         host_ops: Arc<dyn McpHostOps + Send + Sync>,
@@ -67,7 +67,7 @@ impl IpcServer {
         let token_worker = token.clone();
 
         let accept_thread = thread::Builder::new()
-            .name("dida-ipc-server".into())
+            .name("faro-ipc-server".into())
             .spawn(move || {
                 for incoming in listener.incoming() {
                     if shutdown_worker.load(Ordering::Acquire) {
@@ -224,7 +224,7 @@ struct ParsedHttpRequest {
 fn handle_connection(
     mut stream: TcpStream,
     expected_token: &str,
-    db: &Arc<DidaDb>,
+    db: &Arc<FaroDb>,
     cal: &Arc<HolidayCalendar>,
     webdav_sync_lock: &Arc<Mutex<()>>,
     host_ops: &Arc<dyn McpHostOps + Send + Sync>,
@@ -415,7 +415,7 @@ fn is_authorized(header: Option<&str>, expected_token: &str) -> bool {
     constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
 }
 
-fn resolve_mcp_scope(db: &DidaDb, header: Option<&str>, ipc_token: &str) -> Option<McpScope> {
+fn resolve_mcp_scope(db: &FaroDb, header: Option<&str>, ipc_token: &str) -> Option<McpScope> {
     let presented = extract_bearer_token(header)?;
     if let Ok(Some(scope)) = MemoryRepo::verify_mcp_token(db, presented) {
         return Some(scope);
@@ -625,7 +625,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use dida_core::{
+    use faro_core::{
         BatchOp, CliEnvelope, CreateTaskInput, IpcCommand, IpcExecRequest, TaskFilter, TaskRepo,
     };
 
@@ -636,7 +636,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dida-ipc-test-{tag}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("faro-ipc-test-{tag}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("ipc.json")
     }
@@ -695,7 +695,7 @@ mod tests {
     #[test]
     fn ipc_server_rejects_unauthorized_and_executes_authorized_batch_triggering_callback() {
         let ipc_path = temp_ipc_path("auth-batch");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let changes = Arc::new(AtomicUsize::new(0));
         let changes_cb = Arc::clone(&changes);
@@ -705,14 +705,14 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
         )
         .expect("ipc server must start");
 
-        // ipc.json written with exact dida-cli schema & 256-bit hex token
+        // ipc.json written with exact faro-cli schema & 256-bit hex token
         let raw_info = std::fs::read_to_string(&ipc_path).expect("ipc.json must exist");
         let info: IpcConnectionInfo = serde_json::from_str(&raw_info).expect("valid ipc.json");
         assert_eq!(info.port, server.port());
@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(info.token.len(), 64);
         assert!(info.token.bytes().all(|b| b.is_ascii_hexdigit()));
 
-        // GET /health matches dida-cli probe without auth
+        // GET /health matches faro-cli probe without auth
         let (health_status, health_body) = send_raw_http(info.port, "GET", "/health", None, None);
         assert_eq!(health_status, 200);
         let health_json: serde_json::Value = serde_json::from_slice(&health_body).unwrap();
@@ -856,9 +856,9 @@ mod tests {
     }
 
     #[test]
-    fn ipc_server_matches_dida_cli_wire_format_and_preserves_non_zero_errors() {
+    fn ipc_server_matches_faro_cli_wire_format_and_preserves_non_zero_errors() {
         let ipc_path = temp_ipc_path("wire");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let changes = Arc::new(AtomicUsize::new(0));
         let changes_cb = Arc::clone(&changes);
@@ -868,7 +868,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -926,10 +926,10 @@ mod tests {
 
     #[test]
     fn ipc_server_preserves_double_option_null_clears_over_http() {
-        use dida_core::{CreateListInput, ListRepo, RecurrenceRule, UpdateTaskInput};
+        use faro_core::{CreateListInput, ListRepo, RecurrenceRule, UpdateTaskInput};
 
         let ipc_path = temp_ipc_path("null-clear");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let list = ListRepo::create_list(
             &db,
@@ -961,7 +961,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn ipc_server_serializes_sync_now_with_webdav_sync_lock() {
         let ipc_path = temp_ipc_path("sync-now-lock");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let sync_lock = Arc::new(Mutex::new(()));
 
@@ -1019,7 +1019,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::clone(&sync_lock),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(|_sig| {}),
         )
         .unwrap();
@@ -1058,7 +1058,7 @@ mod tests {
     #[test]
     fn ipc_server_mcp_endpoint_enforces_token_scopes_and_triggers_on_mutated() {
         let ipc_path = temp_ipc_path("mcp-endpoint");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let changes = Arc::new(AtomicUsize::new(0));
         let changes_cb = Arc::clone(&changes);
@@ -1072,7 +1072,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |_sig| {
                 changes_cb.fetch_add(1, Ordering::SeqCst);
             }),
@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn mcp_local_setting_mutation_triggers_hot_reload_even_with_zero_sync_ops() {
         let ipc_path = temp_ipc_path("mcp-local-hot-reload");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
         let signals_cb = Arc::clone(&signals_log);
@@ -1229,7 +1229,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |sig| {
                 signals_cb.lock().unwrap().push(sig);
             }),
@@ -1290,7 +1290,7 @@ mod tests {
     #[test]
     fn ipc_v1_exec_task_diagnose_and_dump_resolve_set_reminders_changed() {
         let ipc_path = temp_ipc_path("v1-reminders-changed");
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let cal = Arc::new(HolidayCalendar::bundled());
         let signals_log = Arc::new(Mutex::new(Vec::<IpcMutationSignals>::new()));
         let signals_cb = Arc::clone(&signals_log);
@@ -1303,7 +1303,7 @@ mod tests {
             Arc::clone(&db),
             Arc::clone(&cal),
             Arc::new(Mutex::new(())),
-            Arc::new(dida_core::NoopMcpHostOps),
+            Arc::new(faro_core::NoopMcpHostOps),
             Arc::new(move |sig| {
                 signals_cb.lock().unwrap().push(sig);
             }),
@@ -1313,7 +1313,7 @@ mod tests {
         let diag_bytes = serde_json::to_vec(&IpcExecRequest {
             command: IpcCommand::TaskDiagnose {
                 id: task.id,
-                action: dida_core::DiagnoseAction::MoveWaiting,
+                action: faro_core::DiagnoseAction::MoveWaiting,
                 detail: Some("等待回复".into()),
             },
         })
