@@ -1,11 +1,13 @@
 # 开发日志（DEVLOG）
 
-> 记录项目从 0 到 M4 全里程碑落地的完整演进过程（2026-12-25 — 2026-12-29，共 70 次提交）。  
-> 初始设计规格：[docs/superpowers/specs/2026-12-25-didalike-design.md](docs/superpowers/specs/2026-12-25-didalike-design.md)
+> 记录项目从 0 到 M7 全里程碑落地的完整演进过程（2026-12-25 — 2026-12-31，共 96 次提交）。  
+> 初始设计规格：[docs/superpowers/specs/2026-12-25-didalike-design.md](docs/superpowers/specs/2026-12-25-didalike-design.md)  
+> M5–M6 规格书：[docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md](docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md)  
+> M7 规格书：[docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md](docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md)
 
 ---
 
-## 总览：四阶段里程碑进度
+## 总览：里程碑进度
 
 | 里程碑 | 完成日期 | 合并提交 | 核心交付 | 测试规模 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -13,6 +15,8 @@
 | **M2 — 桌面生产力与交互打磨** | 2026-12-26 | `fc66cbe` | Migration `0002`、中文自然语言快添、滴答 CSV / `.ics` / 全量 JSON 备份、Windows 托盘/强提醒、3D 圆柱统计、行内子任务与弹簧动效 | Rust + Vitest 扩展全绿 |
 | **M3 — 离线优先双向加密同步** | 2026-12-29 | `d6f9388` | Migration `0003`、Field-Level LWW + HLC、`ChaCha20-Poly1305` 端到端加密、AEAD 二维码/6 位码配对、mDNS 局域网同步 + 坚果云兼容 WebDAV 混合同步 | Rust 136 + `custom-protocol` 24 + Vitest 63 |
 | **M4 — 澎湃 OS 4 超轻量 Android + Cloudy 设计语言** | 2026-12-29 | `1239ac9` | Migration `0004`（二次提醒自动升级强提醒）、提醒直连番茄专注、Windows 精简仅留番茄悬浮胶囊、Cloudy 液态玻璃与台历翻页、单 `.so` 12.03 MB 签名 `arm64-v8a` APK、原生闹钟/Wi-Fi 同步/3 小组件 | Rust 154 + `custom-protocol` 30 + Vitest 72（共 256 项检查全绿） |
+| **M5–M6 — Faro 品牌定型、抗拖延心愿经济与 BYOA MCP 记忆灯塔** | 2026-12-30 | `7a27847` | Migration `0005`–`0006`、Faro · 澄屿品牌与自适应图标、`L1/L2/L3` 破冰与双轨心愿账本、12 工具纯 Rust MCP + 可选单点 Ollama/国内 API、`FaroApp.exe --silent` 零 WebView2 自启与 7 日自动滚动备份 | Rust 179 + Vitest 79（共 258 项检查全绿） |
+| **M7 — AI 全量控制、双形态主页日历、右下角无打扰提醒与全端个性化** | 2026-12-31 | `feat/m7-ai-control-ux-reminders` | Migration `0007`、双层强类型设置、**39 工具**全量 MCP（`faro-mcp` + 热刷新 + 撤销）、双态台历与日视图直达、Win 右下角无焦点提醒 + 自定义音效/模板、Android `CalendarContract` 同步与动态 `StrongAlarmActivity`（**22 JNI**）、`TaskComposerCard`、三档 GPU 流体动效与 Faro 品牌全量收口 | Rust 203 + Vitest 99（共 **302** 项检查全绿） |
 
 ---
 
@@ -145,12 +149,39 @@
 
 ---
 
-## 当前版本验证快照（2026-12-30 · Faro M1–M6 全里程碑收官）
+## 2026-12-31｜M7：AI 全量控制、双形态主页日历、右下角无打扰提醒与全端个性化
 
-- **前端**：`tsc --noEmit` 0 错误；Vitest **79 / 79** 通过（8 个测试套件）；`vite build` 通过。
-- **Rust（Release 模式全量验证）**：`dida-core` **120 / 120** + `dida-ffi` **8 / 8** + `dida-cli`（`dida` + `faro`）**16 / 16** + `dida-app --features custom-protocol` **35 / 35**（共 **258 项自动化检查全绿**，0 失败）。
-- **Windows 发行版实机采样**：
-  - 体积：`FaroApp.exe`（**9.27 MB**）、`faro.exe` / `dida.exe`（**5.34 MB**）。
-  - `--silent` 静默开机态：**WebView2 进程 = 0（0 MB）**，Rust 宿主 **Private 3.9 MB / 工作集 5.0 MB**，`POST /mcp`（12 工具）与 `faro.exe` CLI 即刻可用。
-  - 关闭主窗口进静默托盘：WebView2 **6 → 0 进程（0 MB）**，仅剩单 Rust 宿主 Private **9.1 MB** / 工作集 **3.4 MB**；静默态直接调宿主 `POST /mcp`（`tools/list` + `get_focus_brief`）2 次往返仅 **243 ms**。
-- **Android 发行版**：`Faro-HyperOS4-arm64-release.apk`（**12.83 MB**，稳控 $\le 13\text{ MB}$ 红线）通过 `apksigner verify --verbose`（v2 签名）、单 `arm64-v8a/libdida_app_lib.so` 与 **20 / 20** JNI 符号导出校验。
+接续 M1–M6（`7a27847`），按 [M7 设计规格书](docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md) 一次性完成 7 项核心能力落地（分支 `feat/m7-ai-control-ux-reminders`，至 `918a271` 共 77 文件变更）：
+
+### 交付的 7 项核心能力
+1. **Migration `0007` 与双层强类型配置体系（`dida-core`）**：为 `tasks` 新增同步字段 `reminder_message`；新增 `settings.rs` 严格隔离跨端同步偏好 `AppPreferences`（`app_meta.app_preferences`，接入 E2EE 同步与 JSON 备份）与本机提醒配置 `DeviceReminderSettings`（`app_meta.device_reminder_settings`，绝不写入 `sync_ops` 或污染跨端）；内置提醒文案模板渲染引擎（`{{任务名}}`/`{{时间}}`/`{{第0步}}`/`{{自定义语}}` 等变量与非空回退）。
+2. **39 工具全量 BYOA MCP、`faro` CLI 与实时热刷新/撤销**：MCP 工具从 12 个扩展至 **39 个**（`13 Read + 26 ReadWrite`，`serverInfo.name = "faro-mcp"`），覆盖全部非密钥设置与业务 CRUD（`ai_provider` 在 MCP 中严格只读、密钥永不暴露）；`faro mcp`（stdio）在宿主在线时自动经 `ipc.json` 代理至 `POST /mcp`，`handle_mcp_request_with_meta` 精确返回 `mutated`/`appearance_changed`/`reminders_changed` 触发即时 UI 热刷新、Mica/Acrylic 切换与提醒重排；所有设置变更写入 `undo_batches` 可一键回滚；扩展 `faro settings` / `lists` / `habits` / `task restore` 与迁移 `skills/faro-agent/SKILL.md`。
+3. **主页双形态日历卡片与日视图直达**：重构 `DeskCalendarCard`，右上角提供「大数字（一页一天 3D 翻页）↔ 小数字（一页一月迷你月历，含农历/节假日与任务微点）」切换并持久化 `desk_calendar_mode`；点击月历任意日期直达 `CalendarView` 日视图并定位当日；日历拖拽新建时间块改为弹出锚定快添浮层（不再静默落库 `"新时间块"`）。
+4. **Windows 右下角无焦点提醒、独立 Toast 开关与自定义音效**：纯 Win32 `SPI_GETWORKAREA` 避让任务栏定位右下角（`400×310`），默认启用 `WS_EX_NOACTIVATE` + `SWP_NOACTIVATE` 不抢焦点滑入；拆分系统 Toast 与右下角卡片独立开关、轻提醒可选自动收起秒数；内置 5 套纯 Web Audio 合成音效（`chime_soft` / `bell_crisp` / `marimba` / `zen_bowl` / `alarm_pulse`）并支持导入 ≤ 5 MB 本地音频（`<app_data_dir>/sounds/`）、音量调节与试听。
+5. **Android 澎湃 OS 4 系统日历同步与动态 `StrongAlarmActivity`**：`dida-ffi` 扩展至 **22 个 JNI 导出**（新增 `getDeviceReminderSettingsJson` / `listCalendarSyncEventsJson`）；新增 `CalendarSyncManager.kt`，基于 `CUSTOM_APP_PACKAGE` 严格隔离托管事件，提供本地闹钟与 `CalendarContract` 独立双开关防双响及日历账户选择；重构 `StrongAlarmActivity.kt` 动态渲染模板标题/正文、稍后档位、自定义专注/破冰时长与 `MediaPlayer` 本地音频播放。
+6. **渐进式全细节 `TaskComposerCard` 与交互打磨**：主任务页新建栏升级为支持实时中文 NLP + `manualDirty` 防覆盖 + 一键展开「专属提醒语 / 第 0 步 / 备注 / 初始子任务」的快添卡片；`TaskDetailDrawer` 同步补齐 `reminder_message`；`QuickCaptureBar` 升级为底部芯片可交互调参。
+7. **三档 GPU 流体动效与 Faro 品牌全量收口**：引入 `animation_level`（`smooth` / `vivid` / `minimal`，仅用 GPU 合成属性 `transform`/`opacity`/`clip-path`，零常驻 Canvas/blur），升级方向感知 `AnimatePresence` 切页与上铰链 3D 日历翻折；全端托盘、子窗口、Toast、`faro://pair?...`（兼容解析旧 `didalike://`）、`faro-backup-YYYY-MM-DD.json`、开机自启 `Faro` 注册表项（自动清理旧 `DidaLike` 项）与 `skills/faro-agent/` 全面统一为 **Faro · 澄屿 / `faro`**。
+
+### 评审拦截与工程加固亮点
+- **同步与 MCP 原子安全**：补充同步引擎对远端 `app_preferences` 的字段校验（`c8633b7`）；将 MCP 多步写入改为原子事务并收紧 null/bool 校验，确保开机自启注册表写入发生在校验与 SQLite 提交之后并支持回滚（`24b2b7c` / `8e3cc3a`）。
+- **调度与文件副作用安全**：修复 `TaskDiagnose`/`DumpResolve` 的 `reminders_changed` 标记，将旧自定义音频清理延后至数据库提交成功之后（`68cca8c`）；防护 `QuickCaptureBar` 过期 NLP 草稿与跨午夜日期漂移（`7b1530c`）。
+- **动效与设置页稳定性**：修复 `AnimatePresence` 方向反转时子组件 `custom` 传递（`5d2e6c4` / `887f395`）；稳定 `SettingsDesktopTab` 稍后档位草稿 `snoozeDraft` 输入，Android 端保存失败跳过原生副作用，未授权日历权限时延后同步触发（`918a271`）。
+
+---
+
+## 当前版本验证快照（2026-12-31 · Faro M1–M7 全里程碑实测）
+
+- **前端（`apps/app`）**：`tsc --noEmit` **0 错误**；Vitest **99 / 99** 通过（9 个测试文件，0 失败）；`npm run build`（`tsc && vite build`）通过（7.35s）。
+- **Rust（Release `--offline` 模式全量验证）**：
+  - `dida-core`：**131 / 131** 通过（0 失败）
+  - `dida-ffi`：**10 / 10** 通过（0 失败）
+  - `dida-cli`（`dida` + `faro`）：**21 / 21** 通过（4 单元测试 + 17 集成测试，0 失败）
+  - `dida-app --features custom-protocol`：**41 / 41** 通过（0 失败）
+  - **合计：302 / 302 项自动化检查全绿（0 失败）**
+- **Windows 发行版实机采样（`release\`）**：
+  - 体积：`FaroApp.exe` **9.70 MB**（10,168,832 B）、`faro.exe` **5.83 MB**（6,118,400 B）、`dida.exe` **5.83 MB**（6,118,400 B）。
+  - `FaroApp.exe --silent` 隔离实测：**WebView2 子进程 = 0（0 MB）**，总子进程 = 0，Rust 宿主 **Private 4.12 MB**（稳控 $\le 11\text{ MB}$ 红线）/ **工作集 5.55 MB**。
+  - 在线 IPC 与 MCP 校验：`GET /health` 返回 `{"ok":true,"app":"faro"}`；宿主 `POST /mcp` `initialize` 返回 `serverInfo.name = "faro-mcp"`，`tools/list` 精确返回 **39 个工具**，`tools/call get_settings` 正常返回（`isError: false`）；`faro.exe mcp` stdio 实时代理宿主亦返回 `faro-mcp` / **39 个工具**。
+- **Android 发行版（`release\Faro-HyperOS4-arm64-release.apk`）**：
+  - 体积：**12.99 MB**（13,625,464 B；稳控 $\le 13\text{ MiB}$ 红线，仅余约 6 KB 余量，后续新增依赖前建议先做体积瘦身）。
+  - 校验：`apksigner verify --verbose` **Verifies**（APK Signature Scheme v2 = `true`，1 signer）；仅含单一原生库 `lib/arm64-v8a/libdida_app_lib.so`（11.07 MB，零重复 `.so` / 零其他 ABI）与 1 个 `classes.dex`（1.50 MB）；`llvm-nm -D --defined-only` 精确导出 **22 / 22** `Java_com_didalike_app_DidaNativeBridge_native*` 符号。
