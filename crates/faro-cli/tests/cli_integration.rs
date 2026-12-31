@@ -1962,7 +1962,7 @@ fn faro_mcp_stdio_roundtrip_and_m5_m6_cli_subcommands_work_end_to_end() {
 
     let r_list: Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(r_list["id"], 2);
-    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 39);
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 40);
 
     let r_create: Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(r_create["id"], 3);
@@ -2653,8 +2653,8 @@ fn cli_settings_get_set_reset_and_lists_habits_task_restore() {
 }
 
 #[test]
-fn cli_mcp_stdio_exposes_39_tools_and_faro_mcp_server_name() {
-    let tmp = TempDir::new("m7-mcp-39");
+fn cli_mcp_stdio_exposes_40_tools_and_faro_mcp_server_name() {
+    let tmp = TempDir::new("faro-mcp-40");
     let db_path = tmp.path().join("faro.db");
     let db_str = db_path.to_str().unwrap();
 
@@ -2695,7 +2695,7 @@ fn cli_mcp_stdio_exposes_39_tools_and_faro_mcp_server_name() {
     assert_eq!(r_init["result"]["serverInfo"]["name"], "faro-mcp");
 
     let r_list: Value = serde_json::from_str(lines[1]).unwrap();
-    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 39);
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 40);
 
     let r_err: Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(r_err["result"]["isError"], true);
@@ -2826,4 +2826,88 @@ fn cli_mcp_stdio_proxies_to_live_ipc_server() {
     assert!(mcp_posts
         .iter()
         .all(|(_, _, auth, _)| auth.as_deref() == Some("Bearer proxy-secret-token-456")));
+}
+
+#[test]
+fn cli_ai_hub_end_to_end_requests_policy_proposals_accept_reject() {
+    let tmp = TempDir::new("faro-ai-cli");
+    let db_path = tmp.path().join("faro.db");
+    let db_str = db_path.to_str().unwrap();
+
+    // Switch policy to approve
+    let (pol_set, _) = run_faro(&["--db", db_str, "--json", "ai", "policy", "approve"], &[], None);
+    assert_eq!(pol_set.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&pol_set.stderr));
+    assert_eq!(parse_json(&pol_set)["data"]["write_policy"], "approve");
+
+    // Create & list & cancel a request
+    let (req_add, _) = run_faro(
+        &["--db", db_str, "--json", "ai", "requests", "add", "整理本周复盘"],
+        &[],
+        None,
+    );
+    assert_eq!(req_add.status.code(), Some(0));
+    let req_id = parse_json(&req_add)["data"]["id"].as_str().unwrap().to_string();
+
+    let (req_ls, _) = run_faro(&["--db", db_str, "--json", "ai", "requests", "ls"], &[], None);
+    assert_eq!(req_ls.status.code(), Some(0));
+    assert_eq!(parse_json(&req_ls)["data"].as_array().unwrap().len(), 1);
+
+    let (req_cancel, _) = run_faro(
+        &["--db", db_str, "--json", "ai", "requests", "cancel", &req_id],
+        &[],
+        None,
+    );
+    assert_eq!(req_cancel.status.code(), Some(0));
+    assert_eq!(parse_json(&req_cancel)["data"]["status"], "cancelled");
+
+    // Queue two proposals via MCP stdio under approve
+    let rpc_stream = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "create_task", "arguments": { "title": "提案任务A" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "create_task", "arguments": { "title": "提案任务B" } } }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let (mcp_out, _) = run_faro(&["--db", db_str, "mcp"], &[], Some(rpc_stream.as_bytes()));
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_lines: Vec<Value> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let p1 = mcp_lines[0]["result"]["structuredContent"]["proposal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p2 = mcp_lines[1]["result"]["structuredContent"]["proposal_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (props_ls, _) = run_faro(&["--db", db_str, "--json", "ai", "proposals"], &[], None);
+    assert_eq!(props_ls.status.code(), Some(0));
+    assert_eq!(parse_json(&props_ls)["data"].as_array().unwrap().len(), 2);
+
+    let (acc, _) = run_faro(&["--db", db_str, "--json", "ai", "accept", &p1], &[], None);
+    assert_eq!(acc.status.code(), Some(0));
+    assert_eq!(parse_json(&acc)["data"]["applied"], true);
+
+    let (rej, _) = run_faro(&["--db", db_str, "--json", "ai", "reject", &p2], &[], None);
+    assert_eq!(rej.status.code(), Some(0));
+    assert_eq!(parse_json(&rej)["data"]["status"], "rejected");
+
+    let (status_out, _) = run_faro(&["--db", db_str, "--json", "ai", "status"], &[], None);
+    assert_eq!(status_out.status.code(), Some(0));
+    let status = parse_json(&status_out)["data"].clone();
+    assert_eq!(status["write_policy"], "approve");
+    assert_eq!(status["tool_count"], 40);
+    assert_eq!(status["pending_proposals"], 0);
+
+    let (tasks_out, _) = run_faro(&["--db", db_str, "--json", "list", "--inbox"], &[], None);
+    let tasks = parse_json(&tasks_out)["data"].as_array().unwrap().clone();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "提案任务A");
 }

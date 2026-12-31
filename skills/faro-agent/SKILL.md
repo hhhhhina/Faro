@@ -18,7 +18,7 @@ Always pass `--json` for machine-readable output.
 
 ## MCP Server (Pure Rust, Zero Node Dependency)
 
-Faro exposes a JSON-RPC 2.0 MCP server (`serverInfo.name = "faro-mcp"`, protocol `2024-11-05`) with **39 tools** over two local channels:
+Faro exposes a JSON-RPC 2.0 MCP server (`serverInfo.name = "faro-mcp"`, protocol `2024-11-05`) with **40 tools** over two local channels:
 
 1. **Stdio MCP (`faro mcp`)** — For Antigravity, Claude Desktop, Codex, Cursor, or local MCP hosts:
    ```powershell
@@ -35,19 +35,22 @@ Faro exposes a JSON-RPC 2.0 MCP server (`serverInfo.name = "faro-mcp"`, protocol
    - `read` tokens may call only Read tools; ReadWrite tools return JSON-RPC error `-32003` (`insufficient scope: read-only token`).
    - Successful writes trigger live UI refresh, appearance backdrop updates, and reminder scheduler reloads. Notifications return `202 Accepted`.
 
-### Available MCP Tools (39)
+### Available MCP Tools (40)
 
 Parameter names, enums, and required fields are discoverable from the server's own `tools/list` schemas; do not duplicate them here. Tool names by scope:
 
-- **Read (13):** `get_settings`, `list_tasks`, `get_task`, `get_calendar_range`, `find_free_slots`, `list_lists`, `list_habits`, `get_focus_stats`, `get_wish_summary`, `get_focus_brief`, `list_memories`, `list_brain_dumps`, `list_undo_history`.
-- **ReadWrite (26):** `update_settings`, `reset_settings`, `create_task`, `update_task`, `delete_task`, `restore_task`, `complete_task`, `diagnose_task`, `attach_prep_draft`, `batch_plan`, `undo_batch`, `create_list`, `update_list`, `delete_list`, `create_habit`, `update_habit`, `archive_habit`, `checkin_habit`, `create_wish`, `update_wish`, `delete_wish`, `redeem_wish`, `upsert_memory`, `update_memory`, `delete_memory`, `ingest_brain_dump`.
+- **Read (13):** `get_settings`, `list_tasks`, `get_task`, `get_calendar_range`, `find_free_slots`, `list_lists`, `list_habits`, `get_focus_stats`, `get_wish_summary`, `get_focus_brief`, `list_memories`, `list_ai_inbox`, `list_undo_history`.
+- **ReadWrite (27):** `update_settings`, `reset_settings`, `create_task`, `update_task`, `delete_task`, `restore_task`, `complete_task`, `diagnose_task`, `attach_prep_draft`, `batch_plan`, `undo_batch`, `create_list`, `update_list`, `delete_list`, `create_habit`, `update_habit`, `archive_habit`, `checkin_habit`, `create_wish`, `update_wish`, `delete_wish`, `redeem_wish`, `upsert_memory`, `update_memory`, `delete_memory`, `ingest_brain_dump`, `act_ai_inbox`.
 
 Behaviors that are **not** obvious from the schemas:
+- `list_ai_inbox` returns `{ write_policy, last_seen, requests, dumps, proposals }` (replaces legacy `list_brain_dumps`); use `kind: "all"|"request"|"dump"|"proposal"` and optional `status` filter.
+- `act_ai_inbox` (`action: "claim"|"complete"|"propose"`) is **always exempt** from the `approve` gate (still requires `ReadWrite` scope). Claim a pending request before processing, complete it with `status: "done"|"rejected"` and optional `result_summary`/`batch_id`, or queue a write-tool proposal explicitly via `action: "propose"`.
+- When `ai_write_policy` is `"approve"`, every other ReadWrite tool (including `undo_batch`) queues into `ai_proposals` and returns `{ queued: true, proposal_id, status: "pending", tool, summary }` without mutating business tables. Forbidden secret keys and remote wallpaper URLs still fail immediately with `isError: true`. Proposals replay atomically when the user accepts them (stale targets are marked `"stale"` with `stale_reason`).
 - `update_task` / `update_list` / `update_habit`: `null` clears nullable fields; omitted fields stay unchanged.
 - `update_settings` / `reset_settings` are undoable and reject `ai_provider` and secret keys; `get_settings` never returns secrets.
 - `batch_plan` is atomic; use `dry_run` first, then `strict` to roll back on conflicts. Surface the returned `batch_id` and revert with `undo_batch`.
 - `diagnose_task` actions are `split_smaller|move_waiting|swap_two_min|send_to_cold` (the CLI spells the third one `swap_2min`).
-- `get_focus_brief` returns a distilled `<=200`-char brief; prefer it as the first context-gathering call.
+- `get_focus_brief` returns a distilled `<=200`-char brief including `pending_requests` and `pending_proposals`; prefer it as the first context-gathering call.
 
 ## Settings JSON Schema Sections
 
@@ -152,6 +155,14 @@ Conflict entries inside `conflicts` contain `existing_task_id`, `existing_title`
 - `faro task restore <ID> --json` — Restore a soft-deleted task from Trash.
 - `faro batch (--file <PATH> | --stdin) [--summary <TEXT>] [--dry-run] [--strict] --json`
 - `faro undo [BATCH_ID] --json`
+
+### AI Hub (`faro ai`)
+- `faro ai status --json` — Write policy, last seen agent, pending request/proposal counts, and MCP tool count (`40`).
+- `faro ai policy [auto|approve] --json` — Read or update the device-local MCP write approval policy.
+- `faro ai requests [ls [--kind request|dump] [--status <S>] [--limit N] | add <TEXT> [--kind request|dump] [--source <S>] | cancel <ID>] --json`
+- `faro ai proposals [ls [--status pending|accepted|rejected|stale] [--limit N]] --json`
+- `faro ai accept (<ID> | --all) --json` — Atomically replay one pending proposal or all pending proposals in FIFO order (stale targets are marked `stale` with `stale_reason`).
+- `faro ai reject <ID> --json`
 
 ### Anti-Procrastination, Economy, Memory & Brain Dumps
 - `faro agent brief [--date <DATE>] --json`

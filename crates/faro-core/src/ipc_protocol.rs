@@ -5,6 +5,7 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::ai_hub::{AiHubRepo, AiRequestKind, AiWritePolicy};
 use crate::db::FaroDb;
 use crate::economy::{CreateWishInput, EconomyRepo};
 use crate::error::{ConflictInfo, FaroError, Result};
@@ -12,8 +13,8 @@ use crate::io::{
     export_full_backup_json, import_full_backup_json, import_ics, import_ticktick_csv,
     preview_ics, preview_ticktick_csv, BackupRestoreMode,
 };
-use crate::mcp::{handle_mcp_request_with_meta, McpHostOps, NoopMcpHostOps};
-use crate::memory::{McpScope, MemoryRepo};
+use crate::mcp::{execute_tool_direct, McpHostOps, NoopMcpHostOps};
+use crate::memory::MemoryRepo;
 use crate::models::{
     CreateListInput, CreateTaskInput, DiagnoseAction, Priority, ResistanceLevel, Task, TaskFilter,
     TaskView, UpdateListInput, UpdateTaskInput,
@@ -373,6 +374,36 @@ pub enum IpcCommand {
         tz: String,
     },
     TaskRestore {
+        id: String,
+    },
+    AiStatus,
+    AiPolicyGet,
+    AiPolicySet {
+        policy: AiWritePolicy,
+    },
+    AiRequestList {
+        kind: Option<AiRequestKind>,
+        status: Option<String>,
+        limit: Option<usize>,
+    },
+    AiRequestAdd {
+        text: String,
+        kind: Option<AiRequestKind>,
+        source: Option<String>,
+        context_json: Option<Value>,
+    },
+    AiRequestCancel {
+        id: String,
+    },
+    AiProposalList {
+        status: Option<String>,
+        limit: Option<usize>,
+    },
+    AiProposalAccept {
+        id: String,
+    },
+    AiProposalAcceptAll,
+    AiProposalReject {
         id: String,
     },
 }
@@ -1639,6 +1670,109 @@ fn execute_inner(
                 exit_code: 0,
             })
         }
+        IpcCommand::AiStatus => {
+            let status = AiHubRepo::get_status(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(status)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiPolicyGet => {
+            let policy = AiHubRepo::get_write_policy(db)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({ "write_policy": policy })),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiPolicySet { policy } => {
+            let saved = AiHubRepo::set_write_policy(db, policy)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(json!({ "write_policy": saved })),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiRequestList {
+            kind,
+            status,
+            limit,
+        } => {
+            let items =
+                AiHubRepo::list_requests(db, kind, status.as_deref(), limit.unwrap_or(50))?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(items)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiRequestAdd {
+            text,
+            kind,
+            source,
+            context_json,
+        } => {
+            let req = AiHubRepo::create_request(
+                db,
+                &text,
+                kind.unwrap_or(AiRequestKind::Request),
+                source.as_deref().unwrap_or("cli"),
+                context_json,
+            )?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(req)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiRequestCancel { id } => {
+            let req = AiHubRepo::cancel_request(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(req)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiProposalList { status, limit } => {
+            let items = AiHubRepo::list_proposals(db, status.as_deref(), limit.unwrap_or(50))?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(items)?),
+                mutated: false,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiProposalAccept { id } => {
+            let outcome = AiHubRepo::accept_proposal(db, host, &id)?;
+            let batch_id = outcome.proposal.batch_id.clone();
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(
+                    to_json_value(outcome)?,
+                    Vec::new(),
+                    Vec::new(),
+                    batch_id,
+                ),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiProposalAcceptAll => {
+            let outcome = AiHubRepo::accept_all_proposals(db, host)?;
+            let mutated = !outcome.outcomes.is_empty();
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(outcome)?),
+                mutated,
+                exit_code: 0,
+            })
+        }
+        IpcCommand::AiProposalReject { id } => {
+            let prop = AiHubRepo::reject_proposal(db, &id)?;
+            Ok(IpcExecOutcome {
+                envelope: CliEnvelope::ok(to_json_value(prop)?),
+                mutated: true,
+                exit_code: 0,
+            })
+        }
     }
 }
 
@@ -1648,61 +1782,20 @@ fn execute_mcp_tool_for_ipc(
     args: Value,
     host: &dyn McpHostOps,
 ) -> IpcExecOutcome {
-    let rpc_req = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": tool_name,
-            "arguments": args,
+    match execute_tool_direct(db, host, tool_name, &args) {
+        Ok(outcome) => {
+            let batch_id = outcome
+                .data
+                .get("batch_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            IpcExecOutcome {
+                envelope: CliEnvelope::ok_batch(outcome.data, Vec::new(), Vec::new(), batch_id),
+                mutated: outcome.mutated,
+                exit_code: 0,
+            }
         }
-    });
-    let dispatch = handle_mcp_request_with_meta(db, McpScope::ReadWrite, rpc_req, host);
-    let Some(resp) = dispatch.response else {
-        return IpcExecOutcome {
-            envelope: CliEnvelope::err_msg("empty MCP response"),
-            mutated: false,
-            exit_code: 1,
-        };
-    };
-    if let Some(err) = resp.get("error") {
-        let msg = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("MCP error");
-        return IpcExecOutcome {
-            envelope: CliEnvelope::err_msg(msg),
-            mutated: false,
-            exit_code: 2,
-        };
-    }
-    let result = resp.get("result").cloned().unwrap_or(Value::Null);
-    if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        let msg = result
-            .get("content")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or("tool call failed");
-        return IpcExecOutcome {
-            envelope: CliEnvelope::err_msg(msg),
-            mutated: false,
-            exit_code: 2,
-        };
-    }
-    let data = result
-        .get("structuredContent")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let batch_id = data
-        .get("batch_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    IpcExecOutcome {
-        envelope: CliEnvelope::ok_batch(data, Vec::new(), Vec::new(), batch_id),
-        mutated: dispatch.mutated,
-        exit_code: 0,
+        Err(err) => IpcExecOutcome::from_error(err),
     }
 }
 

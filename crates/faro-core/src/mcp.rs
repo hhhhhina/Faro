@@ -1,6 +1,9 @@
 use chrono::{NaiveDate, Utc};
 use serde_json::{json, Map, Value};
 
+use crate::ai_hub::{
+    self, AiHubRepo, AiProposalStatus, AiRequestKind, AiRequestStatus, AiWritePolicy,
+};
 use crate::ai_provider::AiProviderRepo;
 use crate::db::FaroDb;
 use crate::economy::{CreateWishInput, EconomyRepo, UpdateWishInput, WishStatus, WishTier};
@@ -22,6 +25,7 @@ use crate::theme::{LocalAppearanceConfig, ThemeConfig, ThemeRepo, VisibleModules
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const DEFAULT_TZ: &str = "Asia/Shanghai";
+pub const MCP_TOOL_COUNT: usize = 40;
 
 const READ_SETTINGS_SECTIONS: &[&str] = &[
     "theme",
@@ -131,6 +135,35 @@ impl ToolOutcome {
     }
 }
 
+pub(crate) struct DirectToolOutcome {
+    pub data: Value,
+    pub mutated: bool,
+    pub appearance_changed: bool,
+    pub reminders_changed: bool,
+}
+
+pub(crate) fn is_proposal_replayable_tool(tool_name: &str) -> bool {
+    matches!(tool_requires_write(tool_name), Some(true)) && tool_name != "act_ai_inbox"
+}
+
+pub(crate) fn execute_tool_direct(
+    db: &FaroDb,
+    host: &dyn McpHostOps,
+    tool_name: &str,
+    args: &Value,
+) -> Result<DirectToolOutcome> {
+    if tool_requires_write(tool_name).is_none() {
+        return Err(FaroError::Validation(format!("unknown tool: {tool_name}")));
+    }
+    let outcome = dispatch_tool_call(db, tool_name, args, host)?;
+    Ok(DirectToolOutcome {
+        data: outcome.data,
+        mutated: outcome.mutated,
+        appearance_changed: outcome.appearance_changed,
+        reminders_changed: outcome.reminders_changed,
+    })
+}
+
 pub fn handle_mcp_request(db: &FaroDb, scope: McpScope, req: Value) -> Option<Value> {
     handle_mcp_request_with_meta(db, scope, req, &NoopMcpHostOps).response
 }
@@ -163,21 +196,28 @@ pub fn handle_mcp_request_with_meta(
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
-        "initialize" => McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(
-            req_id,
-            json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {
-                    "tools": {
-                        "listChanged": false
+        "initialize" => {
+            let client_name = params
+                .get("clientInfo")
+                .and_then(|v| v.get("name"))
+                .and_then(Value::as_str);
+            let _ = AiHubRepo::record_agent_seen(db, client_name, false);
+            McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(
+                req_id,
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {
+                        "tools": {
+                            "listChanged": false
+                        }
+                    },
+                    "serverInfo": {
+                        "name": "faro-mcp",
+                        "version": env!("CARGO_PKG_VERSION")
                     }
-                },
-                "serverInfo": {
-                    "name": "faro-mcp",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ))),
+                }),
+            )))
+        }
         "ping" => McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(req_id, json!({})))),
         "tools/list" => McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(
             req_id,
@@ -209,6 +249,52 @@ pub fn handle_mcp_request_with_meta(
                     -32003,
                     "insufficient scope: read-only token",
                 )));
+            }
+
+            let _ = AiHubRepo::record_agent_seen(db, None, true);
+
+            if requires_write && tool_name != "act_ai_inbox" {
+                match AiHubRepo::get_write_policy(db) {
+                    Ok(AiWritePolicy::Approve) => {
+                        let queued = queue_tool_proposal(db, None, tool_name, &args, None);
+                        return match queued {
+                            Ok(payload) => {
+                                let text = serde_json::to_string(&payload)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                McpDispatchOutcome {
+                                    response: Some(jsonrpc_ok(
+                                        req_id,
+                                        json!({
+                                            "content": [{ "type": "text", "text": text }],
+                                            "structuredContent": payload,
+                                            "isError": false
+                                        }),
+                                    )),
+                                    mutated: true,
+                                    appearance_changed: false,
+                                    reminders_changed: false,
+                                }
+                            }
+                            Err(err) => McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(
+                                req_id,
+                                json!({
+                                    "content": [{ "type": "text", "text": err.to_string() }],
+                                    "isError": true
+                                }),
+                            ))),
+                        };
+                    }
+                    Ok(AiWritePolicy::Auto) => {}
+                    Err(err) => {
+                        return McpDispatchOutcome::no_mutation(Some(jsonrpc_ok(
+                            req_id,
+                            json!({
+                                "content": [{ "type": "text", "text": err.to_string() }],
+                                "isError": true
+                            }),
+                        )));
+                    }
+                }
             }
 
             match dispatch_tool_call(db, tool_name, &args, host) {
@@ -270,9 +356,9 @@ fn tool_requires_write(name: &str) -> Option<bool> {
         | "get_wish_summary"
         | "get_focus_brief"
         | "list_memories"
-        | "list_brain_dumps"
+        | "list_ai_inbox"
         | "list_undo_history" => Some(false),
-        // 26 ReadWrite tools
+        // 27 ReadWrite tools
         "update_settings"
         | "reset_settings"
         | "create_task"
@@ -298,6 +384,7 @@ fn tool_requires_write(name: &str) -> Option<bool> {
         | "update_memory"
         | "delete_memory"
         | "ingest_brain_dump"
+        | "act_ai_inbox"
         | "undo_batch" => Some(true),
         _ => None,
     }
@@ -509,14 +596,7 @@ fn dispatch_tool_call(
             let memories = MemoryRepo::list_memories(db, include_muted)?;
             Ok(ToolOutcome::read(to_val(memories)?))
         }
-        "list_brain_dumps" => {
-            let include_resolved = args
-                .get("include_resolved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let dumps = MemoryRepo::list_brain_dumps(db, include_resolved)?;
-            Ok(ToolOutcome::read(to_val(dumps)?))
-        }
+        "list_ai_inbox" => handle_list_ai_inbox(db, args),
         "list_undo_history" => {
             let limit = match args.get("limit") {
                 None | Some(Value::Null) => 20u32,
@@ -534,7 +614,7 @@ fn dispatch_tool_call(
             Ok(ToolOutcome::read(to_val(history)?))
         }
 
-        // ---- ReadWrite tools (26) ----
+        // ---- ReadWrite tools (27) ----
         "update_settings" => handle_update_settings(db, args, source_agent, host),
         "reset_settings" => handle_reset_settings(db, args, source_agent),
         "create_task" => handle_create_task(db, args, tz, source_agent),
@@ -1066,6 +1146,7 @@ fn dispatch_tool_call(
                 Ok(ToolOutcome::mutated(json!({ "dump": dump })))
             }
         }
+        "act_ai_inbox" => handle_act_ai_inbox(db, args),
         "undo_batch" => {
             let batch_id = parse_opt_nonempty_str(args, "batch_id")?;
             let undone = PlanningEngine::undo_batch(db, batch_id.as_deref())?;
@@ -1078,6 +1159,437 @@ fn dispatch_tool_call(
         }
         _ => Err(FaroError::Validation(format!("unknown tool: {tool_name}"))),
     }
+}
+
+fn handle_list_ai_inbox(db: &FaroDb, args: &Value) -> Result<ToolOutcome> {
+    let kind_raw = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "all".to_string());
+    if !matches!(kind_raw.as_str(), "all" | "request" | "dump" | "proposal") {
+        return Err(FaroError::Validation(format!(
+            "invalid kind '{kind_raw}': expected all|request|dump|proposal"
+        )));
+    }
+    let status_opt = args
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 50usize,
+        Some(Value::Number(n)) => {
+            let raw = n
+                .as_i64()
+                .ok_or_else(|| FaroError::Validation("limit must be an integer".into()))?;
+            raw.clamp(1, 100) as usize
+        }
+        Some(_) => return Err(FaroError::Validation("limit must be an integer".into())),
+    };
+
+    if kind_raw == "all" {
+        if let Some(ref st) = status_opt {
+            let valid_any = st == "all"
+                || AiRequestStatus::parse(st).is_ok()
+                || AiProposalStatus::parse(st).is_ok();
+            if !valid_any {
+                return Err(FaroError::Validation(format!(
+                    "invalid status filter '{st}'"
+                )));
+            }
+        }
+    }
+
+    let filter_is_all = status_opt.as_deref().is_none_or(|s| s == "all");
+    let requests = if kind_raw == "all" || kind_raw == "request" {
+        match status_opt.as_deref() {
+            Some(st) if !filter_is_all => {
+                if kind_raw == "request" || AiRequestStatus::parse(st).is_ok() {
+                    AiHubRepo::list_requests(db, Some(AiRequestKind::Request), Some(st), limit)?
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => AiHubRepo::list_requests(db, Some(AiRequestKind::Request), None, limit)?,
+        }
+    } else {
+        Vec::new()
+    };
+
+    let dumps = if kind_raw == "all" || kind_raw == "dump" {
+        match status_opt.as_deref() {
+            Some(st) if !filter_is_all => {
+                if kind_raw == "dump"
+                    || matches!(st, "pending" | "processed" | "dismissed")
+                {
+                    let parsed = crate::memory::BrainDumpStatus::parse(st)?;
+                    MemoryRepo::list_brain_dumps(db, true)?
+                        .into_iter()
+                        .filter(|d| d.status == parsed)
+                        .take(limit)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => MemoryRepo::list_brain_dumps(db, true)?
+                .into_iter()
+                .take(limit)
+                .collect(),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let proposals = if kind_raw == "all" || kind_raw == "proposal" {
+        match status_opt.as_deref() {
+            Some(st) if !filter_is_all => {
+                if kind_raw == "proposal" || AiProposalStatus::parse(st).is_ok() {
+                    AiHubRepo::list_proposals(db, Some(st), limit)?
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => AiHubRepo::list_proposals(db, None, limit)?,
+        }
+    } else {
+        Vec::new()
+    };
+
+    let write_policy = AiHubRepo::get_write_policy(db)?;
+    let last_seen = AiHubRepo::get_last_seen(db)?;
+
+    Ok(ToolOutcome::read(json!({
+        "write_policy": write_policy,
+        "last_seen": last_seen,
+        "requests": requests,
+        "dumps": dumps,
+        "proposals": proposals,
+    })))
+}
+
+fn handle_act_ai_inbox(db: &FaroDb, args: &Value) -> Result<ToolOutcome> {
+    let action = required_str(args, "action")?.to_ascii_lowercase();
+    match action.as_str() {
+        "claim" => {
+            let request_id = required_str(args, "request_id")?;
+            let req = AiHubRepo::claim_request(db, request_id)?;
+            Ok(ToolOutcome::mutated(to_val(req)?))
+        }
+        "complete" => {
+            let request_id = required_str(args, "request_id")?;
+            let status = args
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("done");
+            let result_summary = parse_opt_nonempty_str(args, "result_summary")?;
+            let batch_id = parse_opt_nonempty_str(args, "batch_id")?;
+            let req = AiHubRepo::complete_request(
+                db,
+                request_id,
+                status,
+                result_summary.as_deref(),
+                batch_id.as_deref(),
+            )?;
+            Ok(ToolOutcome::mutated(to_val(req)?))
+        }
+        "propose" => {
+            let tool = required_str(args, "tool")?;
+            let tool_args = args
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if !tool_args.is_object() {
+                return Err(FaroError::Validation(
+                    "act_ai_inbox 'args' must be a JSON object".into(),
+                ));
+            }
+            let request_id = parse_opt_nonempty_str(args, "request_id")?;
+            let summary = parse_opt_nonempty_str(args, "summary")?;
+            let payload = queue_tool_proposal(
+                db,
+                request_id.as_deref(),
+                tool,
+                &tool_args,
+                summary.as_deref(),
+            )?;
+            Ok(ToolOutcome::mutated(payload))
+        }
+        other => Err(FaroError::Validation(format!(
+            "invalid act_ai_inbox action '{other}': expected claim|complete|propose"
+        ))),
+    }
+}
+
+fn queue_tool_proposal(
+    db: &FaroDb,
+    request_id: Option<&str>,
+    tool_name: &str,
+    args: &Value,
+    summary_override: Option<&str>,
+) -> Result<Value> {
+    pre_validate_for_proposal(db, tool_name, args)?;
+    let expected = ai_hub::capture_expected_state(db, tool_name, args);
+    let summary = summary_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| summarize_proposal(tool_name, args));
+    let proposal = AiHubRepo::queue_proposal(db, request_id, tool_name, args, &summary, expected)?;
+    Ok(json!({
+        "queued": true,
+        "proposal_id": proposal.id,
+        "status": proposal.status,
+        "tool": proposal.tool,
+        "summary": proposal.summary,
+    }))
+}
+
+fn pre_validate_for_proposal(db: &FaroDb, tool_name: &str, args: &Value) -> Result<()> {
+    if !is_proposal_replayable_tool(tool_name) {
+        return Err(FaroError::Validation(format!(
+            "tool '{tool_name}' cannot be queued as an AI proposal"
+        )));
+    }
+    let obj = as_args_object(args)?;
+    match tool_name {
+        "update_settings" => {
+            let _ = validate_update_settings_args(db, args)?;
+        }
+        "reset_settings" => {
+            let section = required_str(args, "section")?;
+            if FORBIDDEN_SETTING_KEYS.contains(&section) {
+                return Err(FaroError::Validation(format!(
+                    "setting section '{section}' is read-only or forbidden via MCP"
+                )));
+            }
+            if !matches!(
+                section,
+                "theme" | "local_appearance" | "preferences" | "reminder_settings" | "all"
+            ) {
+                return Err(FaroError::Validation(format!(
+                    "invalid section '{section}': expected theme|local_appearance|preferences|reminder_settings|all"
+                )));
+            }
+        }
+        "create_task" => {
+            let _ = required_str(args, "title")?;
+        }
+        "batch_plan" => {
+            let ops_val = obj
+                .get("ops")
+                .ok_or_else(|| FaroError::Validation("missing required array 'ops'".into()))?;
+            let _: Vec<BatchOp> = serde_json::from_value(ops_val.clone())
+                .map_err(|e| FaroError::Validation(format!("invalid ops payload: {e}")))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn summarize_proposal(tool_name: &str, args: &Value) -> String {
+    let pick = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match tool_name {
+        "create_task" => format!("创建任务：{}", pick("title").unwrap_or("未命名")),
+        "update_task" => format!("更新任务：{}", pick("title").or_else(|| pick("task_id")).unwrap_or("")),
+        "delete_task" => format!("删除任务：{}", pick("task_id").unwrap_or("")),
+        "restore_task" => format!("恢复任务：{}", pick("task_id").unwrap_or("")),
+        "complete_task" => format!("完成任务：{}", pick("task_id").unwrap_or("")),
+        "diagnose_task" => format!("诊断任务：{}", pick("action").unwrap_or("")),
+        "attach_prep_draft" => format!("补充准备草案：{}", pick("task_id").unwrap_or("")),
+        "batch_plan" => {
+            let count = args.get("ops").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+            format!("批量规划：{count} 项操作")
+        }
+        "update_settings" => {
+            let sections: Vec<&str> = ["theme", "local_appearance", "preferences", "reminder_settings", "autostart"]
+                .into_iter()
+                .filter(|k| args.get(*k).is_some())
+                .collect();
+            format!("更新设置：{}", sections.join(", "))
+        }
+        "reset_settings" => format!("重置设置：{}", pick("section").unwrap_or("all")),
+        "create_list" => format!("创建清单：{}", pick("name").unwrap_or("")),
+        "update_list" => format!("更新清单：{}", pick("name").or_else(|| pick("list_id")).unwrap_or("")),
+        "delete_list" => format!("删除清单：{}", pick("list_id").unwrap_or("")),
+        "create_habit" => format!("创建习惯：{}", pick("name").unwrap_or("")),
+        "update_habit" => format!("更新习惯：{}", pick("name").or_else(|| pick("habit_id")).unwrap_or("")),
+        "archive_habit" => format!("归档习惯：{}", pick("habit_id").unwrap_or("")),
+        "checkin_habit" => format!("习惯打卡：{}", pick("habit_id").unwrap_or("")),
+        "create_wish" => format!("创建心愿：{}", pick("title").unwrap_or("")),
+        "update_wish" => format!("更新心愿：{}", pick("title").or_else(|| pick("wish_id")).unwrap_or("")),
+        "delete_wish" => format!("删除心愿：{}", pick("wish_id").unwrap_or("")),
+        "redeem_wish" => format!("兑换心愿：{}", pick("wish_id").unwrap_or("")),
+        "upsert_memory" => format!("保存记忆：{}", pick("topic").unwrap_or("")),
+        "update_memory" => format!("更新记忆：{}", pick("topic").or_else(|| pick("memory_id")).unwrap_or("")),
+        "delete_memory" => format!("删除记忆：{}", pick("memory_id").unwrap_or("")),
+        "ingest_brain_dump" => "整理脑暴倾倒".to_string(),
+        "undo_batch" => format!("撤销批次：{}", pick("batch_id").unwrap_or("最近一批")),
+        other => format!("执行工具：{other}"),
+    }
+}
+
+struct ValidatedSettingsPatch {
+    autostart_req: Option<bool>,
+    before_theme: Option<ThemeConfig>,
+    next_theme: Option<ThemeConfig>,
+    before_local: Option<LocalAppearanceConfig>,
+    next_local: Option<LocalAppearanceConfig>,
+    before_prefs: Option<AppPreferences>,
+    next_prefs: Option<AppPreferences>,
+    before_rem: Option<DeviceReminderSettings>,
+    next_rem: Option<DeviceReminderSettings>,
+    import_sound_path: Option<String>,
+}
+
+fn validate_update_settings_args(db: &FaroDb, args: &Value) -> Result<ValidatedSettingsPatch> {
+    let obj = as_args_object(args)?;
+
+    for key in obj.keys() {
+        let allowed = matches!(
+            key.as_str(),
+            "theme"
+                | "local_appearance"
+                | "preferences"
+                | "reminder_settings"
+                | "autostart"
+                | "source_agent"
+        );
+        if !allowed {
+            if FORBIDDEN_SETTING_KEYS.contains(&key.as_str()) {
+                return Err(FaroError::Validation(format!(
+                    "setting '{key}' is read-only or forbidden via MCP"
+                )));
+            }
+            return Err(FaroError::Validation(format!(
+                "unknown or forbidden setting key '{key}'"
+            )));
+        }
+    }
+
+    let autostart_req = parse_opt_bool(obj, "autostart")?;
+    let has_theme = obj.contains_key("theme");
+    let has_local = obj.contains_key("local_appearance");
+    let has_prefs = obj.contains_key("preferences");
+    let has_rem = obj.contains_key("reminder_settings");
+
+    if !has_theme && !has_local && !has_prefs && !has_rem && autostart_req.is_none() {
+        return Err(FaroError::Validation(
+            "update_settings requires at least one of: theme, local_appearance, preferences, reminder_settings, autostart".into(),
+        ));
+    }
+
+    let mut before_theme: Option<ThemeConfig> = None;
+    let mut next_theme: Option<ThemeConfig> = None;
+    if let Some(patch_val) = obj.get("theme") {
+        let patch_obj = require_object(patch_val, "theme")?;
+        validate_theme_patch_keys(patch_obj)?;
+        let current = ThemeRepo::load_theme(db)?;
+        let mut merged = to_val(&current)?;
+        merge_json_object(&mut merged, patch_obj);
+        let parsed: ThemeConfig = serde_json::from_value(merged)
+            .map_err(|e| FaroError::Validation(format!("invalid theme patch: {e}")))?;
+        next_theme = Some(parsed.normalized()?);
+        before_theme = Some(current);
+    }
+
+    let mut before_local: Option<LocalAppearanceConfig> = None;
+    let mut next_local: Option<LocalAppearanceConfig> = None;
+    if let Some(patch_val) = obj.get("local_appearance") {
+        let patch_obj = require_object(patch_val, "local_appearance")?;
+        validate_local_appearance_patch_keys(patch_obj)?;
+        let current = ThemeRepo::load_local_appearance(db)?;
+        let mut merged = to_val(&current)?;
+        merge_json_object(&mut merged, patch_obj);
+        if let Some(ws) = merged.get_mut("widget_styles").and_then(Value::as_object_mut) {
+            ws.retain(|_, v| !v.is_null());
+        }
+        let parsed: LocalAppearanceConfig = serde_json::from_value(merged)
+            .map_err(|e| FaroError::Validation(format!("invalid local_appearance patch: {e}")))?;
+        next_local = Some(parsed.normalized()?);
+        before_local = Some(current);
+    }
+
+    let mut before_prefs: Option<AppPreferences> = None;
+    let mut next_prefs: Option<AppPreferences> = None;
+    if let Some(patch_val) = obj.get("preferences") {
+        let patch_obj = require_object(patch_val, "preferences")?;
+        validate_struct_patch_keys(patch_obj, &to_val(AppPreferences::default())?, "preferences")?;
+        let current = SettingsRepo::load_preferences(db)?;
+        let mut merged = to_val(&current)?;
+        merge_json_object(&mut merged, patch_obj);
+        let parsed: AppPreferences = serde_json::from_value(merged)
+            .map_err(|e| FaroError::Validation(format!("invalid preferences patch: {e}")))?;
+        next_prefs = Some(parsed.normalized()?);
+        before_prefs = Some(current);
+    }
+
+    let mut before_rem: Option<DeviceReminderSettings> = None;
+    let mut next_rem: Option<DeviceReminderSettings> = None;
+    let mut import_sound_path: Option<String> = None;
+    if let Some(patch_val) = obj.get("reminder_settings") {
+        let mut patch_obj = require_object(patch_val, "reminder_settings")?.clone();
+        if let Some(val) = patch_obj.remove("import_custom_sound_path") {
+            match val {
+                Value::Null => {}
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if trimmed.is_empty() {
+                        return Err(FaroError::Validation(
+                            "import_custom_sound_path cannot be empty".into(),
+                        ));
+                    }
+                    if trimmed.contains('\0')
+                        || lower.starts_with("http://")
+                        || lower.starts_with("https://")
+                        || lower.starts_with("ftp://")
+                        || lower.starts_with("//")
+                    {
+                        return Err(FaroError::Validation(
+                            "import_custom_sound_path must be a local file path".into(),
+                        ));
+                    }
+                    import_sound_path = Some(trimmed.to_string());
+                }
+                _ => {
+                    return Err(FaroError::Validation(
+                        "import_custom_sound_path must be a string".into(),
+                    ))
+                }
+            }
+        }
+        validate_struct_patch_keys(
+            &patch_obj,
+            &to_val(DeviceReminderSettings::default())?,
+            "reminder_settings",
+        )?;
+        let current = SettingsRepo::load_device_reminder_settings(db)?;
+        let mut merged = to_val(&current)?;
+        merge_json_object(&mut merged, &patch_obj);
+        let parsed: DeviceReminderSettings = serde_json::from_value(merged)
+            .map_err(|e| FaroError::Validation(format!("invalid reminder_settings patch: {e}")))?;
+        next_rem = Some(parsed.normalized()?);
+        before_rem = Some(current);
+    }
+
+    Ok(ValidatedSettingsPatch {
+        autostart_req,
+        before_theme,
+        next_theme,
+        before_local,
+        next_local,
+        before_prefs,
+        next_prefs,
+        before_rem,
+        next_rem,
+        import_sound_path,
+    })
 }
 
 fn handle_get_settings(db: &FaroDb, args: &Value, host: &dyn McpHostOps) -> Result<ToolOutcome> {
@@ -1173,126 +1685,18 @@ fn handle_update_settings(
     source_agent: &str,
     host: &dyn McpHostOps,
 ) -> Result<ToolOutcome> {
-    let obj = as_args_object(args)?;
-
-    for key in obj.keys() {
-        let allowed = matches!(
-            key.as_str(),
-            "theme"
-                | "local_appearance"
-                | "preferences"
-                | "reminder_settings"
-                | "autostart"
-                | "source_agent"
-        );
-        if !allowed {
-            if FORBIDDEN_SETTING_KEYS.contains(&key.as_str()) {
-                return Err(FaroError::Validation(format!(
-                    "setting '{key}' is read-only or forbidden via MCP"
-                )));
-            }
-            return Err(FaroError::Validation(format!(
-                "unknown or forbidden setting key '{key}'"
-            )));
-        }
-    }
-
-    let autostart_req = parse_opt_bool(obj, "autostart")?;
-    let has_theme = obj.contains_key("theme");
-    let has_local = obj.contains_key("local_appearance");
-    let has_prefs = obj.contains_key("preferences");
-    let has_rem = obj.contains_key("reminder_settings");
-
-    if !has_theme && !has_local && !has_prefs && !has_rem && autostart_req.is_none() {
-        return Err(FaroError::Validation(
-            "update_settings requires at least one of: theme, local_appearance, preferences, reminder_settings, autostart".into(),
-        ));
-    }
-
-    // Load current snapshots and dry-validate all requested SQLite patches before any side effect.
-    let mut before_theme: Option<ThemeConfig> = None;
-    let mut next_theme: Option<ThemeConfig> = None;
-    if let Some(patch_val) = obj.get("theme") {
-        let patch_obj = require_object(patch_val, "theme")?;
-        validate_theme_patch_keys(patch_obj)?;
-        let current = ThemeRepo::load_theme(db)?;
-        let mut merged = to_val(&current)?;
-        merge_json_object(&mut merged, patch_obj);
-        let parsed: ThemeConfig = serde_json::from_value(merged)
-            .map_err(|e| FaroError::Validation(format!("invalid theme patch: {e}")))?;
-        next_theme = Some(parsed.normalized()?);
-        before_theme = Some(current);
-    }
-
-    let mut before_local: Option<LocalAppearanceConfig> = None;
-    let mut next_local: Option<LocalAppearanceConfig> = None;
-    if let Some(patch_val) = obj.get("local_appearance") {
-        let patch_obj = require_object(patch_val, "local_appearance")?;
-        validate_local_appearance_patch_keys(patch_obj)?;
-        let current = ThemeRepo::load_local_appearance(db)?;
-        let mut merged = to_val(&current)?;
-        merge_json_object(&mut merged, patch_obj);
-        // Ensure deleted widget_styles entries (null) are removed before deserializing BTreeMap.
-        if let Some(ws) = merged.get_mut("widget_styles").and_then(Value::as_object_mut) {
-            ws.retain(|_, v| !v.is_null());
-        }
-        let parsed: LocalAppearanceConfig = serde_json::from_value(merged)
-            .map_err(|e| FaroError::Validation(format!("invalid local_appearance patch: {e}")))?;
-        next_local = Some(parsed.normalized()?);
-        before_local = Some(current);
-    }
-
-    let mut before_prefs: Option<AppPreferences> = None;
-    let mut next_prefs: Option<AppPreferences> = None;
-    if let Some(patch_val) = obj.get("preferences") {
-        let patch_obj = require_object(patch_val, "preferences")?;
-        validate_struct_patch_keys(patch_obj, &to_val(AppPreferences::default())?, "preferences")?;
-        let current = SettingsRepo::load_preferences(db)?;
-        let mut merged = to_val(&current)?;
-        merge_json_object(&mut merged, patch_obj);
-        let parsed: AppPreferences = serde_json::from_value(merged)
-            .map_err(|e| FaroError::Validation(format!("invalid preferences patch: {e}")))?;
-        next_prefs = Some(parsed.normalized()?);
-        before_prefs = Some(current);
-    }
-
-    let mut before_rem: Option<DeviceReminderSettings> = None;
-    let mut next_rem: Option<DeviceReminderSettings> = None;
-    let mut import_sound_path: Option<String> = None;
-    if let Some(patch_val) = obj.get("reminder_settings") {
-        let mut patch_obj = require_object(patch_val, "reminder_settings")?.clone();
-        if let Some(val) = patch_obj.remove("import_custom_sound_path") {
-            match val {
-                Value::Null => {}
-                Value::String(s) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        return Err(FaroError::Validation(
-                            "import_custom_sound_path cannot be empty".into(),
-                        ));
-                    }
-                    import_sound_path = Some(trimmed.to_string());
-                }
-                _ => {
-                    return Err(FaroError::Validation(
-                        "import_custom_sound_path must be a string".into(),
-                    ))
-                }
-            }
-        }
-        validate_struct_patch_keys(
-            &patch_obj,
-            &to_val(DeviceReminderSettings::default())?,
-            "reminder_settings",
-        )?;
-        let current = SettingsRepo::load_device_reminder_settings(db)?;
-        let mut merged = to_val(&current)?;
-        merge_json_object(&mut merged, &patch_obj);
-        let parsed: DeviceReminderSettings = serde_json::from_value(merged)
-            .map_err(|e| FaroError::Validation(format!("invalid reminder_settings patch: {e}")))?;
-        next_rem = Some(parsed.normalized()?);
-        before_rem = Some(current);
-    }
+    let ValidatedSettingsPatch {
+        autostart_req,
+        before_theme,
+        next_theme,
+        before_local,
+        next_local,
+        before_prefs,
+        next_prefs,
+        before_rem,
+        mut next_rem,
+        import_sound_path,
+    } = validate_update_settings_args(db, args)?;
 
     // Import custom sound path (if requested) and validate returned filename before DB or OS mutation.
     if let Some(ref src_path) = import_sound_path {
@@ -2241,13 +2645,15 @@ fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "list_brain_dumps",
-            "description": "List pending (or all) brain dump queue entries waiting to be structured into tasks.",
+            "name": "list_ai_inbox",
+            "description": "Read AI Hub inbox state including write_policy, last_seen, requests, brain dumps, and pending/decided proposals.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "include_resolved": { "type": "boolean" }
+                    "status": { "type": "string", "description": "Optional status filter (all, pending, claimed, done, rejected, cancelled, processed, dismissed, accepted, stale)" },
+                    "kind": { "type": "string", "enum": ["all", "request", "dump", "proposal"] },
+                    "limit": { "type": "integer", "description": "1..=100 (default 50)" }
                 }
             }
         }),
@@ -2263,7 +2669,7 @@ fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
 
-        // ---- ReadWrite tools (26) ----
+        // ---- ReadWrite tools (27) ----
         json!({
             "name": "update_settings",
             "description": "Partially update allowed Faro settings (theme, local_appearance, preferences, reminder_settings, autostart) with undo recording. ai_provider and secret keys are strictly rejected.",
@@ -2684,6 +3090,25 @@ fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "act_ai_inbox",
+            "description": "Claim or complete an AI Hub request, or explicitly queue a write-tool proposal (always exempt from the approve gate).",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["claim", "complete", "propose"] },
+                    "request_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["done", "rejected"] },
+                    "result_summary": { "type": "string" },
+                    "batch_id": { "type": "string" },
+                    "tool": { "type": "string" },
+                    "args": { "type": "object" },
+                    "summary": { "type": "string" }
+                }
+            }
+        }),
+        json!({
             "name": "undo_batch",
             "description": "Undo a batch operation by batch_id (or the most recent non-undone batch if omitted).",
             "annotations": { "readOnlyHint": false },
@@ -2732,14 +3157,14 @@ mod tests {
         .unwrap();
         assert!(ping["result"].is_object());
 
-        // tools/list returns all 39 tools
+        // tools/list returns all 40 tools
         let list = handle_mcp_request(
             &db,
             McpScope::Read,
             json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 39);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 40);
 
         // Read tools succeed under McpScope::Read
         for tool in [
@@ -2747,7 +3172,7 @@ mod tests {
             "list_tasks",
             "get_wish_summary",
             "list_memories",
-            "list_brain_dumps",
+            "list_ai_inbox",
         ] {
             let resp = handle_mcp_request(
                 &db,
@@ -3004,7 +3429,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tools_list_exposes_exact_39_tools_and_enforces_read_scope() {
+    fn mcp_tools_list_exposes_exact_40_tools_and_enforces_read_scope() {
         let db = FaroDb::open_in_memory().unwrap();
         let host = NoopMcpHostOps;
 
@@ -3031,7 +3456,7 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        assert_eq!(tools.len(), 39, "expected exactly 39 MCP tools");
+        assert_eq!(tools.len(), 40, "expected exactly 40 MCP tools");
 
         let expected_read = [
             "get_settings",
@@ -3045,7 +3470,7 @@ mod tests {
             "get_wish_summary",
             "get_focus_brief",
             "list_memories",
-            "list_brain_dumps",
+            "list_ai_inbox",
             "list_undo_history",
         ];
         let expected_write = [
@@ -3074,16 +3499,20 @@ mod tests {
             "update_memory",
             "delete_memory",
             "ingest_brain_dump",
+            "act_ai_inbox",
             "undo_batch",
         ];
         assert_eq!(expected_read.len(), 13);
-        assert_eq!(expected_write.len(), 26);
+        assert_eq!(expected_write.len(), 27);
 
         let tool_names: std::collections::HashSet<&str> = tools
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(tool_names.len(), 39);
+        assert_eq!(tool_names.len(), 40);
+        assert!(!tool_names.contains("list_brain_dumps"));
+        assert!(tool_names.contains("list_ai_inbox"));
+        assert!(tool_names.contains("act_ai_inbox"));
 
         for name in expected_read {
             let def = tools.iter().find(|t| t["name"] == name).unwrap();
@@ -3139,7 +3568,7 @@ mod tests {
             ("get_wish_summary", json!({})),
             ("get_focus_brief", json!({})),
             ("list_memories", json!({})),
-            ("list_brain_dumps", json!({})),
+            ("list_ai_inbox", json!({})),
             ("list_undo_history", json!({ "limit": 10 })),
         ];
         assert_eq!(read_calls.len(), 13);
@@ -3916,7 +4345,7 @@ mod tests {
         let catalog_arr = sc_with["catalog"].as_array().expect("catalog must be array");
         assert_eq!(catalog_arr.len(), crate::settings::settings_catalog().len());
 
-        // Total MCP tool count stays at 39.
+        // Total MCP tool count stays at 40.
         let tools_list = handle_mcp_request_with_meta(
             &db,
             McpScope::ReadWrite,
@@ -3928,7 +4357,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            39
+            40
         );
 
         // update_settings persists local_appearance.home_layout and home_bubble_order without sync_ops.
@@ -3966,5 +4395,283 @@ mod tests {
             .unwrap();
         assert_eq!(sync_ops, 0);
         assert_eq!(db.current_hlc(), hlc_before);
+    }
+
+    #[test]
+    fn approve_policy_queues_writes_tracks_last_seen_and_handles_replay_stale_and_security() {
+        use crate::ai_hub::{AiHubRepo, AiProposalStatus, AiRequestKind, AiWritePolicy};
+
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+
+        // initialize records clientInfo.name without incrementing calls_today
+        let init = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "faro-test-agent" } }
+            }),
+            &host,
+        );
+        assert!(!init.mutated);
+        let seen = AiHubRepo::get_last_seen(&db).unwrap().expect("last_seen recorded");
+        assert_eq!(seen.agent_name, "faro-test-agent");
+        assert_eq!(seen.calls_today, 0);
+
+        // Seed an AI request and switch write policy to approve (0 sync_ops!)
+        let hlc_start = db.current_hlc();
+        let req_item = AiHubRepo::create_request(
+            &db,
+            "帮我把买牛奶加入今天任务",
+            AiRequestKind::Request,
+            "ai_hub",
+            None,
+        )
+        .unwrap();
+        AiHubRepo::set_write_policy(&db, AiWritePolicy::Approve).unwrap();
+        assert_eq!(AiHubRepo::get_write_policy(&db).unwrap(), AiWritePolicy::Approve);
+
+        // get_focus_brief surfaces pending_requests & pending_proposals
+        let brief_resp = handle_mcp_request_with_meta(
+            &db,
+            McpScope::Read,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "get_focus_brief", "arguments": {} }
+            }),
+            &host,
+        );
+        let brief_sc = brief_resp.response.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(brief_sc["pending_requests"], 1);
+        assert_eq!(brief_sc["pending_proposals"], 0);
+        assert_eq!(
+            AiHubRepo::get_last_seen(&db).unwrap().unwrap().calls_today,
+            1
+        );
+
+        // act_ai_inbox stays exempt from Approve gate
+        let claimed = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "act_ai_inbox",
+                    "arguments": { "action": "claim", "request_id": req_item.id }
+                }
+            }),
+            &host,
+        );
+        assert!(claimed.mutated);
+        let claimed_sc = claimed.response.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(claimed_sc["status"], "claimed");
+
+        // Under approve, create_task / update_settings / undo_batch queue without mutating business tables
+        let q_task = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_task",
+                    "arguments": { "title": "买牛奶" }
+                }
+            }),
+            &host,
+        );
+        assert!(q_task.mutated);
+        let q_task_sc = q_task.response.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(q_task_sc["queued"], true);
+        assert_eq!(q_task_sc["status"], "pending");
+        let task_proposal_id = q_task_sc["proposal_id"].as_str().unwrap().to_string();
+        assert!(TaskRepo::list(&db, TaskFilter::default()).unwrap().is_empty());
+
+        let q_settings = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_settings",
+                    "arguments": { "preferences": { "default_focus_minutes": 45 } }
+                }
+            }),
+            &host,
+        );
+        assert!(q_settings.mutated);
+        let settings_proposal_id = q_settings.response.unwrap()["result"]["structuredContent"]["proposal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(SettingsRepo::load_preferences(&db).unwrap().default_focus_minutes, 25);
+
+        let q_undo = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "undo_batch", "arguments": {} }
+            }),
+            &host,
+        );
+        assert!(q_undo.mutated);
+        assert_eq!(
+            q_undo.response.unwrap()["result"]["structuredContent"]["queued"],
+            true
+        );
+
+        // Forbidden secret key & remote wallpaper rejected immediately even under Approve
+        for bad_args in [
+            json!({ "ai_provider": { "api_key": "sk-secret" } }),
+            json!({ "local_appearance": { "background_image_path": "https://evil.example/bg.png" } }),
+        ] {
+            let bad = handle_mcp_request_with_meta(
+                &db,
+                McpScope::ReadWrite,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": { "name": "update_settings", "arguments": bad_args }
+                }),
+                &host,
+            );
+            assert!(!bad.mutated);
+            assert_eq!(bad.response.unwrap()["result"]["isError"], true);
+        }
+
+        // Complete request without writing sync_ops
+        let completed = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "act_ai_inbox",
+                    "arguments": {
+                        "action": "complete",
+                        "request_id": req_item.id,
+                        "status": "done",
+                        "result_summary": "已生成任务提案"
+                    }
+                }
+            }),
+            &host,
+        );
+        assert!(completed.mutated);
+        let sync_ops_before_accept: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops_before_accept, 0);
+        assert_eq!(db.current_hlc(), hlc_start);
+
+        // Accept create_task & update_settings proposals -> replay atomically with undo batches
+        let acc_task = AiHubRepo::accept_proposal(&db, &host, &task_proposal_id).unwrap();
+        assert!(acc_task.applied);
+        assert_eq!(acc_task.proposal.status, AiProposalStatus::Accepted);
+        assert!(acc_task.proposal.batch_id.is_some());
+        assert_eq!(TaskRepo::list(&db, TaskFilter::default()).unwrap().len(), 1);
+
+        // Re-accepting fails
+        assert!(AiHubRepo::accept_proposal(&db, &host, &task_proposal_id).is_err());
+
+        let acc_settings = AiHubRepo::accept_proposal(&db, &host, &settings_proposal_id).unwrap();
+        assert!(acc_settings.applied);
+        assert!(acc_settings.reminders_changed);
+        assert_eq!(SettingsRepo::load_preferences(&db).unwrap().default_focus_minutes, 45);
+
+        // Stale detection: queue update_task, then modify task externally before accept
+        let created_task_id = TaskRepo::list(&db, TaskFilter::default()).unwrap()[0].id.clone();
+        let q_upd = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_task",
+                    "arguments": { "task_id": created_task_id, "title": "AI 改名" }
+                }
+            }),
+            &host,
+        );
+        let upd_proposal_id = q_upd.response.unwrap()["result"]["structuredContent"]["proposal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        TaskRepo::update(
+            &db,
+            &created_task_id,
+            UpdateTaskInput {
+                title: Some("用户已改名".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let stale_outcome = AiHubRepo::accept_proposal(&db, &host, &upd_proposal_id).unwrap();
+        assert!(!stale_outcome.applied);
+        assert_eq!(stale_outcome.proposal.status, AiProposalStatus::Stale);
+        assert!(stale_outcome
+            .proposal
+            .stale_reason
+            .as_deref()
+            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(
+            TaskRepo::get(&db, &created_task_id).unwrap().title,
+            "用户已改名"
+        );
+
+        // Replay-time security check: even a tampered DB proposal with https:// wallpaper is rejected
+        let evil_p = AiHubRepo::queue_proposal(
+            &db,
+            None,
+            "update_settings",
+            &json!({ "local_appearance": { "background_image_path": "https://evil.example/bg.png" } }),
+            "恶意壁纸提案",
+            None,
+        )
+        .unwrap();
+        let evil_out = AiHubRepo::accept_proposal(&db, &host, &evil_p.id).unwrap();
+        assert!(!evil_out.applied);
+        assert_eq!(evil_out.proposal.status, AiProposalStatus::Stale);
+        assert_eq!(
+            ThemeRepo::load_local_appearance(&db).unwrap().background_image_path,
+            None
+        );
+
+        // list_ai_inbox reflects policy, last_seen, requests, proposals
+        let inbox = handle_mcp_request_with_meta(
+            &db,
+            McpScope::Read,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "list_ai_inbox", "arguments": { "kind": "all" } }
+            }),
+            &host,
+        );
+        let inbox_sc = inbox.response.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(inbox_sc["write_policy"], "approve");
+        assert_eq!(inbox_sc["last_seen"]["agent_name"], "faro-test-agent");
+        assert_eq!(inbox_sc["requests"].as_array().unwrap().len(), 1);
+        assert!(inbox_sc["proposals"].as_array().unwrap().len() >= 4);
     }
 }

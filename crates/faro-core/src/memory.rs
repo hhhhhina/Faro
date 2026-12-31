@@ -142,6 +142,10 @@ pub struct FocusBrief {
     pub stuck_tasks: Vec<BriefTaskItem>,
     pub pending_dumps_count: usize,
     pub pending_dumps: Vec<BrainDumpItem>,
+    #[serde(default)]
+    pub pending_requests: usize,
+    #[serde(default)]
+    pub pending_proposals: usize,
     pub facts: ObjectiveFacts,
     pub active_memories: Vec<AgentMemory>,
     pub economy: EconomySummary,
@@ -398,6 +402,30 @@ impl MemoryRepo {
 
         let pending_dumps = Self::list_brain_dumps(db, false)?;
         let pending_dumps_count = pending_dumps.len();
+        let (pending_requests, pending_proposals, pending_request_headlines) = {
+            let conn = db.conn();
+            let req_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM brain_dump_queue
+                 WHERE kind = 'request' AND status = 'pending' AND deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            let prop_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM ai_proposals WHERE status = 'pending'",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT raw_text FROM brain_dump_queue
+                 WHERE kind = 'request' AND status = 'pending' AND deleted_at IS NULL
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 2",
+            )?;
+            let headlines: Vec<String> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (req_count.max(0) as usize, prop_count.max(0) as usize, headlines)
+        };
         let facts = Self::compute_objective_facts(db, today_date, tz)?;
         let active_memories = Self::list_memories(db, false)?;
         let economy = EconomyRepo::get_summary(db, today_date)?;
@@ -407,6 +435,9 @@ impl MemoryRepo {
             &focus_tasks,
             &stuck_tasks,
             pending_dumps_count,
+            pending_requests,
+            pending_proposals,
+            &pending_request_headlines,
             &facts,
             &active_memories,
             &economy,
@@ -419,6 +450,8 @@ impl MemoryRepo {
             stuck_tasks,
             pending_dumps_count,
             pending_dumps,
+            pending_requests,
+            pending_proposals,
             facts,
             active_memories,
             economy,
@@ -705,12 +738,12 @@ impl MemoryRepo {
         let sql = if include_resolved {
             "SELECT id, raw_text, source, status, result_task_ids_json, created_at, updated_at, deleted_at
              FROM brain_dump_queue
-             WHERE deleted_at IS NULL
+             WHERE deleted_at IS NULL AND kind = 'dump'
              ORDER BY created_at DESC, id ASC"
         } else {
             "SELECT id, raw_text, source, status, result_task_ids_json, created_at, updated_at, deleted_at
              FROM brain_dump_queue
-             WHERE deleted_at IS NULL AND status = 'pending'
+             WHERE deleted_at IS NULL AND kind = 'dump' AND status = 'pending'
              ORDER BY created_at ASC, id ASC"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -733,7 +766,7 @@ impl MemoryRepo {
             conn.query_row(
                 "SELECT id, raw_text, source, status, result_task_ids_json, created_at, updated_at, deleted_at
                  FROM brain_dump_queue
-                 WHERE id = ?1",
+                 WHERE id = ?1 AND kind = 'dump'",
                 [dump_id],
                 map_brain_dump_row,
             )
@@ -850,7 +883,7 @@ impl MemoryRepo {
             let mut item = tx
                 .query_row(
                     "SELECT id, raw_text, source, status, result_task_ids_json, created_at, updated_at, deleted_at
-                     FROM brain_dump_queue WHERE id = ?1",
+                     FROM brain_dump_queue WHERE id = ?1 AND kind = 'dump'",
                     [dump_id],
                     map_brain_dump_row,
                 )
@@ -1081,13 +1114,30 @@ fn compose_distilled_brief(
     focus_tasks: &[BriefTaskItem],
     stuck_tasks: &[BriefTaskItem],
     pending_dumps_count: usize,
+    pending_requests: usize,
+    pending_proposals: usize,
+    pending_request_headlines: &[String],
     facts: &ObjectiveFacts,
     active_memories: &[AgentMemory],
     economy: &EconomySummary,
 ) -> String {
     let mut parts = Vec::new();
+    let ai_suffix = if pending_requests > 0 || pending_proposals > 0 {
+        if let Some(first_req) = pending_request_headlines.first() {
+            format!(
+                "、AI请求{}条(提案{}条:{})",
+                pending_requests,
+                pending_proposals,
+                truncate_chars(first_req, 14)
+            )
+        } else {
+            format!("、AI请求{pending_requests}条(提案{pending_proposals}条)")
+        }
+    } else {
+        String::new()
+    };
     parts.push(format!(
-        "{today_date} 焦点{}条(卡壳{}条)、倾倒{}条",
+        "{today_date} 焦点{}条(卡壳{}条)、倾倒{}条{ai_suffix}",
         focus_tasks.len(),
         stuck_tasks.len(),
         pending_dumps_count

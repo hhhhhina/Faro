@@ -284,6 +284,8 @@ fn handle_connection(
                     | IpcCommand::SettingsReset { .. }
                     | IpcCommand::Undo { .. }
                     | IpcCommand::BackupRestore { .. }
+                    | IpcCommand::AiProposalAccept { .. }
+                    | IpcCommand::AiProposalAcceptAll
             );
             let reminders_changed = matches!(
                 exec_req.command,
@@ -306,6 +308,8 @@ fn handle_connection(
                     | IpcCommand::HabitArchive { .. }
                     | IpcCommand::SettingsUpdate { .. }
                     | IpcCommand::SettingsReset { .. }
+                    | IpcCommand::AiProposalAccept { .. }
+                    | IpcCommand::AiProposalAcceptAll
             );
 
             let outcome = if is_sync_now {

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_indexes_and_reminders.sql");
 const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_sync_engine.sql");
@@ -19,6 +19,7 @@ const MIGRATION_0004_SQL: &str = include_str!("migrations/0004_reminder_escalati
 const MIGRATION_0005_SQL: &str = include_str!("migrations/0005_icebreaker_and_economy.sql");
 const MIGRATION_0006_SQL: &str = include_str!("migrations/0006_memory_and_brain_dump.sql");
 const MIGRATION_0007_SQL: &str = include_str!("migrations/0007_task_reminder_message.sql");
+const MIGRATION_0008_SQL: &str = include_str!("migrations/0008_ai_hub.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -110,6 +111,9 @@ impl FaroDb {
             }
             if current_version < 7 {
                 tx.execute_batch(MIGRATION_0007_SQL)?;
+            }
+            if current_version < 8 {
+                tx.execute_batch(MIGRATION_0008_SQL)?;
             }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
@@ -390,7 +394,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "7");
+        assert_eq!(schema_version, "8");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -616,7 +620,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "7");
+        assert_eq!(ver, "8");
         for table in [
             "sync_field_clocks",
             "sync_paired_devices",
@@ -703,7 +707,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "7");
+        assert_eq!(ver, "8");
 
         let read_clock = |field: &str| -> (i64, String) {
             db.conn()
@@ -769,7 +773,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "7");
+        assert_eq!(ver, "8");
         let snooze_count: i64 = db
             .conn()
             .query_row(
@@ -838,7 +842,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "7");
+        assert_eq!(ver, "8");
 
         for table in ["wishes", "reward_ledger", "agent_memories", "brain_dump_queue"] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
@@ -910,6 +914,97 @@ mod tests {
         assert_eq!(postpone2, 2);
         assert_eq!(ice2, 1);
         assert_eq!(rem_msg2.as_deref(), Some("带好证件"));
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_v7_database_to_v8_preserving_brain_dumps_and_adding_ai_proposals() {
+        let dir = std::env::temp_dir().join(format!("faro-v7-upgrade-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("faro.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(BOOTSTRAP_META_SQL).unwrap();
+            conn.execute_batch(INIT_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0002_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0003_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0004_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0005_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0006_SQL).unwrap();
+            conn.execute_batch(MIGRATION_0007_SQL).unwrap();
+            let now = 1_700_000_000_000_i64;
+            conn.execute(
+                "INSERT INTO app_meta (key, value, created_at, updated_at, deleted_at)
+                 VALUES ('schema_version', '7', ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO brain_dump_queue (id, raw_text, source, status, result_task_ids_json, created_at, updated_at, deleted_at)
+                 VALUES ('d-pending', 'pending dump', 'quick_capture', 'pending', NULL, ?1, ?1, NULL),
+                        ('d-processed', 'processed dump', 'mcp', 'processed', '[\"t1\"]', ?1, ?1, NULL),
+                        ('d-dismissed', 'dismissed dump', 'quick_capture', 'dismissed', NULL, ?1, ?1, NULL)",
+                [now],
+            )
+            .unwrap();
+        }
+
+        let db = FaroDb::open(&db_path).unwrap();
+        let ver: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, "8");
+        assert!(db.table_exists("ai_proposals").unwrap());
+
+        let preserved: Vec<(String, String, String)> = {
+            let conn = db.conn();
+            let mut stmt = conn
+                .prepare("SELECT id, kind, status FROM brain_dump_queue ORDER BY id ASC")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            preserved,
+            vec![
+                ("d-dismissed".to_string(), "dump".to_string(), "dismissed".to_string()),
+                ("d-pending".to_string(), "dump".to_string(), "pending".to_string()),
+                ("d-processed".to_string(), "dump".to_string(), "processed".to_string()),
+            ]
+        );
+
+        let now = 1_700_000_001_000_i64;
+        for (id, status) in [
+            ("r-claimed", "claimed"),
+            ("r-done", "done"),
+            ("r-cancelled", "cancelled"),
+        ] {
+            db.conn()
+                .execute(
+                    "INSERT INTO brain_dump_queue (id, raw_text, source, kind, status, created_at, updated_at)
+                     VALUES (?1, 'req text', 'ai_hub', 'request', ?2, ?3, ?3)",
+                    params![id, status, now],
+                )
+                .unwrap();
+        }
+        drop(db);
+
+        // Re-opening is idempotent and keeps both dumps and requests intact.
+        let db2 = FaroDb::open(&db_path).unwrap();
+        let total: i64 = db2
+            .conn()
+            .query_row("SELECT COUNT(*) FROM brain_dump_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 6);
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }

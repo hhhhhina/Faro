@@ -2407,7 +2407,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_ver, "7");
+        assert_eq!(schema_ver, "8");
         assert_eq!(ThemeRepo::load_local_appearance(&db).unwrap(), local);
         let fire_count: i64 = db
             .conn()

@@ -676,7 +676,7 @@ fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome>
     // Strict app_meta whitelist: only theme_config and app_preferences may arrive over sync.
     // Device-local keys (local_appearance_config, device_reminder_settings, desktop_exe_path,
     // sync_webdav_config, device_reminder_policy, mcp_access_config, ai_provider_config,
-    // sync_vault_key, device_id) are always rejected.
+    // ai_write_policy, ai_last_seen, sync_vault_key, device_id) are always rejected.
     if op.entity_type == "app_meta" {
         let allowed = matches!(
             op.entity_id.as_str(),
@@ -2871,6 +2871,22 @@ mod tests {
                 9002,
             ),
             mk_op(
+                "op-block-ai-policy",
+                "dev-a",
+                "app_meta",
+                crate::ai_hub::AI_WRITE_POLICY_META_KEY,
+                json!({ "key": crate::ai_hub::AI_WRITE_POLICY_META_KEY, "value": "approve", "updated_at": 9004 }),
+                9004,
+            ),
+            mk_op(
+                "op-block-ai-last-seen",
+                "dev-a",
+                "app_meta",
+                crate::ai_hub::AI_LAST_SEEN_META_KEY,
+                json!({ "key": crate::ai_hub::AI_LAST_SEEN_META_KEY, "value": "{}", "updated_at": 9005 }),
+                9005,
+            ),
+            mk_op(
                 "op-block-mismatch",
                 "dev-a",
                 "app_meta",
@@ -2881,7 +2897,7 @@ mod tests {
         ];
         let rep2 = SyncEngine::apply_remote_ops(&db_b, &blocked_ops).unwrap();
         assert_eq!(rep2.applied, 0);
-        assert_eq!(rep2.rejected_ops, 4);
+        assert_eq!(rep2.rejected_ops, 6);
     }
 
     #[test]

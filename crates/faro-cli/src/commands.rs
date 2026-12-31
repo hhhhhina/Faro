@@ -61,6 +61,13 @@ pub enum OutputKind {
     HabitItem,
     HabitCheckin,
     TaskRestore,
+    AiStatus,
+    AiPolicy,
+    AiRequests,
+    AiRequestItem,
+    AiProposals,
+    AiProposalItem,
+    AiAcceptAll,
 }
 
 #[derive(Debug, Parser)]
@@ -314,6 +321,75 @@ pub enum Commands {
     Dump {
         #[command(subcommand)]
         command: DumpCommands,
+    },
+    /// Manage the local AI Hub (status, write policy, requests, proposals, approvals).
+    Ai {
+        #[command(subcommand)]
+        command: AiCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiCommands {
+    /// Show AI Hub status (write policy, last seen agent, pending counts, MCP tool count).
+    Status,
+    /// Get or set AI MCP write policy (auto | approve).
+    Policy {
+        /// Optional policy value: auto or approve.
+        policy: Option<String>,
+    },
+    /// List, add, or cancel AI Hub requests (defaults to `ls`).
+    Requests {
+        #[command(subcommand)]
+        command: Option<AiRequestsCommands>,
+    },
+    /// List AI Hub pending/decided proposals (defaults to `ls`).
+    Proposals {
+        #[command(subcommand)]
+        command: Option<AiProposalsCommands>,
+    },
+    /// Accept one pending proposal by ID or all pending proposals with --all.
+    #[command(group(ArgGroup::new("accept_target").required(true).args(["id", "all"])))]
+    Accept {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Reject a pending AI proposal by ID.
+    Reject { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiRequestsCommands {
+    /// List AI Hub requests (or brain dumps via --kind dump).
+    Ls {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Queue a new device-local AI Hub request.
+    Add {
+        text: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
+    /// Cancel a pending or claimed AI Hub request.
+    Cancel { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiProposalsCommands {
+    /// List AI proposals.
+    Ls {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 
@@ -1555,6 +1631,96 @@ pub fn build_command(cli: &Cli) -> Result<(IpcCommand, OutputKind), String> {
                     source_agent: source_agent.clone(),
                 },
                 OutputKind::DumpResolve,
+            )),
+        },
+        Commands::Ai { command } => match command {
+            AiCommands::Status => Ok((IpcCommand::AiStatus, OutputKind::AiStatus)),
+            AiCommands::Policy { policy } => match policy.as_deref() {
+                None => Ok((IpcCommand::AiPolicyGet, OutputKind::AiPolicy)),
+                Some(raw) => {
+                    let parsed = faro_core::AiWritePolicy::parse(raw)
+                        .map_err(|e| e.to_string())?;
+                    Ok((IpcCommand::AiPolicySet { policy: parsed }, OutputKind::AiPolicy))
+                }
+            },
+            AiCommands::Requests { command } => match command.as_ref() {
+                None => Ok((
+                    IpcCommand::AiRequestList {
+                        kind: Some(faro_core::AiRequestKind::Request),
+                        status: None,
+                        limit: Some(50),
+                    },
+                    OutputKind::AiRequests,
+                )),
+                Some(AiRequestsCommands::Ls {
+                    kind,
+                    status,
+                    limit,
+                }) => {
+                    let parsed_kind = kind
+                        .as_deref()
+                        .map(|s| faro_core::AiRequestKind::parse(s).map_err(|e| e.to_string()))
+                        .transpose()?;
+                    Ok((
+                        IpcCommand::AiRequestList {
+                            kind: parsed_kind.or(Some(faro_core::AiRequestKind::Request)),
+                            status: status.clone(),
+                            limit: Some(*limit),
+                        },
+                        OutputKind::AiRequests,
+                    ))
+                }
+                Some(AiRequestsCommands::Add { text, kind, source }) => {
+                    let parsed_kind = kind
+                        .as_deref()
+                        .map(|s| faro_core::AiRequestKind::parse(s).map_err(|e| e.to_string()))
+                        .transpose()?;
+                    Ok((
+                        IpcCommand::AiRequestAdd {
+                            text: text.clone(),
+                            kind: parsed_kind,
+                            source: Some(source.clone()),
+                            context_json: None,
+                        },
+                        OutputKind::AiRequestItem,
+                    ))
+                }
+                Some(AiRequestsCommands::Cancel { id }) => Ok((
+                    IpcCommand::AiRequestCancel { id: id.clone() },
+                    OutputKind::AiRequestItem,
+                )),
+            },
+            AiCommands::Proposals { command } => match command.as_ref() {
+                None => Ok((
+                    IpcCommand::AiProposalList {
+                        status: None,
+                        limit: Some(50),
+                    },
+                    OutputKind::AiProposals,
+                )),
+                Some(AiProposalsCommands::Ls { status, limit }) => Ok((
+                    IpcCommand::AiProposalList {
+                        status: status.clone(),
+                        limit: Some(*limit),
+                    },
+                    OutputKind::AiProposals,
+                )),
+            },
+            AiCommands::Accept { id, all } => {
+                if *all {
+                    Ok((IpcCommand::AiProposalAcceptAll, OutputKind::AiAcceptAll))
+                } else {
+                    Ok((
+                        IpcCommand::AiProposalAccept {
+                            id: id.clone().unwrap_or_default(),
+                        },
+                        OutputKind::AiProposalItem,
+                    ))
+                }
+            }
+            AiCommands::Reject { id } => Ok((
+                IpcCommand::AiProposalReject { id: id.clone() },
+                OutputKind::AiProposalItem,
             )),
         },
     }

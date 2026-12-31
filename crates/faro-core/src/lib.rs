@@ -1,3 +1,4 @@
+pub mod ai_hub;
 pub mod ai_provider;
 pub mod db;
 pub mod economy;
@@ -17,6 +18,11 @@ pub mod settings;
 pub mod sync;
 pub mod theme;
 
+pub use ai_hub::{
+    AiAcceptAllOutcome, AiHubRepo, AiHubStatus, AiLastSeen, AiProposal, AiProposalAcceptOutcome,
+    AiProposalStatus, AiRequest, AiRequestKind, AiRequestStatus, AiWritePolicy,
+    AI_LAST_SEEN_META_KEY, AI_WRITE_POLICY_META_KEY,
+};
 pub use ai_provider::{
     AiDumpCandidate, AiProviderConfig, AiProviderPreset, AiProviderPublicConfig, AiProviderRepo,
     AiScoutResult, AI_PROVIDER_CONFIG_META_KEY,
@@ -39,7 +45,7 @@ pub use ipc_protocol::{
 };
 pub use mcp::{
     handle_mcp_request, handle_mcp_request_with_meta, McpDispatchOutcome, McpHostOps,
-    NoopMcpHostOps,
+    NoopMcpHostOps, MCP_TOOL_COUNT,
 };
 pub use memory::{
     AgentMemory, BrainDumpItem, BrainDumpResolveResult, BrainDumpStatus, BriefTaskItem, FocusBrief,

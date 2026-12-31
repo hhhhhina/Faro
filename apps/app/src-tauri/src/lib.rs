@@ -60,9 +60,9 @@ impl ReminderWorkerState {
 }
 
 #[cfg(desktop)]
-struct DesktopMcpHostOps {
-    app_handle: tauri::AppHandle,
-    sounds_dir: PathBuf,
+pub(crate) struct DesktopMcpHostOps {
+    pub(crate) app_handle: tauri::AppHandle,
+    pub(crate) sounds_dir: PathBuf,
 }
 
 #[cfg(desktop)]
@@ -463,6 +463,16 @@ pub fn run() {
             commands::reminder_sound_import,
             commands::reminder_sound_read_data_url,
             commands::reminder_sound_clear,
+            commands::ai_hub_status_get,
+            commands::ai_write_policy_set,
+            commands::ai_request_create,
+            commands::ai_request_list,
+            commands::ai_request_cancel,
+            commands::ai_proposal_list,
+            commands::ai_proposal_accept,
+            commands::ai_proposal_accept_all,
+            commands::ai_proposal_reject,
+            commands::ai_activity_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Faro Tauri application");

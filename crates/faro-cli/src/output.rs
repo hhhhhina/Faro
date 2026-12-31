@@ -580,6 +580,67 @@ fn format_human(env: &CliEnvelope<Value>, kind: OutputKind) -> String {
             let title = data["task"]["title"].as_str().unwrap_or("");
             out.push_str(&format!("Restored task: {title} [{id}]\n"));
         }
+        OutputKind::AiStatus => {
+            let policy = data["write_policy"].as_str().unwrap_or("auto");
+            let tools = data["tool_count"].as_u64().unwrap_or(0);
+            let reqs = data["pending_requests"].as_u64().unwrap_or(0);
+            let props = data["pending_proposals"].as_u64().unwrap_or(0);
+            out.push_str(&format!(
+                "AI Hub: policy={policy}, tools={tools}, pending_requests={reqs}, pending_proposals={props}\n"
+            ));
+            if let Some(seen) = data.get("last_seen").and_then(Value::as_object) {
+                let agent = seen.get("agent_name").and_then(Value::as_str).unwrap_or("mcp");
+                let calls = seen.get("calls_today").and_then(Value::as_u64).unwrap_or(0);
+                out.push_str(&format!("  Last seen: {agent} (calls_today={calls})\n"));
+            }
+        }
+        OutputKind::AiPolicy => {
+            let policy = data["write_policy"].as_str().unwrap_or("auto");
+            out.push_str(&format!("AI write policy: {policy}\n"));
+        }
+        OutputKind::AiRequests => {
+            if let Some(items) = data.as_array() {
+                for item in items {
+                    let id = item["id"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("");
+                    let kind = item["kind"].as_str().unwrap_or("request");
+                    let text = item["text"].as_str().unwrap_or("");
+                    out.push_str(&format!("[{kind}/{status}] {text}  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::AiRequestItem => {
+            let id = data["id"].as_str().unwrap_or("");
+            let status = data["status"].as_str().unwrap_or("");
+            let text = data["text"].as_str().unwrap_or("");
+            out.push_str(&format!("AI request [{status}]: {text}  [{id}]\n"));
+        }
+        OutputKind::AiProposals => {
+            if let Some(items) = data.as_array() {
+                for item in items {
+                    let id = item["id"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("");
+                    let tool = item["tool"].as_str().unwrap_or("");
+                    let summary = item["summary"].as_str().unwrap_or("");
+                    out.push_str(&format!("[{status}] ({tool}) {summary}  [{id}]\n"));
+                }
+            }
+        }
+        OutputKind::AiProposalItem => {
+            let proposal = data.get("proposal").unwrap_or(data);
+            let id = proposal["id"].as_str().unwrap_or("");
+            let status = proposal["status"].as_str().unwrap_or("");
+            let summary = proposal["summary"].as_str().unwrap_or("");
+            out.push_str(&format!("AI proposal [{status}]: {summary}  [{id}]\n"));
+            if let Some(reason) = proposal["stale_reason"].as_str() {
+                out.push_str(&format!("  Reason: {reason}\n"));
+            }
+        }
+        OutputKind::AiAcceptAll => {
+            let accepted = data["accepted"].as_u64().unwrap_or(0);
+            let stale = data["stale"].as_u64().unwrap_or(0);
+            out.push_str(&format!("Accepted {accepted} proposal(s), marked {stale} stale.\n"));
+        }
     }
 
     for c in &env.conflicts {

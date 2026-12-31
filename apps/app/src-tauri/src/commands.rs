@@ -9,8 +9,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use faro_core::{
     compute_quadrant, export_full_backup_json, generate_random_hex, import_full_backup_json,
     import_ics as core_import_ics, import_ticktick_csv as core_import_ticktick_csv,
-    parse_quick_capture, preview_ics, preview_ticktick_csv, AgentMemory, AiDumpCandidate,
-    AiProviderPreset, AiProviderPublicConfig, AiProviderRepo, AiScoutResult, AppPreferences,
+    parse_quick_capture, preview_ics, preview_ticktick_csv, AgentMemory, AiAcceptAllOutcome,
+    AiDumpCandidate, AiHubRepo, AiHubStatus, AiProposal, AiProposalAcceptOutcome,
+    AiProviderPreset, AiProviderPublicConfig, AiProviderRepo, AiRequest, AiRequestKind,
+    AiScoutResult, AiWritePolicy, AppPreferences,
     BackupRestoreMode, BackupRestoreSummary, BatchUndoEntry, BrainDumpItem,
     BrainDumpResolveResult, BrainDumpStatus, CalendarRangeData, CreateHabitInput, CreateListInput,
     CreateTaskInput, CreateWishInput, DeviceRegistry, DeviceReminderPolicy,
@@ -682,6 +684,10 @@ fn resolve_tz_arg(tz: Option<String>) -> String {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(reminders::resolve_default_tz)
+}
+
+fn emit_local_data_changed(app: &AppHandle) {
+    let _ = app.emit("faro://data-changed", ());
 }
 
 fn emit_data_changed(app: &AppHandle) {
@@ -2544,6 +2550,188 @@ pub fn reminder_sound_clear(
     let saved = clear_custom_sound(&state.sounds_dir, &state.db)?;
     emit_local_reminder_settings_changed(&app);
     Ok(saved)
+}
+
+fn emit_ai_proposal_signals(
+    app: &AppHandle,
+    db: &Arc<FaroDb>,
+    mutated: bool,
+    appearance_changed: bool,
+    reminders_changed: bool,
+) {
+    if mutated {
+        emit_data_changed(app);
+    }
+    if appearance_changed {
+        let _ = app.emit("faro://widget-style-changed", ());
+        #[cfg(desktop)]
+        {
+            let app_for_backdrop = app.clone();
+            let db_for_backdrop = Arc::clone(db);
+            tauri::async_runtime::spawn(async move {
+                if let Some(win) =
+                    app_for_backdrop.get_webview_window(windows::MAIN_WINDOW_LABEL)
+                {
+                    windows::apply_main_backdrop_from_db(&win, &db_for_backdrop);
+                }
+            });
+        }
+        #[cfg(not(desktop))]
+        let _ = db;
+    }
+    if reminders_changed {
+        reminders::notify_worker(app);
+    }
+}
+
+#[tauri::command]
+pub fn ai_hub_status_get(state: State<'_, AppState>) -> Result<AiHubStatus, String> {
+    AiHubRepo::get_status(&state.db).map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn ai_write_policy_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    policy: AiWritePolicy,
+) -> Result<AiWritePolicy, String> {
+    let saved = AiHubRepo::set_write_policy(&state.db, policy).map_err(err_to_string)?;
+    emit_local_data_changed(&app);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn ai_request_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    kind: Option<AiRequestKind>,
+    context_json: Option<serde_json::Value>,
+) -> Result<AiRequest, String> {
+    let resolved_kind = kind.unwrap_or(AiRequestKind::Request);
+    let source = match resolved_kind {
+        AiRequestKind::Request => "ai_hub",
+        AiRequestKind::Dump => "quick_capture",
+    };
+    let req = AiHubRepo::create_request(&state.db, &text, resolved_kind, source, context_json)
+        .map_err(err_to_string)?;
+    if resolved_kind == AiRequestKind::Dump {
+        emit_data_changed(&app);
+    } else {
+        emit_local_data_changed(&app);
+    }
+    Ok(req)
+}
+
+#[tauri::command]
+pub fn ai_request_list(
+    state: State<'_, AppState>,
+    kind: Option<AiRequestKind>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AiRequest>, String> {
+    AiHubRepo::list_requests(&state.db, kind, status.as_deref(), limit.unwrap_or(50))
+        .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn ai_request_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AiRequest, String> {
+    let req = AiHubRepo::cancel_request(&state.db, &id).map_err(err_to_string)?;
+    emit_local_data_changed(&app);
+    Ok(req)
+}
+
+#[tauri::command]
+pub fn ai_proposal_list(
+    state: State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AiProposal>, String> {
+    AiHubRepo::list_proposals(&state.db, status.as_deref(), limit.unwrap_or(50))
+        .map_err(err_to_string)
+}
+
+#[tauri::command]
+pub fn ai_proposal_accept(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AiProposalAcceptOutcome, String> {
+    #[cfg(desktop)]
+    let host = crate::DesktopMcpHostOps {
+        app_handle: app.clone(),
+        sounds_dir: state.sounds_dir.clone(),
+    };
+    #[cfg(not(desktop))]
+    let host = faro_core::NoopMcpHostOps;
+
+    let outcome = AiHubRepo::accept_proposal(&state.db, &host, &id).map_err(err_to_string)?;
+    if outcome.applied {
+        emit_ai_proposal_signals(
+            &app,
+            &state.db,
+            outcome.mutated,
+            outcome.appearance_changed,
+            outcome.reminders_changed,
+        );
+    } else {
+        emit_local_data_changed(&app);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub fn ai_proposal_accept_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AiAcceptAllOutcome, String> {
+    #[cfg(desktop)]
+    let host = crate::DesktopMcpHostOps {
+        app_handle: app.clone(),
+        sounds_dir: state.sounds_dir.clone(),
+    };
+    #[cfg(not(desktop))]
+    let host = faro_core::NoopMcpHostOps;
+
+    let outcome = AiHubRepo::accept_all_proposals(&state.db, &host).map_err(err_to_string)?;
+    let any_mutated = outcome.outcomes.iter().any(|o| o.applied && o.mutated);
+    let any_appearance = outcome
+        .outcomes
+        .iter()
+        .any(|o| o.applied && o.appearance_changed);
+    let any_reminders = outcome
+        .outcomes
+        .iter()
+        .any(|o| o.applied && o.reminders_changed);
+    if any_mutated || any_appearance || any_reminders {
+        emit_ai_proposal_signals(&app, &state.db, any_mutated, any_appearance, any_reminders);
+    } else if !outcome.outcomes.is_empty() {
+        emit_local_data_changed(&app);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub fn ai_proposal_reject(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AiProposal, String> {
+    let prop = AiHubRepo::reject_proposal(&state.db, &id).map_err(err_to_string)?;
+    emit_local_data_changed(&app);
+    Ok(prop)
+}
+
+#[tauri::command]
+pub fn ai_activity_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<BatchUndoEntry>, String> {
+    AiHubRepo::list_ai_activity(&state.db, limit.unwrap_or(50)).map_err(err_to_string)
 }
 
 #[cfg(test)]
