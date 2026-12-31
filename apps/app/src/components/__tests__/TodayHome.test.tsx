@@ -731,4 +731,141 @@ describe("TodayHomeView — Cockpit & Adaptive Bubbles", () => {
       expect(useAppStore.getState().activeView.key).toBe("ai");
     });
   });
+
+  it("5. handles fast pointer drag, guarded pointer capture, pointercancel/lostPointerCapture, and Cockpit task floor", async () => {
+    const origElementsFromPoint = document.elementsFromPoint;
+    const origPointerEvent = (globalThis as { PointerEvent?: unknown }).PointerEvent;
+    const makePointerEvent = (
+      type: string,
+      opts: { pointerId: number; button?: number; clientX?: number; clientY?: number },
+    ) => {
+      const evt = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: opts.button ?? 0,
+        clientX: opts.clientX ?? 0,
+        clientY: opts.clientY ?? 0,
+      });
+      Object.defineProperty(evt, "pointerId", { value: opts.pointerId });
+      return evt;
+    };
+    try {
+      // First verify CockpitShell preserves task list height floor on <1100px stacked layout
+      render(<TodayHomeView />);
+      const cockpit = await screen.findByTestId("home-cockpit-shell");
+      const taskWrapper = screen.getByTestId("task-list-view").parentElement;
+      expect(taskWrapper?.className).toContain("min-h-[240px]");
+      const grid = cockpit.children[1];
+      expect(grid?.className).toContain("min-[1100px]:min-h-0");
+      expect(grid?.className.split(/\s+/)).not.toContain("min-h-0");
+
+      // Switch to Bubbles layout
+      fireEvent.click(
+        within(screen.getByTestId("home-layout-switch")).getByRole("radio", {
+          name: "泡泡板",
+        }),
+      );
+      await screen.findByTestId("home-bubbles-shell");
+
+      const focusCard = screen.getByTestId("bubble-card-focus");
+      const dateCard = screen.getByTestId("bubble-card-date");
+      const focusHandle = screen.getByTestId("bubble-drag-handle-focus");
+
+      // Simulate missing/throwing releasePointerCapture (e.g. WebView2/Android already released)
+      Object.defineProperty(focusHandle, "setPointerCapture", {
+        configurable: true,
+        value: vi.fn(() => {
+          throw new DOMException("No active pointer", "NotFoundError");
+        }),
+      });
+      Object.defineProperty(focusHandle, "hasPointerCapture", {
+        configurable: true,
+        value: vi.fn(() => true),
+      });
+      Object.defineProperty(focusHandle, "releasePointerCapture", {
+        configurable: true,
+        value: vi.fn(() => {
+          throw new DOMException("Already released", "NotFoundError");
+        }),
+      });
+      document.elementsFromPoint = vi.fn(() => [dateCard]);
+
+      // Fast synchronous pointerDown -> pointerMove -> pointerUp before intermediate React commit
+      mockApi.localAppearanceSave.mockClear();
+      act(() => {
+        focusHandle.dispatchEvent(
+          makePointerEvent("pointerdown", {
+            button: 0,
+            pointerId: 7,
+            clientX: 10,
+            clientY: 10,
+          }),
+        );
+        focusHandle.dispatchEvent(
+          makePointerEvent("pointermove", {
+            pointerId: 7,
+            clientX: 140,
+            clientY: 20,
+          }),
+        );
+        focusHandle.dispatchEvent(
+          makePointerEvent("pointerup", {
+            pointerId: 7,
+            clientX: 140,
+            clientY: 20,
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(mockApi.localAppearanceSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            home_bubble_order: ["tasks", "date", "focus", "ai", "habits", "rewards"],
+          }),
+        );
+      });
+      expect(focusCard.style.transform).toBe("");
+
+      // pointercancel ignores mismatched pointerId and clears on matching pointerId
+      fireEvent(
+        focusHandle,
+        makePointerEvent("pointerdown", { button: 0, pointerId: 11, clientX: 0, clientY: 0 }),
+      );
+      fireEvent(
+        focusHandle,
+        makePointerEvent("pointermove", { pointerId: 11, clientX: 40, clientY: 10 }),
+      );
+      expect(focusCard.style.transform).toContain("translate3d(40px, 10px, 0)");
+
+      fireEvent(focusHandle, makePointerEvent("pointercancel", { pointerId: 99 }));
+      expect(focusCard.style.transform).toContain("translate3d(40px, 10px, 0)");
+
+      fireEvent(focusHandle, makePointerEvent("pointercancel", { pointerId: 11 }));
+      expect(focusCard.style.transform).toBe("");
+
+      // lostpointercapture clears active drag cleanly (matching pointerId)
+      fireEvent(
+        focusHandle,
+        makePointerEvent("pointerdown", { button: 0, pointerId: 12, clientX: 5, clientY: 5 }),
+      );
+      fireEvent(
+        focusHandle,
+        makePointerEvent("pointermove", { pointerId: 12, clientX: 35, clientY: 25 }),
+      );
+      expect(focusCard.style.transform).toContain("translate3d(30px, 20px, 0)");
+
+      fireEvent(focusHandle, makePointerEvent("lostpointercapture", { pointerId: 99 }));
+      expect(focusCard.style.transform).toContain("translate3d(30px, 20px, 0)");
+
+      fireEvent(focusHandle, makePointerEvent("lostpointercapture", { pointerId: 12 }));
+      expect(focusCard.style.transform).toBe("");
+    } finally {
+      document.elementsFromPoint = origElementsFromPoint;
+      if (origPointerEvent === undefined) {
+        delete (globalThis as { PointerEvent?: unknown }).PointerEvent;
+      } else {
+        (globalThis as { PointerEvent?: unknown }).PointerEvent = origPointerEvent;
+      }
+    }
+  });
 });

@@ -54,11 +54,11 @@ export function CockpitShell({
         focusDurationSec={focusDurationSec}
       />
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 min-[1100px]:grid-cols-[minmax(0,1.45fr)_minmax(300px,1fr)]">
+      <div className="grid flex-1 grid-cols-1 gap-3 min-[1100px]:min-h-0 min-[1100px]:grid-cols-[minmax(0,1.45fr)_minmax(300px,1fr)]">
         {/* Left primary column: Focus Hero + main scrollable tasks */}
-        <div className="flex min-h-0 min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3 min-[1100px]:min-h-0">
           <FocusHeroWidget todayDate={todayDate} tasks={tasks} />
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">{tasksSlot}</div>
+          <div className="flex min-h-[240px] min-w-0 flex-1 flex-col">{tasksSlot}</div>
         </div>
 
         {/* Right secondary column: Date & timeline + adaptive secondary bubbles */}

@@ -210,7 +210,31 @@ export function BubblesShell({
   ]);
 
   const cardRefs = useRef<Partial<Record<HomeBubbleId, HTMLDivElement | null>>>({});
+  const dragRef = useRef<DragState | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+
+  function clearActiveDrag(pointerId?: number, id?: HomeBubbleId) {
+    const active = dragRef.current;
+    if (!active) return;
+    if (pointerId !== undefined && active.pointerId !== pointerId) return;
+    if (id !== undefined && active.id !== id) return;
+    dragRef.current = null;
+    setDragState(null);
+  }
+
+  function safeReleasePointerCapture(target: HTMLButtonElement, pointerId: number) {
+    try {
+      if (typeof target.hasPointerCapture === "function") {
+        if (target.hasPointerCapture(pointerId)) {
+          target.releasePointerCapture?.(pointerId);
+        }
+      } else {
+        target.releasePointerCapture?.(pointerId);
+      }
+    } catch {
+      // Ignore NotFoundError if capture was already released or unavailable.
+    }
+  }
 
   function persistOrder(nextOrder: HomeBubbleId[]) {
     if (
@@ -262,40 +286,49 @@ export function BubblesShell({
     id: HomeBubbleId,
   ) {
     if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    setDragState({
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Synthetic or cancelled pointers may fail capture; keep drag tracking active.
+    }
+    const next: DragState = {
       id,
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       dx: 0,
       dy: 0,
-    });
+    };
+    dragRef.current = next;
+    setDragState(next);
   }
 
   function handleHandlePointerMove(
     e: ReactPointerEvent<HTMLButtonElement>,
     id: HomeBubbleId,
   ) {
-    setDragState((prev) => {
-      if (!prev || prev.id !== id || prev.pointerId !== e.pointerId) return prev;
-      return {
-        ...prev,
-        dx: e.clientX - prev.startX,
-        dy: e.clientY - prev.startY,
-      };
-    });
+    const active = dragRef.current;
+    if (!active || active.id !== id || active.pointerId !== e.pointerId) return;
+    const next: DragState = {
+      ...active,
+      dx: e.clientX - active.startX,
+      dy: e.clientY - active.startY,
+    };
+    dragRef.current = next;
+    setDragState(next);
   }
 
   function handleHandlePointerUp(
     e: ReactPointerEvent<HTMLButtonElement>,
     id: HomeBubbleId,
   ) {
-    if (!dragState || dragState.id !== id || dragState.pointerId !== e.pointerId) {
+    const active = dragRef.current;
+    if (!active || active.id !== id || active.pointerId !== e.pointerId) {
       return;
     }
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
     const targetId = resolveDropTargetId(e.clientX, e.clientY, id);
+    dragRef.current = null;
     setDragState(null);
     if (targetId) {
       const targetIndex = order.indexOf(targetId);
@@ -303,6 +336,18 @@ export function BubblesShell({
         persistOrder(moveBubbleId(order, id, targetIndex));
       }
     }
+  }
+
+  function handleHandlePointerCancel(
+    e: ReactPointerEvent<HTMLButtonElement>,
+    id: HomeBubbleId,
+  ) {
+    const active = dragRef.current;
+    if (!active || active.id !== id || active.pointerId !== e.pointerId) {
+      return;
+    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    clearActiveDrag(e.pointerId, id);
   }
 
   function handleHandleKeyDown(
@@ -418,7 +463,8 @@ export function BubblesShell({
                   onPointerDown={(e) => handleHandlePointerDown(e, id)}
                   onPointerMove={(e) => handleHandlePointerMove(e, id)}
                   onPointerUp={(e) => handleHandlePointerUp(e, id)}
-                  onPointerCancel={() => setDragState(null)}
+                  onPointerCancel={(e) => handleHandlePointerCancel(e, id)}
+                  onLostPointerCapture={(e) => clearActiveDrag(e.pointerId, id)}
                   onKeyDown={(e) => handleHandleKeyDown(e, id)}
                   className="faro-transition inline-flex cursor-grab touch-none items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.6875rem] font-medium hover:bg-black/5 active:cursor-grabbing dark:hover:bg-white/10"
                   style={{ color: "var(--text-tertiary)" }}
