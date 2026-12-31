@@ -46,7 +46,11 @@ function downloadJsonFile(filename: string, raw: string): void {
   a.click();
   a.remove();
   if (typeof URL.revokeObjectURL === "function") {
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => {
+      if (typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(url);
+      }
+    }, 1000);
   }
 }
 
@@ -278,8 +282,8 @@ export function SettingsBackupTab() {
     try {
       const raw = await api.backupExportJson();
       const dateStamp = new Date().toISOString().slice(0, 10);
-      downloadJsonFile(`didalike-backup-${dateStamp}.json`, raw);
-      setBackupStatus(`已导出完整备份（didalike-backup-${dateStamp}.json）`);
+      downloadJsonFile(`faro-backup-${dateStamp}.json`, raw);
+      setBackupStatus(`已导出完整备份（faro-backup-${dateStamp}.json）`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

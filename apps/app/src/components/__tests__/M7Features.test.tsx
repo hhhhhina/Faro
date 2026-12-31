@@ -34,13 +34,43 @@ const mockApi = vi.hoisted(() => ({
   reminderSoundImport: vi.fn(),
   reminderSoundReadDataUrl: vi.fn(),
   reminderSoundClear: vi.fn(),
+  widgetListState: vi.fn(),
+  widgetToggle: vi.fn(),
+  widgetSetLocked: vi.fn(),
+  quickCaptureToggle: vi.fn(),
+  autostartGet: vi.fn(),
+  autostartSet: vi.fn(),
+  deviceReminderPolicyGet: vi.fn(),
+  deviceReminderPolicySet: vi.fn(),
+  reminderTest: vi.fn(),
+  reminderActiveAlert: vi.fn(),
+  reminderStartFocus: vi.fn(),
+  reminderStartIcebreaker: vi.fn(),
+  reminderSnooze: vi.fn(),
+  reminderDismiss: vi.fn(),
+  backupExportJson: vi.fn(),
+  backupImportJson: vi.fn(),
+  syncStatus: vi.fn(),
+  syncLanClientStatus: vi.fn(),
+  syncLanPairWithHost: vi.fn(),
+  syncLanSyncNow: vi.fn(),
+  syncLanUnpair: vi.fn(),
 }));
 
 const tauriInvokeMock = vi.hoisted(() => vi.fn());
+const mockCurrentWindow = vi.hoisted(() => ({
+  close: vi.fn(async () => {}),
+  hide: vi.fn(async () => {}),
+}));
 
 const eventListeners = vi.hoisted(() => ({
   dataChanged: [] as Array<() => void>,
   widgetStyleChanged: [] as Array<(kind: string) => void>,
+  strongAlert: [] as Array<(reminder: unknown) => void>,
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => mockCurrentWindow,
 }));
 
 vi.mock("@tauri-apps/api/core", async () => {
@@ -74,15 +104,26 @@ vi.mock("../../lib/api", async () => {
         );
       };
     }),
+    onStrongAlert: vi.fn(async (cb: (reminder: unknown) => void) => {
+      eventListeners.strongAlert.push(cb);
+      return () => {
+        eventListeners.strongAlert = eventListeners.strongAlert.filter((fn) => fn !== cb);
+      };
+    }),
   };
 });
 
 import { App } from "../../App";
 import { CalendarView } from "../calendar/CalendarView";
 import { DeskCalendarCard } from "../DeskCalendarCard";
+import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
+import { SettingsBackupTab } from "../SettingsBackupTab";
+import { SettingsDesktopTab } from "../SettingsDesktopTab";
+import { SettingsSyncTab } from "../SettingsSyncTab";
 import { TaskComposerCard } from "../TaskComposerCard";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
 import { QuickCaptureBar } from "../../widgets/QuickCaptureBar";
+import { StrongAlertWindow } from "../../widgets/StrongAlertWindow";
 import {
   createDayFlipVariants,
   createDayFoldShadowVariants,
@@ -106,6 +147,7 @@ import {
 import type {
   AppPreferences,
   DeviceReminderSettings,
+  DueReminder,
   ReminderSoundPreset,
 } from "../../lib/api";
 import { useAppStore } from "../../stores/appStore";
@@ -1870,5 +1912,554 @@ describe("M7 Task 8: TaskComposerCard, TaskDetailDrawer parity & interactive Qui
         is_all_day: true,
       }),
     );
+  });
+});
+
+describe("M7 Task 9: StrongAlertWindow, Personalization Settings UI & Faro Branding", () => {
+  const originalAudioContext = globalThis.AudioContext;
+  const originalAudio = globalThis.Audio;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    eventListeners.dataChanged = [];
+    eventListeners.widgetStyleChanged = [];
+    eventListeners.strongAlert = [];
+    delete window.DidaAndroidBridge;
+
+    mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
+    mockApi.tagsList.mockResolvedValue([]);
+    mockApi.tasksList.mockResolvedValue([]);
+    mockApi.taskGet.mockResolvedValue(null);
+    mockApi.eisenhowerList.mockResolvedValue([]);
+    mockApi.undoHistory.mockResolvedValue([]);
+    mockApi.themeGet.mockResolvedValue({ ...DEFAULT_THEME_CONFIG, color_mode: "light" });
+    mockApi.themeSave.mockImplementation(async (cfg) => cfg);
+    mockApi.localAppearanceGet.mockResolvedValue({ ...DEFAULT_LOCAL_APPEARANCE });
+    mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
+    mockApi.appPreferencesGet.mockResolvedValue({
+      ...DEFAULT_APP_PREFERENCES,
+      reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+    });
+    mockApi.appPreferencesSave.mockImplementation(async (prefs: AppPreferences) => ({
+      ...prefs,
+      reminder_snooze_presets: [...prefs.reminder_snooze_presets],
+    }));
+    mockApi.appPreferencesReset.mockResolvedValue({
+      ...DEFAULT_APP_PREFERENCES,
+      reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+    });
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+    });
+    mockApi.deviceReminderSettingsSave.mockImplementation(
+      async (settings: DeviceReminderSettings) => ({ ...settings }),
+    );
+    mockApi.deviceReminderSettingsReset.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+    });
+    mockApi.reminderSoundImport.mockImplementation(async (filename: string) => ({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      sound_preset: "custom",
+      custom_sound_file: filename,
+      custom_sound_name: filename,
+    }));
+    mockApi.reminderSoundReadDataUrl.mockResolvedValue("data:audio/mpeg;base64,SUQz");
+    mockApi.reminderSoundClear.mockResolvedValue({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      custom_sound_file: null,
+      custom_sound_name: null,
+    });
+    mockApi.widgetListState.mockResolvedValue([]);
+    mockApi.autostartGet.mockResolvedValue(false);
+    mockApi.deviceReminderPolicyGet.mockResolvedValue("all");
+    mockApi.deviceReminderPolicySet.mockImplementation(async (policy) => policy);
+    mockApi.reminderTest.mockResolvedValue(undefined);
+    mockApi.reminderActiveAlert.mockResolvedValue(null);
+    mockApi.reminderStartFocus.mockResolvedValue({
+      id: "sess-1",
+      task_id: "task-1",
+      title: "提醒任务",
+      mode: "countdown",
+      started_at: Date.now(),
+      ended_at: null,
+      duration_sec: null,
+      note: null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      deleted_at: null,
+    });
+    mockApi.reminderStartIcebreaker.mockResolvedValue({
+      active_session_id: "sess-ice-1",
+      task_id: "task-1",
+      title: "提醒任务",
+      mode: "countdown",
+      phase: "focus",
+      target_minutes: 3,
+      started_at_ms: Date.now(),
+      is_running: true,
+      updated_at_ms: Date.now(),
+    });
+    mockApi.reminderSnooze.mockResolvedValue(undefined);
+    mockApi.reminderDismiss.mockResolvedValue(undefined);
+    mockApi.backupExportJson.mockResolvedValue(JSON.stringify({ version: 1 }));
+    mockApi.syncStatus.mockResolvedValue({
+      device_id: "dev-android-01",
+      vault_fingerprint: "FP-1234",
+      latest_seq: 1,
+      lan: {
+        running: false,
+        port: 0,
+        host_addresses: [],
+        mdns_service: "_didalike._tcp.local.",
+        mdns_active: false,
+        connected_ws_devices: [],
+        active_pairing: null,
+      },
+      paired_devices: [],
+      webdav: {
+        enabled: false,
+        base_url: "",
+        username: "",
+        has_password: false,
+        remote_root: "/DidaLike/sync",
+        auto_sync_interval_sec: 300,
+        last_sync_at: null,
+        last_error: null,
+      },
+    });
+    mockApi.syncLanClientStatus.mockResolvedValue({
+      paired: false,
+      host_device_id: null,
+      host_addr: null,
+    });
+    mockApi.syncLanPairWithHost.mockResolvedValue({
+      paired: true,
+      host_device_id: "dev-win",
+      host_addr: "192.168.1.50:47821",
+      applied_ops: 0,
+    });
+
+    usePreferencesStore.setState({
+      preferences: {
+        ...DEFAULT_APP_PREFERENCES,
+        reminder_snooze_presets: [...DEFAULT_APP_PREFERENCES.reminder_snooze_presets],
+      },
+      reminderSettings: { ...DEFAULT_DEVICE_REMINDER_SETTINGS },
+      loaded: false,
+      saving: false,
+      error: null,
+    });
+    useThemeStore.setState({
+      theme: {
+        ...DEFAULT_THEME_CONFIG,
+        color_mode: "light",
+        visible_modules: { ...DEFAULT_THEME_CONFIG.visible_modules },
+      },
+      localAppearance: { ...DEFAULT_LOCAL_APPEARANCE },
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+    useAppStore.setState({
+      activeView: { key: "today" },
+      tasks: [],
+      folders: [],
+      lists: [],
+      tags: [],
+      eisenhowerItems: [],
+      undoHistory: [],
+      selectedTaskId: null,
+      selectedTaskFallback: null,
+      selectedTaskSubtasks: [],
+      undoDrawerOpen: false,
+      settingsDrawerOpen: false,
+      dataVersion: 0,
+      todayDate: "2026-12-30",
+      timezone: "Asia/Shanghai",
+      loading: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    delete window.DidaAndroidBridge;
+    if (originalAudioContext === undefined) {
+      delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    } else {
+      globalThis.AudioContext = originalAudioContext;
+    }
+    if (originalAudio === undefined) {
+      delete (globalThis as { Audio?: unknown }).Audio;
+    } else {
+      globalThis.Audio = originalAudio;
+    }
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: originalCreateObjectURL,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      value: originalRevokeObjectURL,
+    });
+  });
+
+  it("StrongAlertWindow renders custom rendered_title/rendered_body, dynamic snooze presets, default focus/icebreaker minutes, soft auto-close countdown (pauses on hover), and plays configured sound preset", async () => {
+    const fake = createFakeAudioContext();
+    (globalThis as { AudioContext?: unknown }).AudioContext = fake.AudioContextCtor;
+
+    const customPrefs: AppPreferences = {
+      ...DEFAULT_APP_PREFERENCES,
+      default_focus_minutes: 45,
+      default_icebreaker_minutes: 3,
+      reminder_snooze_presets: [5, 15, 45],
+      reminder_auto_escalate_on_snooze: false,
+    };
+    const customReminder: DeviceReminderSettings = {
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      sound_preset: "marimba",
+      sound_volume: 0.65,
+      windows_soft_popup_auto_close_sec: 10,
+    };
+    mockApi.appPreferencesGet.mockResolvedValueOnce(customPrefs);
+    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce(customReminder);
+
+    const alert: DueReminder = {
+      fire_key: "fire-m7-soft-1",
+      task_id: "task-m7-1",
+      occurrence_key: "2026-12-30",
+      reminder_id: "rem-m7-1",
+      title: "原始标题",
+      rendered_title: "Faro 提醒 · 写周报",
+      rendered_body: "先列三条关键结果",
+      mode: "soft",
+      fire_at_ms: 1767072000000,
+      start_at: 1767072000000,
+      start_date: "2026-12-30",
+      is_all_day: false,
+      snooze_count: 0,
+      escalated_strong: false,
+    };
+    mockApi.reminderActiveAlert.mockResolvedValueOnce(alert);
+
+    vi.useFakeTimers();
+    render(<StrongAlertWindow />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Faro 提醒 · 写周报")).toBeTruthy();
+    expect(screen.getByText("先列三条关键结果")).toBeTruthy();
+    expect(screen.queryByText("原始标题")).toBeNull();
+    expect(screen.getByRole("button", { name: "开始专注（45 分钟）" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "先试 3 分钟破冰" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "5 分钟" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "15 分钟" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "45 分钟" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "10 分钟" })).toBeNull();
+    expect(screen.queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
+
+    // Configured marimba preset played via Web Audio
+    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
+    expect(fake.oscillators.some((osc) => osc.type === "triangle")).toBe(true);
+
+    // Auto-close progress bar runs & pauses on hover
+    const bar = screen.getByTestId("soft-auto-close-bar");
+    const root = screen.getByTestId("strong-alert-window");
+    const initialProgress = Number(bar.getAttribute("aria-valuenow"));
+    expect(initialProgress).toBe(100);
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    const after3s = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
+    expect(after3s).toBeLessThan(initialProgress);
+
+    // Hover pauses countdown
+    fireEvent.mouseEnter(root);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    const afterHover = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
+    expect(afterHover).toBe(after3s);
+
+    // Leaving resumes countdown
+    fireEvent.mouseLeave(root);
+    act(() => {
+      vi.advanceTimersByTime(7500);
+    });
+    expect(mockApi.taskComplete).not.toHaveBeenCalled();
+
+    // Verify start focus sends configured 45 minutes
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "开始专注（45 分钟）" }));
+    await waitFor(() => {
+      expect(mockApi.reminderStartFocus).toHaveBeenCalledWith(
+        "fire-m7-soft-1",
+        "task-m7-1",
+        "2026-12-30",
+        "rem-m7-1",
+        "原始标题",
+        45,
+      );
+    });
+    expect(fake.ctx.close).toHaveBeenCalled();
+  });
+
+  it("SettingsAppearanceModal exposes animation_level (smooth/vivid/minimal) and desk_calendar_mode (day/month) controls", async () => {
+    useAppStore.setState({ settingsDrawerOpen: true });
+    render(<SettingsAppearanceModal />);
+
+    await waitFor(() => {
+      expect(mockApi.appPreferencesGet).toHaveBeenCalledTimes(1);
+    });
+
+    // Tab labels updated to M7 naming
+    expect(screen.getByRole("tab", { name: /外观与动效/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /提醒与个性化/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /数据与同步/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /AI 与记忆/ })).toBeTruthy();
+
+    // Animation level radiogroup
+    const animGroup = screen.getByRole("radiogroup", { name: "动画强度" });
+    fireEvent.click(within(animGroup).getByRole("radio", { name: /炫酷景深/ }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ animation_level: "vivid" }),
+      );
+    });
+    fireEvent.click(within(animGroup).getByRole("radio", { name: /极简轻动效/ }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ animation_level: "minimal" }),
+      );
+    });
+
+    // Desk calendar mode radiogroup
+    const deskGroup = screen.getByRole("radiogroup", { name: "主页日历形态" });
+    fireEvent.click(within(deskGroup).getByRole("radio", { name: /小数字（一页一月）/ }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ desk_calendar_mode: "month" }),
+      );
+    });
+
+    // Default calendar view + lunar toggle
+    const calGroup = screen.getByRole("radiogroup", { name: "日历默认视图" });
+    fireEvent.click(within(calGroup).getByRole("radio", { name: "月" }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ calendar_default_mode: "month" }),
+      );
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "默认显示农历" }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ calendar_show_lunar: false }),
+      );
+    });
+  });
+
+  it("SettingsDesktopTab exposes Windows popup/Toast switches, no-focus-steal, soft auto-close, sound preset + local audio upload + volume + preview, reminder template editor with live preview, snooze/focus/task defaults, and on Android exposes dual local-alarm / system-calendar switches + calendar account picker", async () => {
+    const fake = createFakeAudioContext();
+    (globalThis as { AudioContext?: unknown }).AudioContext = fake.AudioContextCtor;
+
+    // --- Desktop Mode ---
+    const { unmount } = render(<SettingsDesktopTab />);
+    await waitFor(() => {
+      expect(mockApi.appPreferencesGet).toHaveBeenCalled();
+      expect(mockApi.deviceReminderSettingsGet).toHaveBeenCalled();
+    });
+
+    // Windows popup / Toast / no-focus-steal / auto-close
+    fireEvent.click(screen.getByRole("switch", { name: "Windows 右下角交互卡片" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ windows_popup_enabled: false }),
+      );
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "Windows 系统通知（Toast）" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ windows_system_toast_enabled: false }),
+      );
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "弹出时不抢夺前台焦点" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ windows_popup_steal_focus: true }),
+      );
+    });
+    fireEvent.change(screen.getByLabelText("轻提醒自动收起"), { target: { value: "15" } });
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ windows_soft_popup_auto_close_sec: 15 }),
+      );
+    });
+
+    // Sound preset, volume, preview, 5MB rejection, and custom upload
+    fireEvent.change(screen.getByLabelText("轻提醒提示音"), { target: { value: "zen_bowl" } });
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ sound_preset: "zen_bowl" }),
+      );
+    });
+    fireEvent.change(screen.getByLabelText("提醒音量"), { target: { value: "0.5" } });
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ sound_volume: 0.5 }),
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "试听轻提醒提示音" }));
+    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
+
+    const fileInput = screen.getByTestId("custom-sound-file-input");
+    const bigFile = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "huge.mp3", {
+      type: "audio/mpeg",
+    });
+    fireEvent.change(fileInput, { target: { files: [bigFile] } });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("5 MB");
+    });
+    expect(mockApi.reminderSoundImport).not.toHaveBeenCalled();
+
+    const smallFile = new File([new Uint8Array([0x49, 0x44, 0x33])], "ding.mp3", {
+      type: "audio/mpeg",
+    });
+    fireEvent.change(fileInput, { target: { files: [smallFile] } });
+    await waitFor(() => {
+      expect(mockApi.reminderSoundImport).toHaveBeenCalledWith("ding.mp3", expect.any(String));
+      expect(screen.getByText("ding.mp3")).toBeTruthy();
+    });
+
+    // Reminder template editor & live preview
+    const titleTpl = screen.getByLabelText("提醒标题模板");
+    fireEvent.change(titleTpl, { target: { value: "[{{优先级}}] {{任务名}}" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("reminder-template-preview").textContent).toContain(
+        "[高] 提交季度总结",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "插入 {{第0步}}" }));
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reminder_title_template: expect.stringContaining("{{第0步}}"),
+        }),
+      );
+    });
+
+    // Snooze presets & focus defaults
+    fireEvent.change(screen.getByLabelText("稍后提醒预设"), { target: { value: "5, 15, 30" } });
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ reminder_snooze_presets: [5, 15, 30] }),
+      );
+    });
+    fireEvent.change(screen.getByLabelText("默认专注时长"), { target: { value: "40" } });
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ default_focus_minutes: 40 }),
+      );
+    });
+    fireEvent.change(screen.getByLabelText("默认优先级"), { target: { value: "high" } });
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ default_task_priority: "high" }),
+      );
+    });
+
+    unmount();
+
+    // --- Android Mode ---
+    const bridge = makeBridge();
+    window.DidaAndroidBridge = bridge;
+    mockApi.deviceReminderSettingsSave.mockClear();
+
+    render(<SettingsDesktopTab />);
+    expect(await screen.findByTestId("hyperos-item-calendar")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Faro 本地闹钟与通知" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ android_local_alarm_enabled: false }),
+      );
+      expect(bridge.rescheduleAlarms).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ android_calendar_sync_enabled: true }),
+      );
+      expect(bridge.triggerCalendarSync).toHaveBeenCalled();
+    });
+
+    const calSelect = screen.getByLabelText("选择同步目标系统日历");
+    expect(calSelect.textContent).toContain("小米日历");
+    expect(calSelect.textContent).toContain("工作日程");
+    fireEvent.change(calSelect, { target: { value: "9" } });
+    await waitFor(() => {
+      expect(mockApi.deviceReminderSettingsSave).toHaveBeenCalledWith(
+        expect.objectContaining({ android_calendar_id: 9 }),
+      );
+    });
+  });
+
+  it("SettingsBackupTab exports faro-backup-YYYY-MM-DD.json and SettingsSyncTab parses both faro://pair and legacy didalike://pair", async () => {
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:faro-backup"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      const { unmount } = render(<SettingsBackupTab />);
+      fireEvent.click(screen.getByRole("button", { name: /导出完整备份/ }));
+      await waitFor(() => {
+        expect(mockApi.backupExportJson).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("json-backup-section").textContent).toMatch(
+          /faro-backup-\d{4}-\d{2}-\d{2}\.json/,
+        );
+      });
+      expect(screen.getByTestId("json-backup-section").textContent).not.toContain(
+        "didalike-backup",
+      );
+      unmount();
+
+      // Android LAN pairing input accepts both faro://pair and legacy didalike://pair
+      window.DidaAndroidBridge = makeBridge();
+      render(<SettingsSyncTab />);
+      const qrInput = (await screen.findByLabelText("粘贴配对二维码内容")) as HTMLInputElement;
+      expect(qrInput.placeholder).toContain("faro://pair");
+
+      fireEvent.change(qrInput, {
+        target: { value: "faro://pair?host=192.168.1.88&port=47821&code=123456" },
+      });
+      expect((screen.getByLabelText("主机地址") as HTMLInputElement).value).toBe(
+        "192.168.1.88:47821",
+      );
+      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("123456");
+
+      fireEvent.change(qrInput, {
+        target: { value: "didalike://pair?host=10.0.0.9&port=19456&code=654321" },
+      });
+      expect((screen.getByLabelText("主机地址") as HTMLInputElement).value).toBe(
+        "10.0.0.9:19456",
+      );
+      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("654321");
+    } finally {
+      clickSpy.mockRestore();
+    }
   });
 });

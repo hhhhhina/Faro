@@ -1053,7 +1053,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(readout.textContent).toContain("20 分钟");
   });
 
-  it("SettingsAppearanceModal switches to 桌面与提醒 tab showing only Pomodoro capsule, reminder policy, autostart, and reminder tests", async () => {
+  it("SettingsAppearanceModal switches to 提醒与个性化 tab showing Pomodoro capsule, reminder policy, autostart, and reminder tests", async () => {
     mockApi.widgetListState.mockResolvedValue([
       {
         kind: "capsule",
@@ -1079,8 +1079,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(screen.getByText("明暗模式")).toBeTruthy();
     expect(screen.queryByText("精选预设")).toBeNull();
 
-    // Switch to 桌面与提醒 tab
-    fireEvent.click(screen.getByRole("tab", { name: /桌面与提醒/ }));
+    // Switch to 提醒与个性化 tab
+    fireEvent.click(screen.getByRole("tab", { name: /提醒与个性化/ }));
 
     await waitFor(() => {
       expect(mockApi.widgetListState).toHaveBeenCalledTimes(1);
@@ -1292,10 +1292,10 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       fireEvent.click(within(backupSection).getByRole("button", { name: /导出完整备份/ }));
       await waitFor(() => {
         expect(mockApi.backupExportJson).toHaveBeenCalledTimes(1);
-        expect(backupSection.textContent).toContain("已导出完整备份");
+        expect(backupSection.textContent).toMatch(/已导出完整备份（faro-backup-\d{4}-\d{2}-\d{2}\.json）/);
       });
 
-      const backupFile = new File([backupContent], "didalike-backup.json", {
+      const backupFile = new File([backupContent], "faro-backup.json", {
         type: "application/json",
       });
       fireEvent.change(within(backupSection).getByLabelText("选择备份 JSON 文件"), {
@@ -1303,7 +1303,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       });
 
       await waitFor(() => {
-        expect(backupSection.textContent).toContain("didalike-backup.json");
+        expect(backupSection.textContent).toContain("faro-backup.json");
       });
 
       mockApi.themeGet.mockClear();

@@ -855,4 +855,46 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
       expect(webdavSection.textContent).toContain("上次错误：WebDAV 401 Unauthorized");
     });
   });
+
+  it("SettingsSyncTab Android pairing input accepts both faro://pair and legacy didalike://pair", async () => {
+    const originalBridge = window.DidaAndroidBridge;
+    window.DidaAndroidBridge = {
+      getPermissionStatus: vi.fn(() => JSON.stringify({ platform: "android" })),
+      openHyperOsSetting: vi.fn(() => true),
+      rescheduleAlarms: vi.fn(() => true),
+      triggerTestAlarm: vi.fn(() => true),
+      consumePendingView: vi.fn(() => ""),
+    };
+    const origClientStatus = (mockApi as Record<string, unknown>).syncLanClientStatus;
+    (mockApi as Record<string, unknown>).syncLanClientStatus = vi.fn(async () => ({
+      paired: false,
+      host_device_id: null,
+      host_addr: null,
+    }));
+
+    try {
+      render(<SettingsSyncTab />);
+      const qrInput = (await screen.findByLabelText("粘贴配对二维码内容")) as HTMLInputElement;
+      expect(qrInput.placeholder).toContain("faro://pair");
+
+      fireEvent.change(qrInput, {
+        target: { value: "faro://pair?host=192.168.1.99:47821&code=246810" },
+      });
+      expect((screen.getByLabelText("主机地址") as HTMLInputElement).value).toBe(
+        "192.168.1.99:47821",
+      );
+      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("246810");
+
+      fireEvent.change(qrInput, {
+        target: { value: "didalike://pair?host=192.168.1.24:19456&code=482913" },
+      });
+      expect((screen.getByLabelText("主机地址") as HTMLInputElement).value).toBe(
+        "192.168.1.24:19456",
+      );
+      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("482913");
+    } finally {
+      window.DidaAndroidBridge = originalBridge;
+      (mockApi as Record<string, unknown>).syncLanClientStatus = origClientStatus;
+    }
+  });
 });

@@ -42,9 +42,9 @@ function parsePairingPayload(raw: string): {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.startsWith("didalike://")) {
+  if (trimmed.startsWith("faro://") || trimmed.startsWith("didalike://")) {
     try {
-      const normalized = trimmed.replace(/^didalike:\/\//i, "https://");
+      const normalized = trimmed.replace(/^(?:faro|didalike):\/\//i, "https://");
       const url = new URL(normalized);
       const host = url.searchParams.get("host")?.trim();
       const port = url.searchParams.get("port")?.trim();
@@ -841,7 +841,7 @@ export function SettingsSyncTab() {
                     aria-label="粘贴配对二维码内容"
                     value={lanQrDraft}
                     onChange={(e) => handleQrPayloadChange(e.target.value)}
-                    placeholder="粘贴 didalike://pair?... 或 JSON 自动填入地址与 6 位码"
+                    placeholder="粘贴 faro://pair?... 或 JSON 自动填入地址与 6 位码"
                     className="control-surface w-full px-3 py-1.5 font-mono text-xs"
                   />
                 </label>

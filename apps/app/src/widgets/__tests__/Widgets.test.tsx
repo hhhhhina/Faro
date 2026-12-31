@@ -457,14 +457,20 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       createGain = () => ({
         gain: {
           setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
           exponentialRampToValueAtTime: vi.fn(),
         },
         connect: vi.fn(),
+        disconnect: vi.fn(),
       });
       createOscillator = () => ({
         type: "sine",
-        frequency: { setValueAtTime: vi.fn() },
+        frequency: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
         connect: vi.fn(),
+        disconnect: vi.fn(),
         start: (t: number) => oscStarts.push(t),
         stop: vi.fn(),
       });
@@ -514,9 +520,11 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       expect(await screen.findByText("提交季度总结报告")).toBeTruthy();
       expect(screen.getByText("强提醒")).toBeTruthy();
       expect(screen.getByText("二次提醒 · 已自动升级强提醒")).toBeTruthy();
-      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 3500);
+      await waitFor(() => {
+        expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 3500);
+      });
 
-      fireEvent.click(screen.getByRole("button", { name: "开始专注" }));
+      fireEvent.click(screen.getByRole("button", { name: /开始专注/ }));
       await waitFor(() => {
         expect(mockApi.reminderStartFocus).toHaveBeenCalledWith(
           "fire-esc-1",

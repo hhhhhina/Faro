@@ -659,7 +659,7 @@ export function SettingsAiMemoryTab() {
               BYOA MCP 本地/局域网网关
             </h4>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              零 Node 依赖纯 Rust 网关 · 只读 / 读写两档 Token（仅存本机，所有外部写入可一键撤销）
+              零 Node 依赖纯 Rust 网关 · 39 个全量控制工具（覆盖全部非密钥设置与任务/日历/习惯/心愿 CRUD，所有写入可一键撤销）
             </p>
           </div>
 
