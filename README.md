@@ -9,9 +9,9 @@
 ## 核心特性
 
 ### 1. 极致轻量化 & 后台静默零负担
-- **Windows 桌面端**：[FaroApp.exe](apps/app/src-tauri) 完整 M1–M7 发行版仅 **9.70 MB**，CLI [faro.exe](crates/dida-cli) / [dida.exe](crates/dida-cli) 仅 **5.84 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`）。
+- **Windows 桌面端**：[FaroApp.exe](apps/app/src-tauri) 完整 M1–M7 发行版仅 **9.70 MB**，CLI [faro.exe](crates/dida-cli) 仅 **5.84 MB**（`opt-level = "z"` + `lto = "thin"` + `strip = true`；另提供功能完全相同的历史兼容别名 `dida.exe`）。
 - **开机静默 0 WebView2 & 关闭即释放**：支持 `FaroApp.exe --silent`（开机自启默认写入 `HKCU\...\Run\Faro` 并自动清理旧 `DidaLike` 项），启动第 0 秒即不创建浏览器进程，实测仅占 **Private 4.12 MB / 工作集 5.55 MB**（0 个 WebView2 子进程）；正常打开后点击 `×` 进托盘也会彻底销毁 WebView2（0 进程 / 0 MB），同时保持提醒调度、每日自动滚动本地备份（保留 7 份）与 **`POST /mcp` 毫秒级响应**。
-- **小米澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 仅 **12.997 MiB**（13,628,552 B，稳控 ≤ 13 MiB 红线）— 严格单 `arm64-v8a` 单 `.so` 合并链接（**22 个 JNI 接口**零重复 SQLite）、纯原生 `AppWidgetProvider` + `RemoteViews` 桌面小组件、`CalendarContract` 系统日历同步与全新 **Faro · 澄屿** 自适应图标，零 Compose / 零 Glance / 零 FCM / 零 Google Play Services。
+- **小米澎湃 OS 4 Android 端**：完整 v2 签名发布 APK 约 **13.0 MB**（13,628,552 B）— 严格单 `arm64-v8a` 单 `.so` 合并链接（**22 个 JNI 接口**零重复 SQLite）、纯原生 `AppWidgetProvider` + `RemoteViews` 桌面小组件、`CalendarContract` 系统日历同步与全新 **Faro · 澄屿** 自适应图标，零 Compose / 零 Glance / 零 FCM / 零 Google Play Services。
 
 ### 2. Cloudy 液态玻璃、双形态主页日历 & 流体 GPU 动效
 - Windows 原生 Mica / Acrylic 透底叠加光学折射**液态玻璃 / 柔和毛玻璃**双材质、4 档零离屏模糊纯 CSS 氛围背景（**丝绸流光 / 极光纱幕 / 静谧点阵 / 极简纯色**）、三态可折叠/悬浮胶囊侧边栏、左栏 4 项分组设置中心（`外观与动效 / 提醒与个性化 / 数据与同步 / AI 与记忆`，固定像素控件框防字号抖动）。
@@ -20,16 +20,16 @@
 
 ### 3. M5 — 抗拖延破冰引擎 & 克制刷子感（Looter-Lite）双轨心愿经济
 - **提醒弹窗三入口**：到点弹窗支持「开始专注」「**先试 5 分钟破冰**」（Windows 弹出精简番茄悬浮胶囊，Android 直达专注页）与 `10 / 20 / 30 / 60` 分钟稍后提醒（**二次自动升级强提醒**）。
-- **Cloudy 单步隧道 & 4 选 1 零愧疚诊断**：`L2 精英 / L3 Boss` 任务一键进入单步隧道（破盾第 0 步 + 预备草稿 + 5 分钟破冰）；跨日拖延 $\ge 2$ 天自动浮现 4 选 1 温和出路（拆成小步 / 移等待区 / 换 2 分钟机械步 / 进冷宫，放弃零扣分）。
+- **Cloudy 单步隧道 & 4 选 1 零愧疚诊断**：`L2 精英 / L3 Boss` 任务一键进入单步隧道（破盾第 0 步 + 预备草稿 + 5 分钟破冰）；跨日拖延 ≥ 2 天自动浮现 4 选 1 温和出路（拆成小步 / 移等待区 / 换 2 分钟机械步 / 进冷宫，放弃零扣分）。
 - **Append-Only 双轨心愿账本**：自由消费池（`T1 / T2` 日常小奖）与不可撤销梦想值（每次得分同步镜像 `+30%` 至锁定 `T3` 终极梦想，花小奖绝不拖慢大梦想）；离线双端并发记账绝不互相覆盖。
-- **克制软护栏（有约束但不劝退）**：WIP 开坑 $> 3$ 时起步奖半额暂存「待解锁战利品袋」（收尾任意旧坑立刻全额释放）；极短 `L1` 任务第 6 条起柔和递减至 50% 软保底（永不归零）；顺手连击光环（`+10% / +20%`）与三档稀有度掉落（普通 / 精良 +30% / 史诗 +80% + 双倍梦想镜像）。
+- **克制软护栏（有约束但不劝退）**：WIP 开坑 > 3 时起步奖半额暂存「待解锁战利品袋」（收尾任意旧坑立刻全额释放）；极短 `L1` 任务第 6 条起柔和递减至 50% 软保底（永不归零）；顺手连击光环（`+10% / +20%`）与三档稀有度掉落（普通 / 精良 +30% / 史诗 +80% + 双倍梦想镜像）。
 
 ### 4. M6–M7 — 39 工具全量 BYOA MCP、`faro` CLI & 记忆灯塔
 - **纯 Rust 内置 MCP 中枢（零 Node 依赖，`serverInfo.name = "faro-mcp"`）**：
   - `faro mcp`（`stdio`）：宿主在线时自动通过 `ipc.json` 代理至 `POST /mcp` 实现桌面端秒级热刷新，离线无缝回退直连 SQLite；
   - 宿主 `POST /mcp`（Streamable HTTP）：挂载在 4.12 MB 静默常驻 Rust 宿主本地鉴权服务上，严格区分「只读 / 读写」两档本机令牌，屏蔽一切明文密钥与 `ai_provider` 篡改；
   - 暴露 **39 个强类型 MCP 工具（`13 Read + 26 ReadWrite`）**：覆盖全局设置读写重置（外观、本机外观、个性化偏好、提醒策略、开机自启，全部自动触发 UI 热刷新与提醒重排并写入撤销历史）、任务/清单/习惯/心愿/日历/专注统计/记忆/倾倒盒完整 CRUD 与批量规划；
-  - 核心 **`get_focus_brief`** 仅返回 **$\le 200$ 字记忆蒸馏摘要** + 今日卡壳清单 + 异步倾倒盒，配合 **`attach_prep_draft`** 提前写好第 0 步与前 30% 草稿；配套 `faro settings` / `lists` / `habits` / `task restore` 等完整 CLI 命令（见 [skills/faro-agent/SKILL.md](skills/faro-agent/SKILL.md)）。
+  - 核心 **`get_focus_brief`** 仅返回 **≤ 200 字记忆蒸馏摘要** + 今日卡壳清单 + 异步倾倒盒，配合 **`attach_prep_draft`** 提前写好第 0 步与前 30% 草稿；配套 `faro settings` / `lists` / `habits` / `task restore` 等完整 CLI 命令（见 [skills/faro-agent/SKILL.md](skills/faro-agent/SKILL.md)）。
 - **可选单点 AI（默认完全关闭，0 聊天框 bloat）**：填写自带国内兼容 OpenAI Key（DeepSeek / 硅基流动）或本地 Ollama（`127.0.0.1:11434/v1`）后，可在任务卡原地「**AI 侦察破盾**」及倾倒盒「**一键整理入库**」（离线未配时内置启发式/中文 NLP 兜底）。
 
 ### 5. M7 — 右下角无打扰提醒、自定义音效、Android 系统日历同步与全细节快添
@@ -92,7 +92,7 @@ cargo build --release -p dida-cli --offline
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts/build-android-apk.ps1"
-# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~12.997 MiB)
+# 输出：apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk (~13.0 MB)
 ```
 
 ---
