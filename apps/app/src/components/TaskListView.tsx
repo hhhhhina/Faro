@@ -243,7 +243,11 @@ function countSubtasks(node: TaskTreeNode): { done: number; total: number } {
   return { done, total };
 }
 
-export function TaskListView() {
+export interface TaskListViewProps {
+  embedded?: boolean;
+}
+
+export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
   const activeView = useAppStore((s) => s.activeView);
   const tasks = useAppStore((s) => s.tasks);
   const lists = useAppStore((s) => s.lists);
@@ -812,10 +816,15 @@ export function TaskListView() {
   return (
     <section
       data-testid="task-list-view"
-      className="flex h-full min-w-0 flex-1 flex-col gap-3 overflow-hidden"
-      style={{ padding: "var(--density-pad)" }}
+      className={
+        embedded
+          ? "flex min-h-0 min-w-0 flex-1 flex-col gap-2.5"
+          : "flex h-full min-w-0 flex-1 flex-col gap-3 overflow-hidden"
+      }
+      style={embedded ? undefined : { padding: "var(--density-pad)" }}
     >
       {/* Compact Header + Scope Switcher + Filter Popovers + List/Matrix Toggle */}
+      {!embedded && (
       <header className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <div>
@@ -1199,15 +1208,16 @@ export function TaskListView() {
           </span>
         </div>
       </header>
+      )}
 
-      {displayMode === "matrix" ? (
+      {!embedded && displayMode === "matrix" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <EisenhowerView />
         </div>
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* Cloudy desk calendar card on Today scope */}
-          {scope.kind === "today" && (
+          {!embedded && scope.kind === "today" && (
             <DeskCalendarCard
               todayDate={todayDate}
               completedCount={completedTodayCount}

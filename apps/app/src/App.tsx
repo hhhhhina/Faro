@@ -46,7 +46,7 @@ import {
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
 import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
 import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
-import { TaskListView } from "./components/TaskListView";
+import { TodayHomeView } from "./components/home/TodayHomeView";
 import { CalendarView } from "./components/calendar/CalendarView";
 
 declare global {
@@ -382,7 +382,7 @@ export function App() {
       case "ai":
         return <AiHubView />;
       default:
-        return <TaskListView />;
+        return <TodayHomeView />;
     }
   }
 
