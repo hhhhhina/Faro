@@ -196,24 +196,31 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-function parseSnoozePresets(raw: string): number[] | null {
+function parseSnoozePresets(raw: string): { values: number[] | null; error: string | null } {
   const parts = raw
     .split(/[,，\s]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (parts.length < 1 || parts.length > 6) return null;
+  if (parts.length < 1 || parts.length > 6) {
+    return { values: null, error: "请输入 1–6 个 1–1440 之间的整数，用逗号分隔" };
+  }
   const nums: number[] = [];
   const seen = new Set<number>();
   for (const part of parts) {
-    if (!/^\d+$/.test(part)) return null;
-    const n = Number(part);
-    if (!Number.isInteger(n) || n < 1 || n > 1440) return null;
-    if (!seen.has(n)) {
-      seen.add(n);
-      nums.push(n);
+    if (!/^\d+$/.test(part)) {
+      return { values: null, error: "请输入 1–6 个 1–1440 之间的整数，用逗号分隔" };
     }
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 1 || n > 1440) {
+      return { values: null, error: "请输入 1–6 个 1–1440 之间的整数，用逗号分隔" };
+    }
+    if (seen.has(n)) {
+      return { values: null, error: "稍后提醒分钟数不能重复" };
+    }
+    seen.add(n);
+    nums.push(n);
   }
-  return nums.length >= 1 && nums.length <= 6 ? nums : null;
+  return { values: nums, error: null };
 }
 
 function SwitchRow({
@@ -316,9 +323,11 @@ export function SettingsDesktopTab() {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyInputRef = useRef<HTMLInputElement | null>(null);
   const previewStopRef = useRef<(() => void) | null>(null);
+  const snoozeFocusedRef = useRef(false);
 
   const snoozeKey = preferences.reminder_snooze_presets.join(", ");
   useEffect(() => {
+    if (snoozeFocusedRef.current) return;
     setSnoozeDraft(snoozeKey);
     setSnoozeError(null);
   }, [snoozeKey]);
@@ -445,12 +454,16 @@ export function SettingsDesktopTab() {
     [preferences.reminder_title_template, preferences.reminder_body_template],
   );
 
-  async function saveReminderPatch(patch: Parameters<typeof updateReminderSettings>[0]) {
+  async function saveReminderPatch(
+    patch: Parameters<typeof updateReminderSettings>[0],
+  ): Promise<boolean> {
     setError(null);
     try {
       await updateReminderSettings(patch);
+      return true;
     } catch (err) {
       setError(errorMessage(err));
+      return false;
     }
   }
 
@@ -614,25 +627,30 @@ export function SettingsDesktopTab() {
 
   async function handleToggleAndroidLocalAlarm() {
     const next = !reminderSettings.android_local_alarm_enabled;
-    await saveReminderPatch({ android_local_alarm_enabled: next });
+    const ok = await saveReminderPatch({ android_local_alarm_enabled: next });
+    if (!ok) return;
     rescheduleAndroidAlarms();
     setStatusMessage(next ? "已开启 Faro 本地闹钟与通知" : "已关闭 Faro 本地闹钟与通知");
   }
 
   async function handleToggleAndroidCalendarSync() {
     const next = !reminderSettings.android_calendar_sync_enabled;
-    if (next && !permStatus?.calendarGranted) {
-      requestAndroidCalendarPermissions();
-      setPermStatus(getHyperOsPermissionStatus());
-      setCalendars(listAndroidWritableCalendars());
-    }
-    await saveReminderPatch({ android_calendar_sync_enabled: next });
-    if (next) {
-      triggerAndroidCalendarSync();
-      setStatusMessage("已开启系统日历同步并触发首次同步");
-    } else {
+    const ok = await saveReminderPatch({ android_calendar_sync_enabled: next });
+    if (!ok) return;
+    if (!next) {
       setStatusMessage("已关闭任务同步到手机系统日历");
+      return;
     }
+    const latestPerm = getHyperOsPermissionStatus();
+    setPermStatus(latestPerm);
+    if (!latestPerm?.calendarGranted) {
+      requestAndroidCalendarPermissions();
+      setStatusMessage("已开启系统日历同步；请在系统弹窗中授予日历权限后再同步");
+      return;
+    }
+    setCalendars(listAndroidWritableCalendars());
+    triggerAndroidCalendarSync();
+    setStatusMessage("已开启系统日历同步并触发首次同步");
   }
 
   async function handlePreviewSound(preset: ReminderSoundPreset) {
@@ -705,13 +723,24 @@ export function SettingsDesktopTab() {
 
   function handleSnoozeDraftChange(raw: string) {
     setSnoozeDraft(raw);
-    const parsed = parseSnoozePresets(raw);
-    if (!parsed) {
-      setSnoozeError("请输入 1–6 个 1–1440 之间的整数，用逗号分隔");
+    const { values, error: validationError } = parseSnoozePresets(raw);
+    if (!values) {
+      setSnoozeError(validationError);
       return;
     }
     setSnoozeError(null);
-    void savePrefPatch({ reminder_snooze_presets: parsed });
+    void savePrefPatch({ reminder_snooze_presets: values });
+  }
+
+  function handleSnoozeDraftBlur() {
+    snoozeFocusedRef.current = false;
+    const { values, error: validationError } = parseSnoozePresets(snoozeDraft);
+    if (!values) {
+      setSnoozeError(validationError);
+      return;
+    }
+    setSnoozeError(null);
+    setSnoozeDraft(values.join(", "));
   }
 
   function handleAllDayTimeChange(raw: string) {
@@ -742,7 +771,10 @@ export function SettingsDesktopTab() {
     addBusy("reset-prefs");
     setError(null);
     try {
-      await resetPreferences();
+      const saved = await resetPreferences();
+      snoozeFocusedRef.current = false;
+      setSnoozeDraft(saved.reminder_snooze_presets.join(", "));
+      setSnoozeError(null);
       setStatusMessage("已恢复个性化默认设置");
     } catch (err) {
       setError(errorMessage(err));
@@ -1141,8 +1173,11 @@ export function SettingsDesktopTab() {
                     const raw = e.target.value;
                     void saveReminderPatch({
                       android_calendar_id: raw === "" ? null : Number(raw),
-                    }).then(() => {
-                      if (reminderSettings.android_calendar_sync_enabled) {
+                    }).then((ok) => {
+                      if (!ok) return;
+                      const latest = usePreferencesStore.getState().reminderSettings;
+                      const latestPerm = getHyperOsPermissionStatus();
+                      if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
                         triggerAndroidCalendarSync();
                       }
                     });
@@ -1885,7 +1920,16 @@ export function SettingsDesktopTab() {
               type="text"
               aria-label="稍后提醒预设"
               value={snoozeDraft}
+              onFocus={() => {
+                snoozeFocusedRef.current = true;
+              }}
               onChange={(e) => handleSnoozeDraftChange(e.target.value)}
+              onBlur={handleSnoozeDraftBlur}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder="10, 20, 30, 60"
               className="control-surface h-[34px] w-full px-2.5 text-[12px] tabular-nums"
             />

@@ -62,6 +62,9 @@ const mockCurrentWindow = vi.hoisted(() => ({
   close: vi.fn(async () => {}),
   hide: vi.fn(async () => {}),
 }));
+const runtimeState = vi.hoisted(() => ({
+  hasTauri: false,
+}));
 
 const eventListeners = vi.hoisted(() => ({
   dataChanged: [] as Array<() => void>,
@@ -88,7 +91,7 @@ vi.mock("../../lib/api", async () => {
   return {
     ...actual,
     api: mockApi,
-    hasTauriRuntime: () => false,
+    hasTauriRuntime: () => runtimeState.hasTauri,
     onDataChanged: vi.fn(async (cb: () => void) => {
       eventListeners.dataChanged.push(cb);
       return () => {
@@ -116,6 +119,7 @@ vi.mock("../../lib/api", async () => {
 import { App } from "../../App";
 import { CalendarView } from "../calendar/CalendarView";
 import { DeskCalendarCard } from "../DeskCalendarCard";
+import { SettingsAiMemoryTab } from "../SettingsAiMemoryTab";
 import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
 import { SettingsBackupTab } from "../SettingsBackupTab";
 import { SettingsDesktopTab } from "../SettingsDesktopTab";
@@ -2145,71 +2149,84 @@ describe("M7 Task 9: StrongAlertWindow, Personalization Settings UI & Faro Brand
     };
     mockApi.reminderActiveAlert.mockResolvedValueOnce(alert);
 
+    runtimeState.hasTauri = true;
+    mockCurrentWindow.close.mockClear();
     vi.useFakeTimers();
-    render(<StrongAlertWindow />);
+    try {
+      render(<StrongAlertWindow />);
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
-    expect(screen.getByText("Faro 提醒 · 写周报")).toBeTruthy();
-    expect(screen.getByText("先列三条关键结果")).toBeTruthy();
-    expect(screen.queryByText("原始标题")).toBeNull();
-    expect(screen.getByRole("button", { name: "开始专注（45 分钟）" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "先试 3 分钟破冰" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "5 分钟" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "15 分钟" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "45 分钟" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "10 分钟" })).toBeNull();
-    expect(screen.queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
+      expect(screen.getByText("Faro 提醒 · 写周报")).toBeTruthy();
+      expect(screen.getByText("先列三条关键结果")).toBeTruthy();
+      expect(screen.queryByText("原始标题")).toBeNull();
+      expect(screen.getByRole("button", { name: "开始专注（45 分钟）" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "先试 3 分钟破冰" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "5 分钟" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "15 分钟" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "45 分钟" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "10 分钟" })).toBeNull();
+      expect(screen.queryByText("稍后提醒将在下次到点时自动升级为强提醒")).toBeNull();
 
-    // Configured marimba preset played via Web Audio
-    expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
-    expect(fake.oscillators.some((osc) => osc.type === "triangle")).toBe(true);
+      // Configured marimba preset played via Web Audio
+      expect(fake.AudioContextCtor).toHaveBeenCalledTimes(1);
+      expect(fake.oscillators.some((osc) => osc.type === "triangle")).toBe(true);
 
-    // Auto-close progress bar runs & pauses on hover
-    const bar = screen.getByTestId("soft-auto-close-bar");
-    const root = screen.getByTestId("strong-alert-window");
-    const initialProgress = Number(bar.getAttribute("aria-valuenow"));
-    expect(initialProgress).toBe(100);
+      // Auto-close progress bar runs & pauses on hover
+      const bar = screen.getByTestId("soft-auto-close-bar");
+      const root = screen.getByTestId("strong-alert-window");
+      const initialProgress = Number(bar.getAttribute("aria-valuenow"));
+      expect(initialProgress).toBe(100);
 
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    const after3s = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
-    expect(after3s).toBeLessThan(initialProgress);
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      const after3s = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
+      expect(after3s).toBeLessThan(initialProgress);
 
-    // Hover pauses countdown
-    fireEvent.mouseEnter(root);
-    act(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    const afterHover = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
-    expect(afterHover).toBe(after3s);
+      // Hover pauses countdown
+      fireEvent.mouseEnter(root);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const afterHover = Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"));
+      expect(afterHover).toBe(after3s);
+      expect(mockCurrentWindow.close).not.toHaveBeenCalled();
 
-    // Leaving resumes countdown
-    fireEvent.mouseLeave(root);
-    act(() => {
-      vi.advanceTimersByTime(7500);
-    });
-    expect(mockApi.taskComplete).not.toHaveBeenCalled();
+      // Leaving resumes countdown to 0, stops audio, and closes window without completing/dismissing task
+      fireEvent.mouseLeave(root);
+      await act(async () => {
+        vi.advanceTimersByTime(7500);
+        await Promise.resolve();
+      });
+      expect(Number(screen.getByTestId("soft-auto-close-bar").getAttribute("aria-valuenow"))).toBe(0);
+      expect(fake.ctx.close).toHaveBeenCalledTimes(1);
+      expect(mockCurrentWindow.close).toHaveBeenCalledTimes(1);
+      expect(mockApi.taskComplete).not.toHaveBeenCalled();
+      expect(mockApi.reminderDismiss).not.toHaveBeenCalled();
 
-    // Verify start focus sends configured 45 minutes
-    vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", { name: "开始专注（45 分钟）" }));
-    await waitFor(() => {
-      expect(mockApi.reminderStartFocus).toHaveBeenCalledWith(
-        "fire-m7-soft-1",
-        "task-m7-1",
-        "2026-12-30",
-        "rem-m7-1",
-        "原始标题",
-        45,
-      );
-    });
-    expect(fake.ctx.close).toHaveBeenCalled();
+      // Verify start focus sends configured 45 minutes
+      vi.useRealTimers();
+      mockCurrentWindow.close.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "开始专注（45 分钟）" }));
+      await waitFor(() => {
+        expect(mockApi.reminderStartFocus).toHaveBeenCalledWith(
+          "fire-m7-soft-1",
+          "task-m7-1",
+          "2026-12-30",
+          "rem-m7-1",
+          "原始标题",
+          45,
+        );
+        expect(mockCurrentWindow.close).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      runtimeState.hasTauri = false;
+    }
   });
 
   it("SettingsAppearanceModal exposes animation_level (smooth/vivid/minimal) and desk_calendar_mode (day/month) controls", async () => {
@@ -2461,5 +2478,118 @@ describe("M7 Task 9: StrongAlertWindow, Personalization Settings UI & Faro Brand
     } finally {
       clickSpy.mockRestore();
     }
+  });
+
+  it("Fix Round 1: snoozeDraft stays stable mid-typing, failed Android saves skip native side effects, ungranted calendar permission defers sync, and AI tab mentions 39 faro mcp / /mcp tools", async () => {
+    // 1. snoozeDraft editing stability (trailing comma/space, unspaced commas, duplicate validation)
+    const desktopView = render(<SettingsDesktopTab />);
+    const snoozeInput = (await screen.findByLabelText("稍后提醒预设")) as HTMLInputElement;
+    fireEvent.focus(snoozeInput);
+    fireEvent.change(snoozeInput, { target: { value: "10, 20, 30, " } });
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ reminder_snooze_presets: [10, 20, 30] }),
+      );
+    });
+    expect(snoozeInput.value).toBe("10, 20, 30, ");
+
+    fireEvent.change(snoozeInput, { target: { value: "5,15" } });
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ reminder_snooze_presets: [5, 15] }),
+      );
+    });
+    expect(snoozeInput.value).toBe("5,15");
+
+    mockApi.appPreferencesSave.mockClear();
+    fireEvent.change(snoozeInput, { target: { value: "5, 5" } });
+    expect(snoozeInput.value).toBe("5, 5");
+    expect(screen.getByText("稍后提醒分钟数不能重复")).toBeTruthy();
+    expect(mockApi.appPreferencesSave).not.toHaveBeenCalled();
+
+    fireEvent.change(snoozeInput, { target: { value: "5,15" } });
+    fireEvent.blur(snoozeInput);
+    expect(snoozeInput.value).toBe("5, 15");
+    desktopView.unmount();
+
+    // 2. Android save failure skips native calls & success toasts; missing calendar permission defers sync
+    const bridge = makeBridge({
+      getPermissionStatus: vi.fn(() =>
+        JSON.stringify({
+          platform: "android",
+          isHyperOs: true,
+          manufacturer: "Xiaomi",
+          sdkInt: 35,
+          exactAlarmGranted: true,
+          notificationsGranted: true,
+          fullScreenIntentGranted: true,
+          batteryOptimizationIgnored: true,
+          calendarGranted: false,
+        }),
+      ),
+    });
+    window.DidaAndroidBridge = bridge;
+    usePreferencesStore.setState({
+      reminderSettings: {
+        ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+        android_local_alarm_enabled: true,
+        android_calendar_sync_enabled: false,
+      },
+    });
+    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: false,
+    });
+    const androidView = render(<SettingsDesktopTab />);
+    await screen.findByTestId("hyperos-item-calendar");
+
+    // Failed local alarm save -> no reschedule, error shown, no success toast
+    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("闹钟保存失败"));
+    fireEvent.click(screen.getByRole("switch", { name: "Faro 本地闹钟与通知" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("闹钟保存失败");
+    });
+    expect(bridge.rescheduleAlarms).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已关闭 Faro 本地闹钟与通知/)).toBeNull();
+
+    // Failed calendar sync toggle save -> no permission dialog, no sync, no success toast
+    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("日历开关保存失败"));
+    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("日历开关保存失败");
+    });
+    expect(bridge.requestCalendarPermissions).not.toHaveBeenCalled();
+    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已开启系统日历同步/)).toBeNull();
+
+    // Succeeding calendar sync toggle when calendarGranted is false -> requests permission & defers sync
+    mockApi.deviceReminderSettingsSave.mockResolvedValueOnce({
+      ...DEFAULT_DEVICE_REMINDER_SETTINGS,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: true,
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "同步任务到手机系统日历" }));
+    await waitFor(() => {
+      expect(bridge.requestCalendarPermissions).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/请在系统弹窗中授予日历权限后再同步/)).toBeTruthy();
+    });
+    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
+
+    // Failed calendar account save -> skips triggerAndroidCalendarSync
+    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("日历账户保存失败"));
+    fireEvent.change(screen.getByLabelText("选择同步目标系统日历"), { target: { value: "9" } });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("日历账户保存失败");
+    });
+    expect(bridge.triggerCalendarSync).not.toHaveBeenCalled();
+    androidView.unmount();
+
+    // 4. SettingsAiMemoryTab explicitly mentions 39 tools and faro mcp / /mcp
+    render(<SettingsAiMemoryTab />);
+    const aiTab = await screen.findByTestId("settings-ai-memory-tab");
+    expect(aiTab.textContent).toContain("39 个全量控制工具");
+    expect(aiTab.textContent).toContain("faro mcp");
+    expect(aiTab.textContent).toContain("/mcp");
   });
 });
