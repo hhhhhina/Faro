@@ -1,6 +1,6 @@
 # 开发日志（DEVLOG）
 
-> 记录项目从 0 到 M7 全里程碑落地的完整演进过程（2026-12-25 — 2026-12-31，共 96 次提交）。  
+> 记录项目从 0 到 M7 全里程碑落地的完整演进过程（2026-12-25 — 2026-12-31，共 99 次提交）。  
 > 初始设计规格：[docs/superpowers/specs/2026-12-25-didalike-design.md](docs/superpowers/specs/2026-12-25-didalike-design.md)  
 > M5–M6 规格书：[docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md](docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md)  
 > M7 规格书：[docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md](docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md)
@@ -16,7 +16,7 @@
 | **M3 — 离线优先双向加密同步** | 2026-12-29 | `d6f9388` | Migration `0003`、Field-Level LWW + HLC、`ChaCha20-Poly1305` 端到端加密、AEAD 二维码/6 位码配对、mDNS 局域网同步 + 坚果云兼容 WebDAV 混合同步 | Rust 136 + `custom-protocol` 24 + Vitest 63 |
 | **M4 — 澎湃 OS 4 超轻量 Android + Cloudy 设计语言** | 2026-12-29 | `1239ac9` | Migration `0004`（二次提醒自动升级强提醒）、提醒直连番茄专注、Windows 精简仅留番茄悬浮胶囊、Cloudy 液态玻璃与台历翻页、单 `.so` 12.03 MB 签名 `arm64-v8a` APK、原生闹钟/Wi-Fi 同步/3 小组件 | Rust 154 + `custom-protocol` 30 + Vitest 72（共 256 项检查全绿） |
 | **M5–M6 — Faro 品牌定型、抗拖延心愿经济与 BYOA MCP 记忆灯塔** | 2026-12-30 | `7a27847` | Migration `0005`–`0006`、Faro · 澄屿品牌与自适应图标、`L1/L2/L3` 破冰与双轨心愿账本、12 工具纯 Rust MCP + 可选单点 Ollama/国内 API、`FaroApp.exe --silent` 零 WebView2 自启与 7 日自动滚动备份 | Rust 179 + Vitest 79（共 258 项检查全绿） |
-| **M7 — AI 全量控制、双形态主页日历、右下角无打扰提醒与全端个性化** | 2026-12-31 | `feat/m7-ai-control-ux-reminders` | Migration `0007`、双层强类型设置、**39 工具**全量 MCP（`faro-mcp` + 热刷新 + 撤销）、双态台历与日视图直达、Win 右下角无焦点提醒 + 自定义音效/模板、Android `CalendarContract` 同步与动态 `StrongAlarmActivity`（**22 JNI**）、`TaskComposerCard`、三档 GPU 流体动效与 Faro 品牌全量收口 | Rust 203 + Vitest 99（共 **302** 项检查全绿） |
+| **M7 — AI 全量控制、双形态主页日历、右下角无打扰提醒与全端个性化** | 2026-12-31 | `40acb59` | Migration `0007`、双层强类型设置、**39 工具**全量 MCP（`faro-mcp` + 热刷新 + 撤销）、双态台历与日视图直达、Win 右下角无焦点提醒 + 自定义音效/模板、Android `CalendarContract` 同步与动态 `StrongAlarmActivity`（**22 JNI**）、`TaskComposerCard`、三档 GPU 流体动效与 Faro 品牌全量收口 | Rust 204 + Vitest 103（共 **307** 项检查全绿） |
 
 ---
 
