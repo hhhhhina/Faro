@@ -2474,12 +2474,8 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     mockApi.appPreferencesSave.mockClear();
     fireEvent.change(snoozeInput, { target: { value: "5, 5" } });
     fireEvent.blur(snoozeInput);
-    // Dedupes cleanly to [5] via backend-safe parseSnoozePresets or saves deduplicated array
-    await waitFor(() => {
-      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
-        expect.objectContaining({ reminder_snooze_presets: [5] }),
-      );
-    });
+    expect(await screen.findByText("稍后提醒分钟数不能重复")).toBeTruthy();
+    expect(mockApi.appPreferencesSave).not.toHaveBeenCalled();
     view.unmount();
 
     // SettingsAiMemoryTab explicitly mentions 39 tools and faro mcp / /mcp
@@ -2641,8 +2637,8 @@ describe("Final Fix Wave regressions", () => {
     });
   });
 
-  it("SettingsAppearanceModal Android calendar account change triggers Android calendar sync when enabled and granted", async () => {
-    const bridge = makeBridge({
+  it("SettingsAppearanceModal Android calendar option saves trigger native hooks, failed saves skip them, and ungranted permission defers sync", async () => {
+    const grantedBridge = makeBridge({
       getPermissionStatus: vi.fn(() =>
         JSON.stringify({
           platform: "android",
@@ -2657,7 +2653,7 @@ describe("Final Fix Wave regressions", () => {
         }),
       ),
     });
-    window.FaroAndroidBridge = bridge;
+    window.FaroAndroidBridge = grantedBridge;
     const baseSettings = {
       ...DEFAULT_DEVICE_REMINDER_SETTINGS,
       android_local_alarm_enabled: true,
@@ -2667,16 +2663,85 @@ describe("Final Fix Wave regressions", () => {
       android_calendar_sync_all_day: true,
     };
     usePreferencesStore.setState({ reminderSettings: { ...baseSettings }, error: null });
-    mockApi.deviceReminderSettingsGet.mockResolvedValueOnce({ ...baseSettings });
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({ ...baseSettings });
+    mockApi.deviceReminderSettingsSave.mockImplementation(async (next: DeviceReminderSettings) => next);
+
+    const view = render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
+
+    fireEvent.change(await screen.findByLabelText("目标系统日历"), { target: { value: "9" } });
+    await waitFor(() => expect(grantedBridge.triggerCalendarSync).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "立即同步日历" }));
+    expect(grantedBridge.triggerCalendarSync).toHaveBeenCalledTimes(2);
+
+    // Expand Advanced reminders and verify Android catalog settings trigger native hooks
+    fireEvent.click(screen.getByRole("button", { name: /高级提醒与默认偏好/ }));
+
+    fireEvent.change(await screen.findByLabelText("系统日历提前提醒"), { target: { value: "15" } });
+    await waitFor(() => expect(grantedBridge.triggerCalendarSync).toHaveBeenCalledTimes(3));
+
+    fireEvent.change(screen.getByLabelText("系统日历同步跨度"), { target: { value: "60" } });
+    await waitFor(() => expect(grantedBridge.triggerCalendarSync).toHaveBeenCalledTimes(4));
+
+    fireEvent.click(screen.getByRole("switch", { name: "系统日历同步全天任务" }));
+    await waitFor(() => expect(grantedBridge.triggerCalendarSync).toHaveBeenCalledTimes(5));
+
+    fireEvent.click(screen.getByRole("switch", { name: "Android 本地精确闹钟" }));
+    await waitFor(() => expect(grantedBridge.rescheduleAlarms).toHaveBeenCalledTimes(1));
+
+    // Failed Android save skips native reschedule/sync side effects
+    vi.mocked(grantedBridge.rescheduleAlarms).mockClear();
+    vi.mocked(grantedBridge.triggerCalendarSync!).mockClear();
+    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("闹钟写入失败"));
+    fireEvent.click(screen.getByRole("switch", { name: "Android 本地精确闹钟" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-error-banner").textContent).toContain("闹钟写入失败");
+    });
+    expect(grantedBridge.rescheduleAlarms).not.toHaveBeenCalled();
+
+    mockApi.deviceReminderSettingsSave.mockRejectedValueOnce(new Error("日历参数写入失败"));
+    fireEvent.click(screen.getByRole("switch", { name: "系统日历同步全天任务" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-error-banner").textContent).toContain("日历参数写入失败");
+    });
+    expect(grantedBridge.triggerCalendarSync).not.toHaveBeenCalled();
+    view.unmount();
+    window.localStorage?.clear?.();
+
+    // Ungranted calendar permission requests permission and defers sync
+    const ungrantedBridge = makeBridge({
+      getPermissionStatus: vi.fn(() =>
+        JSON.stringify({
+          platform: "android",
+          isHyperOs: true,
+          manufacturer: "Xiaomi",
+          sdkInt: 35,
+          exactAlarmGranted: true,
+          notificationsGranted: true,
+          fullScreenIntentGranted: true,
+          batteryOptimizationIgnored: true,
+          calendarGranted: false,
+        }),
+      ),
+    });
+    window.FaroAndroidBridge = ungrantedBridge;
+    const disabledCalSettings = {
+      ...baseSettings,
+      android_calendar_sync_enabled: false,
+    };
+    usePreferencesStore.setState({ reminderSettings: { ...disabledCalSettings }, error: null });
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({ ...disabledCalSettings });
     mockApi.deviceReminderSettingsSave.mockImplementation(async (next: DeviceReminderSettings) => next);
 
     render(<SettingsAppearanceModal open onClose={() => {}} />);
     fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
-
-    fireEvent.change(await screen.findByLabelText("目标系统日历"), { target: { value: "9" } });
-    await waitFor(() => expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByRole("button", { name: "立即同步日历" }));
-    expect(bridge.triggerCalendarSync).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: /高级提醒与默认偏好/ }));
+    fireEvent.click(await screen.findByRole("switch", { name: "同步到系统日历" }));
+    await waitFor(() => {
+      expect(ungrantedBridge.requestCalendarPermissions).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/请在系统弹窗中授予日历权限后再同步/)).toBeTruthy();
+    });
+    expect(ungrantedBridge.triggerCalendarSync).not.toHaveBeenCalled();
   });
 });

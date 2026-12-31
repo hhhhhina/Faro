@@ -115,6 +115,24 @@ const ANIMATION_LEVEL_OPTIONS: ReadonlyArray<{
   { value: "minimal", label: "极简轻动效" },
 ];
 
+const ANDROID_ALARM_RELOAD_KEYS = new Set([
+  "policy",
+  "sound_preset",
+  "strong_sound_preset",
+  "sound_volume",
+  "custom_sound_file",
+  "custom_sound_name",
+  "android_local_alarm_enabled",
+]);
+
+const ANDROID_CALENDAR_SYNC_KEYS = new Set([
+  "android_calendar_sync_enabled",
+  "android_calendar_id",
+  "android_calendar_reminder_minutes",
+  "android_calendar_sync_all_day",
+  "android_calendar_sync_horizon_days",
+]);
+
 const CHANNEL_CHOICES: ReadonlyArray<{ value: ChannelChoice; label: string }> = [
   { value: "card", label: "右下角卡片" },
   { value: "toast", label: "系统通知" },
@@ -312,6 +330,38 @@ export function SettingsAppearanceModal({
         !permStatus.fullScreenIntentGranted ||
         !permStatus.batteryOptimizationIgnored ||
         !permStatus.calendarGranted),
+  );
+
+  const handleAfterReminderCatalogSave = useCallback(
+    (key: string, value: unknown) => {
+      if (!androidMode) return;
+      if (ANDROID_ALARM_RELOAD_KEYS.has(key)) {
+        rescheduleAndroidAlarms();
+      }
+      if (key === "android_calendar_sync_enabled") {
+        if (value === true) {
+          const latestPerm = getHyperOsPermissionStatus();
+          setPermStatus(latestPerm);
+          if (latestPerm?.calendarGranted) {
+            setCalendars(listAndroidWritableCalendars());
+            triggerAndroidCalendarSync();
+          } else {
+            requestAndroidCalendarPermissions();
+            setStatusMessage("已开启系统日历同步；请在系统弹窗中授予日历权限后再同步");
+          }
+        }
+        return;
+      }
+      if (ANDROID_CALENDAR_SYNC_KEYS.has(key)) {
+        const latest = usePreferencesStore.getState().reminderSettings;
+        const latestPerm = getHyperOsPermissionStatus();
+        setPermStatus(latestPerm);
+        if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
+          triggerAndroidCalendarSync();
+        }
+      }
+    },
+    [androidMode],
   );
 
   function handleColorModeSelect(nextMode: ColorMode, event: MouseEvent<HTMLButtonElement>) {
@@ -1405,6 +1455,7 @@ export function SettingsAppearanceModal({
                           <CatalogSettingsRenderer
                             entries={advancedReminderEntries}
                             platform={androidMode ? "android" : "windows"}
+                            onAfterReminderSave={handleAfterReminderCatalogSave}
                           />
 
                           {/* Compact local audio file upload / clear */}

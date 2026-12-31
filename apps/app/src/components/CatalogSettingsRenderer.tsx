@@ -7,6 +7,7 @@ import { useThemeStore } from "../stores/themeStore";
 export interface CatalogSettingsRendererProps {
   entries: SettingsCatalogEntry[];
   platform?: "windows" | "android";
+  onAfterReminderSave?: (key: string, value: unknown) => void;
 }
 
 const NULLABLE_TEXT_KEYS = new Set([
@@ -52,10 +53,11 @@ function parseSnoozePresets(raw: string): number[] | string {
     if (!Number.isInteger(n) || n < 1 || n > 1440) {
       return "分钟数必须在 1–1440 之间";
     }
-    if (!seen.has(n)) {
-      seen.add(n);
-      nums.push(n);
+    if (seen.has(n)) {
+      return "稍后提醒分钟数不能重复";
     }
+    seen.add(n);
+    nums.push(n);
   }
   return nums;
 }
@@ -150,6 +152,7 @@ function CatalogTextRow({
 export function CatalogSettingsRenderer({
   entries,
   platform,
+  onAfterReminderSave,
 }: CatalogSettingsRendererProps) {
   const activePlatform = platform ?? (isAndroidNative() ? "android" : "windows");
 
@@ -195,6 +198,7 @@ export function CatalogSettingsRenderer({
         return;
       case "reminder_settings":
         await updateReminderSettings(patch);
+        onAfterReminderSave?.(entry.key, value);
         return;
     }
   }

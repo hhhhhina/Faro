@@ -788,9 +788,7 @@ impl TaskRepo {
 
         let mut task = fetch_task_row(tx, id)?;
         if task.deleted_at.is_some() {
-            return Err(FaroError::Validation(format!(
-                "cannot reopen deleted task {id}"
-            )));
+            return Err(FaroError::NotFound(format!("task {id}")));
         }
         if task.status != TaskStatus::Todo {
             let hlc = alloc_hlc();
@@ -2751,5 +2749,58 @@ mod tests {
         assert_eq!(cold.start_date, None);
         assert_eq!(cold.postpone_days, 0);
         assert!(cold.tags.contains(&"冷宫".to_string()));
+    }
+
+    #[test]
+    fn uncomplete_restores_todo_emits_null_completed_at_is_idempotent_and_rejects_deleted() {
+        let db = FaroDb::open_in_memory().unwrap();
+        let created = TaskRepo::create(&db, CreateTaskInput::title("待重开任务")).unwrap();
+        let done = TaskRepo::complete(&db, &created.id).unwrap();
+        assert_eq!(done.status, TaskStatus::Done);
+        assert!(done.completed_at.is_some());
+
+        // (a) uncomplete restores status = Todo and completed_at = None.
+        let reopened = TaskRepo::uncomplete(&db, &created.id).unwrap();
+        assert_eq!(reopened.status, TaskStatus::Todo);
+        assert_eq!(reopened.completed_at, None);
+
+        // (b) emitted sync_op patch contains "completed_at": null.
+        let latest_patch: String = db
+            .conn()
+            .query_row(
+                "SELECT patch_json FROM sync_ops
+                 WHERE entity_type = 'task' AND entity_id = ?1
+                 ORDER BY hlc_ts DESC LIMIT 1",
+                [&created.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let patch_val: serde_json::Value = serde_json::from_str(&latest_patch).unwrap();
+        assert_eq!(patch_val["status"], "todo");
+        assert!(patch_val.get("completed_at").is_some_and(|v| v.is_null()));
+
+        // (c) calling uncomplete on an already-todo task is idempotent (0 extra sync_ops, same HLC).
+        let sync_ops_before: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        let hlc_before = db.current_hlc();
+        let again = TaskRepo::uncomplete(&db, &created.id).unwrap();
+        assert_eq!(again.status, TaskStatus::Todo);
+        assert_eq!(again.completed_at, None);
+        let sync_ops_after: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_ops_after, sync_ops_before);
+        assert_eq!(db.current_hlc(), hlc_before);
+
+        // (d) calling uncomplete on a soft-deleted task returns FaroError::NotFound.
+        TaskRepo::soft_delete(&db, &created.id).unwrap();
+        let err = TaskRepo::uncomplete(&db, &created.id).unwrap_err();
+        assert!(
+            matches!(err, FaroError::NotFound(_)),
+            "expected NotFound for deleted task, got {err:?}"
+        );
     }
 }
