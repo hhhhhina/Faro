@@ -1,6 +1,6 @@
 ---
 name: faro-agent
-description: Use when reading schedules, checking free time slots, managing settings/lists/habits/tasks, running atomic batch plans, attaching anti-procrastination prep drafts, managing wishes/memories/brain dumps, or connecting via MCP stdio/HTTP using the local Faro CLI (`faro`).
+description: Use when reading schedules, checking free time slots, managing settings/lists/habits/tasks, running atomic batch plans, attaching anti-procrastination prep drafts, managing wishes/memories/brain dumps, or connecting via MCP stdio/HTTP using the local Faro CLI (`faro`). 中文触发词：日程、待办、任务、空闲时间、习惯打卡、专注统计、心愿、记忆、脑暴倾倒、澄屿/Faro。
 ---
 
 # Faro · 澄屿 Agent CLI & MCP (`faro`)
@@ -37,54 +37,19 @@ Faro exposes a JSON-RPC 2.0 MCP server (`serverInfo.name = "faro-mcp"`, protocol
 
 ### Available MCP Tools (39)
 
-**Read Tools (13):**
-- `get_settings` — Read `sections` (`theme`, `local_appearance`, `preferences`, `reminder_settings`, `ai_provider_public`, `autostart`); omits secrets.
-- `list_tasks` — Filter by `view` (`inbox|today|next7|completed|trash`), `date`, `list_id`, `tag`, `include_done`, `include_deleted`, `tz`.
-- `get_task` — Fetch a single task by `task_id` with tags and reminders.
-- `get_calendar_range` — Projected scheduled/all-day items, focus sessions, and habit strips (`from`, `to`, `tz`).
-- `find_free_slots` — Free time blocks in work hours (`from`, `to`, `work_start`, `work_end`, `min_minutes`, `tz`).
-- `list_lists` — Folders, lists, and tags with open task counts.
-- `list_habits` — Habits and daily status/streaks (`date`, `include_archived`, `tz`).
-- `get_focus_stats` — Focus session totals (`range`: `today|24h|7d|30d`, or `from_ms` + `to_ms`, `tz`).
-- `get_wish_summary` — Dual-track economy balances, WIP status, locked T3 wish progress, and wishes (`date`, `include_archived`).
-- `get_focus_brief` — Distilled `<=200`-char brief with focus tasks, stuck tasks, pending dumps, objective facts, memories, and economy status (`date`, `tz`).
-- `list_memories` — User-visible semantic agent memories (`include_muted`).
-- `list_brain_dumps` — Pending or all brain dump queue entries (`include_resolved`).
-- `list_undo_history` — Recent undoable batches for both tasks and settings (`limit`: `1..=100`, default `20`).
+Parameter names, enums, and required fields are discoverable from the server's own `tools/list` schemas; do not duplicate them here. Tool names by scope:
 
-**ReadWrite Tools (26):**
-- Settings:
-  - `update_settings` — Partial merge update for `theme`, `local_appearance`, `preferences`, `reminder_settings`, and/or `autostart` (undoable; rejects `ai_provider` and secrets).
-  - `reset_settings` — Reset `section` (`theme|local_appearance|preferences|reminder_settings|all`) to defaults (undoable).
-- Tasks & Planning:
-  - `create_task` — Create task with optional `reminders`, `reminder_message`, `recurrence_rule_json`, `quadrant_override`, `resistance_level`, `micro_step_0`, `prep_draft_md`, `waiting_reason`, `subtasks`.
-  - `update_task` — Partial task update (`null` clears nullable fields, including `reminder_message`, `recurrence_rule_json`, `list_id`, `start_at`, `end_at`, etc.).
-  - `delete_task` — Soft-delete a task to Trash (undoable).
-  - `restore_task` — Restore a soft-deleted task from Trash.
-  - `complete_task` — Complete a task or recurring `occurrence_key` (optional `claim_reward`).
-  - `diagnose_task` — Zero-guilt overdue diagnosis: `split_smaller`, `move_waiting`, `swap_two_min`, `send_to_cold`.
-  - `attach_prep_draft` — Attach `micro_step_0`, `prep_draft_md`, and/or `resistance_level` (undoable).
-  - `batch_plan` — Atomic multi-op plan (`ops`, `summary`, `dry_run`, `strict`, `tz`).
-  - `undo_batch` — Revert `batch_id` (or latest non-undone batch).
-- Lists:
-  - `create_list` — Create task list (`name`, `folder_id`, `color`, `icon`, `sort_order`).
-  - `update_list` — Update task list (`folder_id`, `color`, `icon` accept `null` to clear).
-  - `delete_list` — Soft-delete task list (detaches tasks to Inbox).
-- Habits:
-  - `create_habit` — Create habit (`name`, `frequency`, `target_count`, `section`, `reminder_time`, `color`, `icon`, `sort_order`).
-  - `update_habit` — Update habit (`reminder_time`, `color`, `icon` accept `null` to clear; supports `is_archived`).
-  - `archive_habit` — Archive or unarchive (`habit_id`, `archived`).
-  - `checkin_habit` — Record check-in delta (`habit_id`, `date`, `delta`).
-- Wishes:
-  - `create_wish` — Create `t1|t2|t3` wish (`title`, `tier`, `cost`, `action_url`, `lock_t3`).
-  - `update_wish` — Update wish (`title`, `tier`, `cost`, `status`, `action_url`).
-  - `delete_wish` — Soft-delete wish.
-  - `redeem_wish` — Redeem T1/T2 from `spend_balance` or T3 from `dream_balance`.
-- Memories & Brain Dumps:
-  - `upsert_memory` — Add or update semantic preference memory (`topic`, `summary`, `source_agent`).
-  - `update_memory` — Update memory (`memory_id`, `topic`, `summary`, `muted`).
-  - `delete_memory` — Soft-delete memory.
-  - `ingest_brain_dump` — Add raw brain dump or resolve an existing `dump_id` into tasks (`raw_text`, `dump_id`, `resolve_immediately`, `tasks`, `source`, `source_agent`, `tz`).
+- **Read (13):** `get_settings`, `list_tasks`, `get_task`, `get_calendar_range`, `find_free_slots`, `list_lists`, `list_habits`, `get_focus_stats`, `get_wish_summary`, `get_focus_brief`, `list_memories`, `list_brain_dumps`, `list_undo_history`.
+- **ReadWrite (26):** `update_settings`, `reset_settings`, `create_task`, `update_task`, `delete_task`, `restore_task`, `complete_task`, `diagnose_task`, `attach_prep_draft`, `batch_plan`, `undo_batch`, `create_list`, `update_list`, `delete_list`, `create_habit`, `update_habit`, `archive_habit`, `checkin_habit`, `create_wish`, `update_wish`, `delete_wish`, `redeem_wish`, `upsert_memory`, `update_memory`, `delete_memory`, `ingest_brain_dump`.
+
+Behaviors that are **not** obvious from the schemas:
+- Identifier arguments are always `<entity>_id`: `task_id` (not `id`), `list_id`, `habit_id`, `wish_id`, `memory_id`, plus `batch_id` / `dump_id`. When unsure of any other argument name, call `tools/list` once and read the `inputSchema`.
+- Minimal stdio handshake: send `initialize` (with `protocolVersion`, `capabilities`, `clientInfo`), then the id-less notification `notifications/initialized` (no response is written), then `tools/list` / `tools/call`. Keep one `faro mcp` process for the whole session.
+- `update_task` / `update_list` / `update_habit`: `null` clears nullable fields; omitted fields stay unchanged.
+- `update_settings` / `reset_settings` are undoable and reject `ai_provider` and secret keys; `get_settings` never returns secrets.
+- `batch_plan` is atomic; use `dry_run` first, then `strict` to roll back on conflicts. Surface the returned `batch_id` and revert with `undo_batch`.
+- `diagnose_task` actions are `split_smaller|move_waiting|swap_two_min|send_to_cold` (the CLI spells the third one `swap_2min`).
+- `get_focus_brief` returns a distilled `<=200`-char brief; prefer it as the first context-gathering call.
 
 ## Settings JSON Schema Sections
 
@@ -115,6 +80,14 @@ Exit codes:
 - `2` — Domain/input rejection: schedule conflict under `--strict`, forbidden setting key, validation error, not found, or already-undone `batch_id` (`ok: false`).
 - `1` — Unexpected runtime, IO, IPC transport, or database error (`ok: false`).
 
+## Argument Formats (verified against the CLI parser)
+
+- **`<DT>` (`--start` / `--end`)**: `2027-01-01T14:00`, `2027-01-01 14:00`, or RFC3339 with offset; interpreted in `--tz`. Date-only values are for `--date` / `--all-day`.
+- **`--remind <SPEC>`** (repeatable, or comma-separated): `-15m` (15 minutes before; also `h`/`d` suffixes, e.g. `-1h`, `-1d`), `strong:-10m` (explicit mode: `soft|strong|ongoing`), or `soft@09:00` (fixed clock time `HH:MM`). Bare offsets default to `soft`.
+  - **A value starting with `-` must use the `=` form**: `--remind=-15m` (`--remind -15m` is rejected by the argument parser with exit `2`).
+- **`--repeat <RULE>`**: `daily`, `weekly:1,3,5`, `cn_workday`, `cn_holiday`, or a RecurrenceRule JSON object.
+- `--dry-run` on `add` / `update` does not echo the parsed task (`task: null`); verify with `faro show <ID> --json` after a real write, or preview multi-step plans with `faro batch --dry-run`, which returns `conflicts` and `batch_id: null`.
+
 ## Standard JSON Envelope
 
 Every `--json` command emits:
@@ -137,8 +110,8 @@ Conflict entries inside `conflicts` contain `existing_task_id`, `existing_title`
 1. **Gather context (read-only):**
    ```powershell
    faro agent brief --json
-   faro agenda --from 2026-12-25 --to 2026-12-31 --json
-   faro free-slots --from 2026-12-25 --to 2026-12-31 --work-hours 09:00-22:00 --min-minutes 30 --json
+   faro agenda --from today --to <END_DATE> --json
+   faro free-slots --from today --to <END_DATE> --work-hours 09:00-22:00 --min-minutes 30 --json
    faro habits status --date today --json
    faro focus stats --range 7d --json
    faro list --inbox --json
@@ -230,9 +203,9 @@ Pass either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. 
     {
       "op": "add",
       "title": "周报复盘",
-      "start_date": "2026-12-25",
-      "start_at": "2026-12-25T14:00:00+08:00",
-      "end_at": "2026-12-25T15:30:00+08:00",
+      "start_date": "<DATE>",
+      "start_at": "<DATE>T14:00:00+08:00",
+      "end_at": "<DATE>T15:30:00+08:00",
       "priority": "high",
       "tags": ["复盘"],
       "reminders": [{ "offset_minutes": -15, "mode": "soft" }],
@@ -241,13 +214,13 @@ Pass either a JSON array of operations or `{ "summary": "...", "ops": [...] }`. 
     {
       "op": "reschedule",
       "id": "<task-id>",
-      "start_at": "2026-12-26T10:00:00+08:00",
-      "end_at": "2026-12-26T11:00:00+08:00"
+      "start_at": "<NEXT_DATE>T10:00:00+08:00",
+      "end_at": "<NEXT_DATE>T11:00:00+08:00"
     },
     {
       "op": "done",
       "id": "<task-id>",
-      "occurrence_key": "2026-12-25"
+      "occurrence_key": "<DATE>"
     },
     {
       "op": "delete",
