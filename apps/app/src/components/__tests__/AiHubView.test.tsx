@@ -463,7 +463,14 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     expect(within(view).getByText(/12 次/)).toBeTruthy();
 
     // Only Connection, Requests, Proposals are open by default; Activity, Policy, Advanced collapsed
-    expect(screen.getByRole("button", { name: /连接与接入向导/ }).getAttribute("aria-expanded")).toBe("true");
+    const connBtn = screen.getByRole("button", { name: /连接详情与接入向导/ });
+    expect(connBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(connBtn);
+    expect(connBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Cherry Studio" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Trae" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "通义灵码" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Cline / 通用" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /委托单/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: /提案审批/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: /AI 活动流/ }).getAttribute("aria-expanded")).toBe("false");
@@ -773,6 +780,7 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     });
     render(<AiHubView />);
     await screen.findByTestId("ai-hub-view");
+    fireEvent.click(screen.getByRole("button", { name: /连接详情与接入向导/ }));
     fireEvent.click(screen.getByRole("button", { name: "复制配置" }));
     expect(await screen.findByText("无法自动复制，请手动复制配置")).toBeTruthy();
     expect(screen.queryByText(/已复制/)).toBeNull();

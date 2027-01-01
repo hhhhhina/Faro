@@ -1,3 +1,4 @@
+import { MCP_STDIO_SNIPPET, formatErrorMessage as errorMessage } from "../lib/mcpPresets";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   Brain,
@@ -57,22 +58,7 @@ const AI_PRESETS: ReadonlyArray<{
   },
 ];
 
-const MCP_STDIO_SNIPPET = JSON.stringify(
-  {
-    mcpServers: {
-      faro: {
-        command: "faro",
-        args: ["mcp"],
-      },
-    },
-  },
-  null,
-  2,
-);
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 export function SettingsAiMemoryTab() {
   const todayDate = useAppStore((s) => s.todayDate);

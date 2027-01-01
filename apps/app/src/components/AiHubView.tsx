@@ -31,63 +31,8 @@ import {
 import { isAndroidNative } from "../lib/androidBridge";
 import { useAiHubStore } from "../stores/aiHubStore";
 import { CollapsibleSection } from "./CollapsibleSection";
+import { AGENT_PROMPT_TEXT, MCP_CLIENT_TABS as SNIPPET_TABS, type SnippetClientId } from "../lib/mcpPresets";
 import { SettingsAiMemoryTab } from "./SettingsAiMemoryTab";
-
-type SnippetClientId = "antigravity" | "claude" | "cursor" | "codex" | "cli";
-
-const AGENT_PROMPT_TEXT =
-  "请连接 Faro（faro mcp），调用 list_ai_inbox 查看并处理我的待办委托单。";
-
-const JSON_MCP_SNIPPET = JSON.stringify(
-  {
-    mcpServers: {
-      faro: {
-        command: "faro",
-        args: ["mcp"],
-      },
-    },
-  },
-  null,
-  2,
-);
-
-const SNIPPET_TABS: ReadonlyArray<{
-  id: SnippetClientId;
-  label: string;
-  hint: string;
-  snippet: string;
-}> = [
-  {
-    id: "antigravity",
-    label: "Antigravity",
-    hint: "写入 Antigravity MCP 配置（使用 faro mcp stdio 传输）",
-    snippet: JSON_MCP_SNIPPET,
-  },
-  {
-    id: "claude",
-    label: "Claude",
-    hint: "写入 claude_desktop_config.json（使用 faro mcp stdio 传输）",
-    snippet: JSON_MCP_SNIPPET,
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    hint: "写入 .cursor/mcp.json（使用 faro mcp stdio 传输）",
-    snippet: JSON_MCP_SNIPPET,
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    hint: "写入 ~/.codex/config.toml（使用 faro mcp stdio 传输）",
-    snippet: `[mcp_servers.faro]\ncommand = "faro"\nargs = ["mcp"]`,
-  },
-  {
-    id: "cli",
-    label: "CLI 命令",
-    hint: "在终端直接启动 MCP 或查看 AI 工作台收件箱",
-    snippet: `faro mcp\n# 或查看委托单 / 提案状态：\nfaro ai status`,
-  },
-];
 
 const REQUEST_TEMPLATES: ReadonlyArray<{
   label: string;
@@ -670,13 +615,29 @@ export function AiHubView() {
         </div>
       )}
 
-      {/* 1. Connection & Setup Guide (defaultOpen: true) */}
+      {/* Compact Primary Status Strip (always visible) */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Plug size={12} style={{ color: "var(--accent)" }} />宿主状态</div>
+          <p className="mt-0.5 text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{toolCount} 个工具 · {writePolicy === "approve" ? "需确认" : "自动执行"}</p>
+        </div>
+        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Bot size={12} style={{ color: "var(--accent)" }} />最近连接</div>
+          <p className="mt-0.5 truncate text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{lastSeen ? `${lastSeen.agent_name} · 今日 ${lastSeen.calls_today} 次` : "等待 Agent 接入"}</p>
+        </div>
+        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Sparkles size={12} style={{ color: "var(--accent)" }} />待处理队列</div>
+          <p className="mt-0.5 text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{pendingRequestCount} 委托 · {pendingProposals.length} 提案</p>
+        </div>
+      </div>
+
+      {/* 1. Connection & Setup Guide (collapsed by default — progressive disclosure) */}
       <div className="glass-surface rounded-2xl p-4">
         <CollapsibleSection
           sectionId="ai-hub-connection"
-          title="连接与接入向导"
-          badge={`${toolCount} 个工具`}
-          defaultOpen={true}
+          title="连接详情与接入向导"
+          badge="支持国产 Agent"
+          defaultOpen={false}
           bodyClassName="space-y-3 pt-3"
         >
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">

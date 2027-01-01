@@ -296,21 +296,7 @@ pub fn run_cli() {
                     }
                 }
             }
-            let tmp_name = format!(
-                ".{}.{}.tmp",
-                out_path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json"),
-                format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
-            );
-            let tmp_path = out_path.with_file_name(tmp_name);
-            let write_res = (|| -> std::io::Result<()> {
-                let mut f = std::fs::File::create(&tmp_path)?;
-                f.write_all(json_text.as_bytes())?;
-                f.sync_all()?;
-                drop(f);
-                std::fs::rename(&tmp_path, &out_path)
-            })();
-            if let Err(err) = write_res {
-                let _ = std::fs::remove_file(&tmp_path);
+            if let Err(err) = faro_core::io::backup::write_atomic_synced(&out_path, json_text.as_bytes()) {
                 write_error(
                     &format!("failed to write backup file '{}': {err}", out_path.display()),
                     cli.json,

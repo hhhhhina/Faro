@@ -385,7 +385,7 @@ fn is_authorized(header: Option<&str>, expected_token: &str) -> bool {
     let Some(provided) = extract_bearer_token(header) else {
         return false;
     };
-    constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+    faro_core::sync::constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
 }
 
 fn resolve_mcp_scope(db: &FaroDb, header: Option<&str>, ipc_token: &str) -> Option<McpScope> {
@@ -393,21 +393,10 @@ fn resolve_mcp_scope(db: &FaroDb, header: Option<&str>, ipc_token: &str) -> Opti
     if let Ok(Some(scope)) = MemoryRepo::verify_mcp_token(db, presented) {
         return Some(scope);
     }
-    if constant_time_eq(presented.as_bytes(), ipc_token.as_bytes()) {
+    if faro_core::sync::constant_time_eq(presented.as_bytes(), ipc_token.as_bytes()) {
         return Some(McpScope::ReadWrite);
     }
     None
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    let max_len = a.len().max(b.len());
-    for i in 0..max_len {
-        let ab = a.get(i).copied().unwrap_or(0);
-        let bb = b.get(i).copied().unwrap_or(0);
-        diff |= usize::from(ab ^ bb);
-    }
-    diff == 0
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, String> {

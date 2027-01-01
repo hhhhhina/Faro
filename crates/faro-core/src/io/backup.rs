@@ -1901,7 +1901,7 @@ const AUTO_BACKUP_SUFFIX: &str = ".json";
 
 /// Writes at most one full JSON snapshot per calendar day (`faro-auto-YYYY-MM-DD.json`) atomically
 /// into `backup_dir` and retains only the newest `max_keep` auto-backups (default 7).
-fn write_atomic_synced(target_path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic_synced(target_path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = target_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let fname = target_path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json");
