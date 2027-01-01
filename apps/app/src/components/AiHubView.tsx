@@ -170,8 +170,8 @@ function renderActivityRow(
     <div
       key={entry.batch_id}
       data-testid={`ai-activity-${entry.batch_id}`}
-      className="glass-card p-3"
-      style={{ opacity: isUndone ? 0.65 : 1 }}
+      className="rounded-xl px-3 py-2.5"
+      style={{ backgroundColor: "var(--bg-hover)", opacity: isUndone ? 0.65 : 1 }}
     >
       <div className="flex items-start justify-between gap-2.5">
         <div className="min-w-0 flex-1">
@@ -976,10 +976,7 @@ export function AiHubView() {
                   {preview.length > 0 && (
                     <div
                       className="flex flex-wrap gap-1.5 rounded-lg p-2"
-                      style={{
-                        backgroundColor: "var(--bg-hover)",
-                        border: "1px solid var(--border-subtle)",
-                      }}
+                      style={{ backgroundColor: "var(--bg-hover)" }}
                     >
                       {preview.map((item) => (
                         <span

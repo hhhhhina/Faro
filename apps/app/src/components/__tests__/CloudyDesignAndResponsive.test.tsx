@@ -333,7 +333,7 @@ describe("Cloudy liquid glass design, desk-calendar flip motion & HyperOS 4 resp
       );
     });
 
-    fireEvent.change(screen.getByLabelText("侧边栏形态"), {
+    fireEvent.change(screen.getByRole("combobox", { name: "侧边栏形态" }), {
       target: { value: "capsule" },
     });
     await waitFor(() => {

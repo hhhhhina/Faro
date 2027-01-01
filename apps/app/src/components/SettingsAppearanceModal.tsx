@@ -1047,7 +1047,6 @@ export function SettingsAppearanceModal({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <p className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>侧边栏形态</p>
-                              <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>切换展开、贴边收缩或悬浮胶囊侧边栏</p>
                             </div>
                             <div className="flex gap-1.5" role="group" aria-label="侧边栏形态">
                               {([{ id: "expanded", label: "展开" }, { id: "collapsed", label: "收缩栏" }, { id: "capsule", label: "悬浮胶囊" }] as const).map((opt) => {

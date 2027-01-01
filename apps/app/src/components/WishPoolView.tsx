@@ -294,7 +294,7 @@ export function WishPoolView() {
                 {spendBalance}
               </span>
               <span className="text-xs font-medium" style={{ color: "var(--text-tertiary)" }}>
-                分（可随时兑现 T1/T2）
+                分
               </span>
             </div>
           </div>
@@ -302,10 +302,7 @@ export function WishPoolView() {
           {/* T3 Dream Lighthouse Progress */}
           <div
             className="rounded-2xl p-3.5 md:col-span-8"
-            style={{
-              backgroundColor: "var(--bg-hover)",
-              border: "1px solid var(--border-subtle)",
-            }}
+            style={{ backgroundColor: "var(--bg-hover)" }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
@@ -714,10 +711,7 @@ export function WishPoolView() {
                   <div
                     key={entry.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                    style={{
-                      backgroundColor: "var(--bg-hover)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
+                    style={{ backgroundColor: "var(--bg-hover)" }}
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span

@@ -393,7 +393,6 @@ export function SettingsAiMemoryTab() {
           className="rounded-xl p-3 text-[12px] leading-relaxed"
           style={{
             backgroundColor: "var(--bg-hover)",
-            border: "1px solid var(--border-subtle)",
             color: "var(--text-primary)",
           }}
         >
@@ -404,7 +403,7 @@ export function SettingsAiMemoryTab() {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div
               className="rounded-xl p-2.5"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
                 近 7 天专注
@@ -419,7 +418,7 @@ export function SettingsAiMemoryTab() {
 
             <div
               className="rounded-xl p-2.5"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
                 近 7 天完工
@@ -434,7 +433,7 @@ export function SettingsAiMemoryTab() {
 
             <div
               className="rounded-xl p-2.5"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
                 黄金破冰时段
@@ -444,14 +443,11 @@ export function SettingsAiMemoryTab() {
                   ? `${String(facts.peak_icebreaker_hour).padStart(2, "0")}:00`
                   : "暂无"}
               </p>
-              <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
-                开荒高产窗口
-              </p>
             </div>
 
             <div
               className="rounded-xl p-2.5"
-              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              style={{ backgroundColor: "var(--bg-hover)" }}
             >
               <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
                 7 天抗拒度分布
@@ -459,9 +455,6 @@ export function SettingsAiMemoryTab() {
               <p className="mt-0.5 text-[12px] font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>
                 L1 {facts.resistance_distribution_7d.l1} · L2 {facts.resistance_distribution_7d.l2} · L3{" "}
                 {facts.resistance_distribution_7d.l3}
-              </p>
-              <p className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>
-                客观统计 · 零写表
               </p>
             </div>
           </div>
@@ -524,7 +517,7 @@ export function SettingsAiMemoryTab() {
 
           {memories.length === 0 ? (
             <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              暂无偏好记忆，你或外部 Agent 写入后会实时显示在此处。
+              暂无偏好记忆
             </p>
           ) : (
             <div className="space-y-1.5">
@@ -534,8 +527,7 @@ export function SettingsAiMemoryTab() {
                   data-testid={`memory-item-${mem.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
                   style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)",
+                    backgroundColor: "var(--bg-hover)",
                     opacity: mem.muted ? 0.62 : 1,
                   }}
                 >
@@ -677,10 +669,7 @@ export function SettingsAiMemoryTab() {
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div
                 className="rounded-xl p-2.5"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)",
-                }}
+                style={{ backgroundColor: "var(--bg-hover)" }}
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
@@ -716,10 +705,7 @@ export function SettingsAiMemoryTab() {
 
               <div
                 className="rounded-xl p-2.5"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  border: "1px solid var(--border-subtle)",
-                }}
+                style={{ backgroundColor: "var(--bg-hover)" }}
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>

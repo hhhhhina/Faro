@@ -2481,7 +2481,7 @@ describe("StrongAlertWindow, Personalization Settings UI & Faro Branding", () =>
     // SettingsAiMemoryTab explicitly mentions 40 tools and faro mcp / /mcp
     render(<SettingsAiMemoryTab />);
     const aiTab = await screen.findByTestId("settings-ai-memory-tab");
-    expect(aiTab.textContent).toContain("40 个全量控制工具");
+    expect(aiTab.textContent).toContain("40 个工具");
     expect(aiTab.textContent).toContain("faro mcp");
     expect(aiTab.textContent).toContain("/mcp");
   });

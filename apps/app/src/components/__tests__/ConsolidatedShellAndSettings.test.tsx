@@ -353,7 +353,7 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
     fireEvent.click(within(sidebarNav).getByRole("button", { name: "AI" }));
     const advancedBtn = await screen.findByRole(
       "button",
-      { name: /高级（记忆与可选模型）/ },
+      { name: /^高级/ },
       { timeout: 3000 },
     );
     expect(advancedBtn.getAttribute("aria-expanded")).toBe("false");

@@ -786,19 +786,26 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     const sidebar = screen.getByTestId("app-sidebar");
     expect(sidebar.getAttribute("data-sidebar-mode")).toBe("expanded");
 
-    // Collapse to icon rail, then switch to floating capsule dock, then back to expanded
-    fireEvent.click(within(sidebar).getByRole("button", { name: "收缩侧边栏" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("collapsed");
+    // Sidebar mode controls moved into Settings -> Appearance (022a5f8); verify Sidebar renders each mode
+    expect(within(sidebar).queryByRole("button", { name: "收缩侧边栏" })).toBeNull();
+    await act(async () => {
+      useThemeStore.setState({
+        localAppearance: { ...DEFAULT_LOCAL_APPEARANCE, sidebar_mode: "collapsed" },
+      });
     });
-    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "切换胶囊侧边栏" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("capsule");
+    expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("collapsed");
+    await act(async () => {
+      useThemeStore.setState({
+        localAppearance: { ...DEFAULT_LOCAL_APPEARANCE, sidebar_mode: "capsule" },
+      });
     });
-    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "展开侧边栏" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("expanded");
+    expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("capsule");
+    await act(async () => {
+      useThemeStore.setState({
+        localAppearance: { ...DEFAULT_LOCAL_APPEARANCE, sidebar_mode: "expanded" },
+      });
     });
+    expect(screen.getByTestId("app-sidebar").getAttribute("data-sidebar-mode")).toBe("expanded");
 
     // Task header segmented switcher tabs
     const scopeTabs = screen.getByRole("tablist", { name: "任务范围切换" });
