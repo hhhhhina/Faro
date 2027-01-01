@@ -431,7 +431,7 @@ describe("Economy & Memory Frontend UI: WishPool, Icebreaker Tunnel, Diagnosis, 
 
     fireEvent.click(within(menu).getByRole("menuitem", { name: /换 2 分钟机械步/ }));
     await waitFor(() => {
-      expect(mockApi.taskDiagnose).toHaveBeenCalledWith("task-stuck-1", "swap_2min");
+      expect(mockApi.taskDiagnose).toHaveBeenCalledWith("task-stuck-1", "swap_two_min");
     });
 
     // Click wish pill navigates to focus rewards tab

@@ -1,4 +1,4 @@
-import { TaskOutcomeBadge, isTaskFailed } from "./TaskOutcomeBadge";
+import { TaskOutcomeBadge, computeDisplayTaskScore, isTaskFailed } from "./TaskOutcomeBadge";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -976,6 +976,57 @@ export function TaskDetailDrawer() {
               disabled={isDeleted}
               onChange={(p) => void patchTask({ priority: p })}
             />
+          </div>
+
+          {/* Reward score & estimated minutes */}
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-1.5 text-xs" style={{ color: "var(--text-secondary)" }}>
+              奖励分数
+            </span>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  disabled={isDeleted}
+                  aria-label="奖励分数"
+                  key={`pts-${task.id}-${task.reward_points ?? ""}`}
+                  defaultValue={task.reward_points ?? computeDisplayTaskScore(task)}
+                  onBlur={(e) => {
+                    const v = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(v) && v >= 1 && v <= 200 && v !== task.reward_points) {
+                      void patchTask({ reward_points: v });
+                    }
+                  }}
+                  className="control-surface w-16 px-2 py-1 text-right text-xs tabular-nums"
+                />
+                <span>分</span>
+              </label>
+              <label className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  disabled={isDeleted}
+                  aria-label="预估时长"
+                  placeholder="分钟"
+                  key={`min-${task.id}-${task.estimated_minutes ?? ""}`}
+                  defaultValue={task.estimated_minutes ?? ""}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    const next = raw === "" ? null : Number.parseInt(raw, 10);
+                    if (next === null || (Number.isFinite(next) && next >= 1 && next <= 600)) {
+                      if (next !== (task.estimated_minutes ?? null)) {
+                        void patchTask({ estimated_minutes: next });
+                      }
+                    }
+                  }}
+                  className="control-surface w-16 px-2 py-1 text-right text-xs tabular-nums"
+                />
+                <span>分钟</span>
+              </label>
+            </div>
           </div>
 
           {/* Quadrant */}

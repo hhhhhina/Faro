@@ -619,6 +619,16 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
       );
     });
 
+    // Explicit penalty_enabled toggle switch on Reminders page
+    const penaltyToggle = screen.getByTestId("toggle-penalty-enabled");
+    expect(penaltyToggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(penaltyToggle);
+    await waitFor(() => {
+      expect(mockApi.appPreferencesSave).toHaveBeenCalledWith(
+        expect.objectContaining({ penalty_enabled: false }),
+      );
+    });
+
     // Advanced reminders collapsed by default; expanding shows catalog entries (Windows only on desktop)
     const advRemindersToggle = screen.getByRole("button", { name: /高级提醒与默认偏好/ });
     expect(advRemindersToggle.getAttribute("aria-expanded")).toBe("false");

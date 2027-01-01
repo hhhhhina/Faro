@@ -1,4 +1,4 @@
-import { TaskOutcomeBadge, isTaskFailed } from "./TaskOutcomeBadge";
+import { TaskOutcomeBadge, computeDisplayTaskScore, isTaskFailed } from "./TaskOutcomeBadge";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -798,6 +798,17 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
               <Plus size={12} />
               <span>子任务</span>
             </button>
+            <span
+              data-testid="task-score-pill"
+              title="奖励分数"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[0.6875rem] font-medium tabular-nums"
+              style={{
+                backgroundColor: "var(--bg-hover)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {computeDisplayTaskScore(task)} 分
+            </span>
             <PriorityPicker
               compact
               value={task.priority}

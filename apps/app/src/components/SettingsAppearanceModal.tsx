@@ -1476,6 +1476,45 @@ export function SettingsAppearanceModal({
                         )}
                       </section>
 
+                      {/* Task reward & penalty settings */}
+                      <section className="glass-surface rounded-2xl p-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                              失败惩罚与拖延减半
+                            </p>
+                            <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                              截止后完成奖励减半，标记失败扣一半分数
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={preferences.penalty_enabled ?? true}
+                            aria-label="失败惩罚与拖延减半"
+                            data-testid="toggle-penalty-enabled"
+                            onClick={() => {
+                              const next = !(preferences.penalty_enabled ?? true);
+                              void updatePreferences({ penalty_enabled: next }).catch((err) => {
+                                setActionError(err instanceof Error ? err.message : String(err));
+                              });
+                            }}
+                            className="faro-transition relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5"
+                            style={{
+                              backgroundColor: (preferences.penalty_enabled ?? true) ? "var(--accent)" : "var(--bg-hover)",
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200"
+                              style={{
+                                transform: (preferences.penalty_enabled ?? true) ? "translateX(16px)" : "translateX(0)",
+                              }}
+                            />
+                          </button>
+                        </div>
+                      </section>
+
                       {/* Default-collapsed generic Advanced reminders section */}
                       <section className="glass-surface rounded-2xl p-4">
                         <CollapsibleSection

@@ -170,6 +170,8 @@ export interface CreateTaskInput {
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
   reminder_message?: string | null;
+  reward_points?: number | null;
+  estimated_minutes?: number | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
@@ -202,6 +204,8 @@ export interface UpdateTaskInput {
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
   reminder_message?: string | null;
+  reward_points?: number | null;
+  estimated_minutes?: number | null;
   tags?: string[];
   reminders?: TaskReminderInput[];
 }
