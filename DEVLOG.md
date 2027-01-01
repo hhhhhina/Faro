@@ -1,22 +1,22 @@
 # 更新日志（DEVLOG）
 
-记录 **Faro · 澄屿** 自 `0.1.0` 至 `0.8.0` 的版本演进、功能变更与发行实测指标。  
+记录 **Faro · 澄屿** 自 `0.1.0` 至 `0.8.1` 的版本演进、功能变更与发行实测指标。  
 相关架构与模块设计文档见 [docs/design/](docs/design/)。
 
 ---
 
-## 0.8.0 发行版实测指标
+## 0.8.1 发行版实测指标
 
 | 维度 | 实测指标 |
 | :--- | :--- |
-| **Windows 客户端** | `FaroApp.exe` **9.88 MB**（`10,355,200 B`）；`--silent` 静默启动 **0 个 WebView2 进程**，Rust 宿主 **Private 4.04 MB / 工作集 5.55 MB**（处理 HTTP 与 stdio MCP 请求后保持 Private 4.04 MB / 工作集 5.55 MB） |
-| **Windows CLI / MCP** | `faro.exe` **6.01 MB**（`6,301,696 B`，纯 Rust 零 Node 依赖；`POST /mcp` 与 `faro mcp` 均提供 `serverInfo.name = "faro-mcp"` 与 **40 个工具**） |
-| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,475,255 B`，较 `0.7.0` 净瘦身 **149.7 KiB**，v2 签名，单 `arm64-v8a` `libfaro_app_lib.so`，**22 / 22** JNI 导出符号） |
-| **自动化测试** | **349 / 349 全部通过**（前端 Vitest 128 + Rust `faro-core` 146 / `faro-ffi` 10 / `faro-cli` 22 / `faro-app` 43） |
+| **Windows 客户端** | `FaroApp.exe` **9.96 MB**（`10,439,680 B`；内嵌最新 `dist/assets/main-D63aao3B.js`）；`--silent` 静默启动 **0 个 WebView2 进程** |
+| **Windows CLI / MCP** | `faro.exe` **6.07 MB**（`6,367,232 B`，纯 Rust 零 Node 依赖；`POST /mcp` 与 `faro mcp` 均提供 `serverInfo.name = "faro-mcp"` 与 **40 个工具**） |
+| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **12.94 MB**（`13,568,735 B`，v2 签名，单 `arm64-v8a` `libfaro_app_lib.so`，**22 / 22** JNI 导出符号） |
+| **自动化测试** | **356 / 356 全部通过**（前端 Vitest 131 + Rust `faro-core` 149 / `faro-ffi` 10 / `faro-cli` 22 / `faro-app` 44） |
 
 ---
 
-## [Unreleased] — 2027-01-01（`2d42fbe` → 后续修复）
+## [0.8.1] — 2027-01-01
 
 ### 新增
 - **任务列表排序切换（`987d0d5` + 主页头显式透出）**：主页与列表页支持 `时间` / `优先级` 排序切换（持久化到 `localStorage`，无截止日期排后，同优先级按时间稳定排序）。
@@ -34,7 +34,7 @@
 ### 修复
 - **番茄悬浮小窗防抖与多屏坐标（`d3ca805`）**：悬停监听从全宽透明根容器移至可见竖条把手与胶囊主体；新增 `200ms` 悬停确认防抖、`350ms` 吸附防抖/锁定锁；仅响应键盘 `:focus-visible` 聚焦展开；多屏坐标优先使用 `monitor.scaleFactor`。
 - **契约与测试对齐（`987d0d5` / `568fda1`）**：修复 `swap_2min` → `swap_two_min` 命名统一、修复 `upsert_folder` 误参及 `upsert_task_occurrence` `ON CONFLICT` 漏参、修复 `redeem_wish` 本地日期与 `formatDueBadge` 时区。
-- **实机可见性与持久化修复**：
+- **实机可见性与持久化修复（`233a595`）**：
   - 将 `时间 / 优先级` 排序切换器提升至 `TodayHomeView` 顶栏并透传至内嵌 `TaskListView`，修复嵌入模式下排序按钮完全被隐藏的问题。
   - 在 Tauri `UpdateTaskPatch` 补齐 `reward_points` 与 `estimated_minutes` 双向透传，修复 `TaskDetailDrawer` 修改奖励分数与预估时长在保存时静默丢失的问题。
   - 不可调整大小的悬浮窗（`capsule`）强制采用默认 `204 × 48` 尺寸，忽略数据库中历史残留的 `260 × 64` 宽高并同步更新 `faro-app` 单元测试；同步放宽高 DPI 下的位置保存高度阈值至 `40px`。
