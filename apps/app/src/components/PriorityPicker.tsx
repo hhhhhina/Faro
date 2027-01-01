@@ -94,7 +94,7 @@ export function PriorityPicker({
             setOpen((prev) => !prev);
           }
         }}
-        className={`dida-transition inline-flex items-center gap-1 rounded-lg font-medium disabled:opacity-40 ${
+        className={`faro-transition inline-flex items-center gap-1 rounded-lg font-medium disabled:opacity-40 ${
           compact
             ? isUnsetCompact
               ? `h-7 w-7 justify-center ${
@@ -146,7 +146,7 @@ export function PriorityPicker({
                   onChange(opt.value);
                   setOpen(false);
                 }}
-                className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
                 style={{
                   color: opt.color,
                   backgroundColor: selected ? opt.softBg : "transparent",

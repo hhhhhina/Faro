@@ -32,7 +32,9 @@ import {
   type TaskReminderInput,
   type UpdateTaskInput,
 } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
+import { CollapsibleSection } from "./CollapsibleSection";
 import { AnimatedCheckbox, SPRING_SMOOTH } from "./MotionPrimitives";
 import { PRIORITY_COLOR, PriorityPicker } from "./PriorityPicker";
 import {
@@ -360,6 +362,7 @@ export function TaskDetailDrawer() {
   const [microStepDraft, setMicroStepDraft] = useState("");
   const [prepDraftMd, setPrepDraftMd] = useState("");
   const [reminderMessageDraft, setReminderMessageDraft] = useState("");
+  const [waitingReasonDraft, setWaitingReasonDraft] = useState("");
   const [scouting, setScouting] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [tunnelOpen, setTunnelOpen] = useState(false);
@@ -380,6 +383,7 @@ export function TaskDetailDrawer() {
     setMicroStepDraft(task.micro_step_0 ?? "");
     setPrepDraftMd(task.prep_draft_md ?? "");
     setReminderMessageDraft(task.reminder_message ?? "");
+    setWaitingReasonDraft(task.waiting_reason ?? "");
     setSaveState(null);
     setError(null);
   }, [task?.id, task?.updated_at]);
@@ -404,6 +408,12 @@ export function TaskDetailDrawer() {
 
   const isDeleted = Boolean(task && (task.deleted_at !== null || task.status === "deleted"));
 
+  useBackHandler(
+    selectedTaskId !== null,
+    () => selectTask(null),
+    "task-detail",
+  );
+
   useEffect(() => {
     if (!task) return;
     void refreshSelectedSubtasks(task.id, isDeleted);
@@ -417,6 +427,26 @@ export function TaskDetailDrawer() {
   const recurrenceRule = task ? parseRecurrenceRule(task.recurrence_rule_json) : null;
   const directSubtasks = selectedTaskSubtasks;
   const doneSubtaskCount = directSubtasks.filter((s) => s.status === "done").length;
+  const notesBadge =
+    openMarkdownTodos.length > 0
+      ? `待办 ${openMarkdownTodos.length}`
+      : notesDraft.trim().length > 0
+        ? "有内容"
+        : undefined;
+  const advancedBadge = (() => {
+    if (!task) return undefined;
+    if (task.resistance_level === "l3") return "L3";
+    if (task.resistance_level === "l2") return "L2";
+    if (
+      task.micro_step_0?.trim() ||
+      task.prep_draft_md?.trim() ||
+      task.reminder_message?.trim() ||
+      task.waiting_reason?.trim()
+    ) {
+      return "已设";
+    }
+    return undefined;
+  })();
 
   async function patchTask(patch: UpdateTaskInput) {
     if (!task || isDeleted) return;
@@ -459,6 +489,20 @@ export function TaskDetailDrawer() {
       return;
     }
     await patchTask({ reminder_message: nextValue });
+  }
+
+  async function handleWaitingReasonBlur() {
+    if (!task || isDeleted) return;
+    const trimmed = waitingReasonDraft.trim();
+    const nextValue = trimmed.length > 0 ? trimmed : null;
+    const currentValue = task.waiting_reason ?? null;
+    if (nextValue === currentValue) {
+      if (waitingReasonDraft !== (currentValue ?? "")) {
+        setWaitingReasonDraft(currentValue ?? "");
+      }
+      return;
+    }
+    await patchTask({ waiting_reason: nextValue });
   }
 
   async function handlePrepBlur() {
@@ -815,7 +859,7 @@ export function TaskDetailDrawer() {
                   setError(err instanceof Error ? err.message : String(err)),
                 )
               }
-              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
+              className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500"
               style={{ color: "var(--text-secondary)" }}
             >
               <Trash2 size={14} />
@@ -825,7 +869,7 @@ export function TaskDetailDrawer() {
             type="button"
             aria-label="关闭详情面板"
             onClick={() => selectTask(null)}
-            className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+            className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: "var(--text-secondary)" }}
           >
             <X size={15} />
@@ -925,144 +969,6 @@ export function TaskDetailDrawer() {
               ))}
             </select>
           </div>
-        </section>
-
-        {/* M5 Anti-Procrastination & Icebreaker Section */}
-        <section
-          data-testid="drawer-m5-section"
-          className="space-y-2.5 pt-4"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3
-              className="flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {task.ice_broken ? (
-                <ShieldCheck size={13} style={{ color: "#10b981" }} />
-              ) : (
-                <Shield size={13} style={{ color: "var(--accent)" }} />
-              )}
-              抗拒度与破冰准备
-            </h3>
-
-            {!isDeleted && (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={scouting}
-                  onClick={() => void handleDrawerScout()}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold text-white disabled:opacity-45"
-                  style={{
-                    background: "linear-gradient(135deg, var(--accent), #8b5cf6)",
-                  }}
-                >
-                  <Sparkles size={10} />
-                  {scouting ? "侦察中..." : "AI 侦察破盾"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTunnelOpen(true)}
-                  className="dida-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium"
-                  style={{
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  单步隧道
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            {RESISTANCE_CHOICES.map((opt) => {
-              const active = (task.resistance_level ?? "l1") === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={isDeleted}
-                  aria-pressed={active}
-                  onClick={() => void patchTask({ resistance_level: opt.value })}
-                  className="dida-transition rounded-lg border py-1 text-[11px] font-semibold disabled:opacity-45"
-                  style={{
-                    borderColor: active ? opt.color : "var(--border-subtle)",
-                    backgroundColor: active ? opt.bg : "var(--bg-elevated)",
-                    color: active ? opt.color : "var(--text-secondary)",
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-1">
-            <label
-              className="block text-[0.6875rem]"
-              style={{ color: "var(--text-tertiary)" }}
-            >
-              第 0 步破盾微动作
-            </label>
-            <input
-              type="text"
-              disabled={isDeleted}
-              value={microStepDraft}
-              onChange={(e) => setMicroStepDraft(e.target.value)}
-              onBlur={() => void handlePrepBlur()}
-              placeholder="例如：打开空白文档写下 3 行标题（5 分钟）"
-              className="control-surface w-full px-2.5 py-1.5 text-xs"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              className="block text-[0.6875rem]"
-              style={{ color: "var(--text-tertiary)" }}
-            >
-              预备草稿 Markdown（前 30% 削血提纲）
-            </label>
-            <textarea
-              rows={3}
-              disabled={isDeleted}
-              value={prepDraftMd}
-              onChange={(e) => setPrepDraftMd(e.target.value)}
-              onBlur={() => void handlePrepBlur()}
-              placeholder="由 AI 侦察或外部 Agent 预填的启动草稿..."
-              className="control-surface w-full resize-y px-2.5 py-1.5 font-mono text-[11px] leading-relaxed"
-            />
-          </div>
-
-          {!isDeleted && (
-            <div className="space-y-1">
-              <span
-                className="block text-[0.6875rem]"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                4 选 1 零愧疚诊断
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {DRAWER_DIAGNOSE_ACTIONS.map((item) => (
-                  <button
-                    key={item.action}
-                    type="button"
-                    disabled={diagnosing}
-                    onClick={() => void handleDrawerDiagnose(item.action)}
-                    className="dida-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
-                    style={{
-                      borderColor: "var(--border-subtle)",
-                      backgroundColor: "var(--bg-elevated)",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
 
         {/* Schedule & timeblock */}
@@ -1190,165 +1096,6 @@ export function TaskDetailDrawer() {
           )}
         </section>
 
-        {/* Multi-Reminder Builder */}
-        <section
-          className="space-y-2.5 pt-4"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
-        >
-          <div className="flex items-center justify-between">
-            <h3
-              className="flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              <Bell size={13} />
-              提醒（{task.reminders.length}）
-            </h3>
-            <button
-              type="button"
-              disabled={isDeleted}
-              onClick={() => void handleAddReminder()}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-            >
-              <Plus size={11} />
-              添加提醒
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {task.is_all_day && task.reminders.length > 0 && (
-              <p
-                className="text-[0.6875rem]"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                全天任务按固定时刻提醒
-              </p>
-            )}
-            {task.reminders.map((rem, idx) => {
-              const useFixed = task.is_all_day || rem.fixed_time !== null;
-              return (
-                <div
-                  key={rem.id}
-                  className="flex flex-wrap items-center gap-1.5 rounded-xl p-2"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  <select
-                    disabled={isDeleted}
-                    value={rem.mode}
-                    onChange={(e) =>
-                      void handleUpdateReminder(idx, {
-                        mode: e.target.value as ReminderMode,
-                      })
-                    }
-                    className="control-surface px-1.5 py-1 text-[0.6875rem]"
-                  >
-                    {REMINDER_MODES.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    disabled={isDeleted || task.is_all_day}
-                    aria-label="提醒触发方式"
-                    value={useFixed ? "fixed" : "offset"}
-                    onChange={(e) =>
-                      void handleUpdateReminder(
-                        idx,
-                        e.target.value === "fixed"
-                          ? { fixed_time: "09:00", offset_minutes: 0 }
-                          : { fixed_time: null, offset_minutes: -15 },
-                      )
-                    }
-                    className="control-surface px-1.5 py-1 text-[0.6875rem] disabled:opacity-70"
-                  >
-                    {!task.is_all_day && <option value="offset">提前偏移</option>}
-                    <option value="fixed">固定时刻</option>
-                  </select>
-
-                  {useFixed ? (
-                    <input
-                      type="time"
-                      disabled={isDeleted}
-                      value={rem.fixed_time ?? "09:00"}
-                      onChange={(e) =>
-                        void handleUpdateReminder(idx, {
-                          fixed_time: e.target.value || "09:00",
-                        })
-                      }
-                      className="control-surface px-1.5 py-1 text-[0.6875rem]"
-                    />
-                  ) : (
-                    <select
-                      disabled={isDeleted}
-                      value={rem.offset_minutes ?? 0}
-                      onChange={(e) =>
-                        void handleUpdateReminder(idx, {
-                          offset_minutes: parseInt(e.target.value, 10),
-                        })
-                      }
-                      className="control-surface px-1.5 py-1 text-[0.6875rem]"
-                    >
-                      {OFFSET_PRESETS.map((p) => (
-                        <option key={p.value} value={p.value}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  <button
-                    type="button"
-                    aria-label="移除提醒"
-                    onClick={() => void handleRemoveReminder(idx)}
-                    className="ml-auto flex h-6 w-6 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
-                    style={{ color: "var(--text-tertiary)" }}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="space-y-1 pt-1">
-            <label
-              htmlFor="task-detail-reminder-message"
-              className="block text-[0.6875rem]"
-              style={{ color: "var(--text-tertiary)" }}
-            >
-              专属提醒语
-            </label>
-            <input
-              id="task-detail-reminder-message"
-              data-testid="detail-reminder-message-input"
-              aria-label="专属提醒语"
-              type="text"
-              maxLength={500}
-              disabled={isDeleted}
-              value={reminderMessageDraft}
-              onChange={(e) => setReminderMessageDraft(e.target.value)}
-              onBlur={() => void handleReminderMessageBlur()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  if (document.activeElement === e.currentTarget) {
-                    e.currentTarget.blur();
-                  } else {
-                    void handleReminderMessageBlur();
-                  }
-                }
-              }}
-              placeholder="留空则使用全局提醒模板..."
-              className="control-surface w-full px-2.5 py-1.5 text-xs"
-            />
-          </div>
-        </section>
-
         {/* Custom Recurrence Picker */}
         <section
           className="pt-4"
@@ -1426,46 +1173,22 @@ export function TaskDetailDrawer() {
           </form>
         </section>
 
-        {/* Unified Content & Subtasks Canvas */}
+        {/* Collapsible: Notes */}
         <section
-          data-testid="unified-content-section"
-          className="space-y-2.5 pt-4"
+          className="pt-3"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3
-              className="flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--text-primary)" }}
-            >
-              <ListTree size={13} />
-              <span>内容与子任务</span>
-              {directSubtasks.length > 0 && (
-                <span
-                  className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {doneSubtaskCount}/{directSubtasks.length}
-                </span>
-              )}
-            </h3>
-
-            <div className="flex items-center gap-1.5">
-              {!isDeleted && (
-                <button
-                  type="button"
-                  onClick={() => subtaskInputRef.current?.focus()}
-                  className="dida-transition inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  + 子任务
-                </button>
-              )}
+          <CollapsibleSection
+            sectionId="task-detail-notes"
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                <Pencil size={13} />
+                备注
+              </span>
+            }
+            badge={notesBadge}
+            bodyClassName="pt-2"
+            rightSlot={
               <div
                 className="flex items-center gap-0.5 rounded-lg p-0.5"
                 style={{ backgroundColor: "var(--bg-hover)" }}
@@ -1473,7 +1196,7 @@ export function TaskDetailDrawer() {
                 <button
                   type="button"
                   onClick={() => setNotesMode("edit")}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     backgroundColor:
                       notesMode === "edit" ? "var(--bg-elevated)" : "transparent",
@@ -1494,7 +1217,7 @@ export function TaskDetailDrawer() {
                     }
                     setNotesMode("preview");
                   }}
-                  className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     backgroundColor:
                       notesMode === "preview" ? "var(--bg-elevated)" : "transparent",
@@ -1508,23 +1231,91 @@ export function TaskDetailDrawer() {
                   预览
                 </button>
               </div>
-            </div>
-          </div>
-
-          <div
-            className="space-y-2.5 p-3"
-            style={{
-              borderRadius: "var(--radius-card)",
-              backgroundColor: "var(--bg-hover)",
-              border: "1px solid var(--border-subtle)",
-            }}
+            }
           >
-            {/* Direct Subtasks Checklist */}
-            <div className="space-y-1">
+            <div
+              className="space-y-2 p-3"
+              style={{
+                borderRadius: "var(--radius-card)",
+                backgroundColor: "var(--bg-hover)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              {notesMode === "edit" ? (
+                <>
+                  {!isDeleted && openMarkdownTodos.length > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={promotingTodos}
+                        onClick={() => void handlePromoteMarkdownTodos()}
+                        className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95 disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        <ArrowUpRight size={11} />
+                        将 Markdown 待办转为子任务（{openMarkdownTodos.length}）
+                      </button>
+                    </div>
+                  )}
+                  <textarea
+                    ref={notesTextareaRef}
+                    disabled={isDeleted}
+                    rows={5}
+                    value={notesDraft}
+                    onChange={(e) => setNotesDraft(e.target.value)}
+                    onBlur={() => void handleNotesBlur()}
+                    placeholder="支持标题、列表、- [ ] 待办、**加粗**、`代码`、引用和链接..."
+                    className="min-h-[112px] w-full resize-none bg-transparent text-xs leading-relaxed outline-none disabled:opacity-50"
+                    style={{ color: "var(--text-primary)" }}
+                  />
+                </>
+              ) : (
+                <div className="min-h-[112px]">
+                  <MarkdownPreview
+                    content={notesDraft}
+                    onToggleChecklist={
+                      isDeleted
+                        ? undefined
+                        : (idx) => void handleToggleChecklist(idx)
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </CollapsibleSection>
+        </section>
+
+        {/* Collapsible: Subtasks */}
+        <section
+          className="pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <CollapsibleSection
+            sectionId="task-detail-subtasks"
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                <ListTree size={13} />
+                子任务
+              </span>
+            }
+            badge={`${doneSubtaskCount}/${directSubtasks.length}`}
+            bodyClassName="pt-2"
+          >
+            <div
+              className="space-y-1 p-2.5"
+              style={{
+                borderRadius: "var(--radius-card)",
+                backgroundColor: "var(--bg-hover)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
               {directSubtasks.map((sub) => (
                 <div
                   key={sub.id}
-                  className="dida-transition flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/5"
+                  className="faro-transition flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <AnimatedCheckbox
                     size="sm"
@@ -1584,57 +1375,338 @@ export function TaskDetailDrawer() {
                 )}
               </form>
             </div>
+          </CollapsibleSection>
+        </section>
 
-            {/* Subtle hairline separator inside the unified canvas */}
-            <div style={{ borderTop: "1px solid var(--border-subtle)" }} />
-
-            {/* Markdown Notes & Interactive Checklist */}
+        {/* Collapsible: Reminders */}
+        <section
+          className="pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <CollapsibleSection
+            sectionId="task-detail-reminders"
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                <Bell size={13} />
+                提醒
+              </span>
+            }
+            badge={task.reminders.length}
+            bodyClassName="pt-2"
+          >
             <div className="space-y-2">
-              {notesMode === "edit" ? (
-                <>
-                  {!isDeleted && openMarkdownTodos.length > 0 && (
-                    <div className="flex justify-end">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={isDeleted}
+                  onClick={() => void handleAddReminder()}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  <Plus size={11} />
+                  添加提醒
+                </button>
+              </div>
+              {task.is_all_day && task.reminders.length > 0 && (
+                <p
+                  className="text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  全天任务按固定时刻提醒
+                </p>
+              )}
+              {task.reminders.map((rem, idx) => {
+                const useFixed = task.is_all_day || rem.fixed_time !== null;
+                return (
+                  <div
+                    key={rem.id}
+                    className="flex flex-wrap items-center gap-1.5 rounded-xl p-2"
+                    style={{
+                      backgroundColor: "var(--bg-hover)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <select
+                      disabled={isDeleted}
+                      value={rem.mode}
+                      onChange={(e) =>
+                        void handleUpdateReminder(idx, {
+                          mode: e.target.value as ReminderMode,
+                        })
+                      }
+                      className="control-surface px-1.5 py-1 text-[0.6875rem]"
+                    >
+                      {REMINDER_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      disabled={isDeleted || task.is_all_day}
+                      aria-label="提醒触发方式"
+                      value={useFixed ? "fixed" : "offset"}
+                      onChange={(e) =>
+                        void handleUpdateReminder(
+                          idx,
+                          e.target.value === "fixed"
+                            ? { fixed_time: "09:00", offset_minutes: 0 }
+                            : { fixed_time: null, offset_minutes: -15 },
+                        )
+                      }
+                      className="control-surface px-1.5 py-1 text-[0.6875rem] disabled:opacity-70"
+                    >
+                      {!task.is_all_day && <option value="offset">提前偏移</option>}
+                      <option value="fixed">固定时刻</option>
+                    </select>
+
+                    {useFixed ? (
+                      <input
+                        type="time"
+                        disabled={isDeleted}
+                        value={rem.fixed_time ?? "09:00"}
+                        onChange={(e) =>
+                          void handleUpdateReminder(idx, {
+                            fixed_time: e.target.value || "09:00",
+                          })
+                        }
+                        className="control-surface px-1.5 py-1 text-[0.6875rem]"
+                      />
+                    ) : (
+                      <select
+                        disabled={isDeleted}
+                        value={rem.offset_minutes ?? 0}
+                        onChange={(e) =>
+                          void handleUpdateReminder(idx, {
+                            offset_minutes: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="control-surface px-1.5 py-1 text-[0.6875rem]"
+                      >
+                        {OFFSET_PRESETS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-label="移除提醒"
+                      onClick={() => void handleRemoveReminder(idx)}
+                      className="ml-auto flex h-6 w-6 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
+                      style={{ color: "var(--text-tertiary)" }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </CollapsibleSection>
+        </section>
+
+        {/* Collapsible: Advanced (resistance, micro_step_0, reminder_message, waiting_reason) */}
+        <section
+          className="pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)" }}
+        >
+          <CollapsibleSection
+            sectionId="task-detail-advanced"
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                {task.ice_broken ? (
+                  <ShieldCheck size={13} style={{ color: "#10b981" }} />
+                ) : (
+                  <Shield size={13} style={{ color: "var(--accent)" }} />
+                )}
+                高级
+              </span>
+            }
+            badge={advancedBadge}
+            bodyClassName="pt-2.5"
+          >
+            <div data-testid="drawer-m5-section" className="space-y-3">
+              {!isDeleted && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={scouting}
+                    onClick={() => void handleDrawerScout()}
+                    className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-semibold text-white disabled:opacity-45"
+                    style={{
+                      background: "linear-gradient(135deg, var(--accent), #8b5cf6)",
+                    }}
+                  >
+                    <Sparkles size={10} />
+                    {scouting ? "侦察中..." : "AI 侦察破盾"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTunnelOpen(true)}
+                    className="faro-transition rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium"
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-elevated)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    单步隧道
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {RESISTANCE_CHOICES.map((opt) => {
+                  const active = (task.resistance_level ?? "l1") === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={isDeleted}
+                      aria-pressed={active}
+                      onClick={() => void patchTask({ resistance_level: opt.value })}
+                      className="faro-transition rounded-lg border py-1 text-[11px] font-semibold disabled:opacity-45"
+                      style={{
+                        borderColor: active ? opt.color : "var(--border-subtle)",
+                        backgroundColor: active ? opt.bg : "var(--bg-elevated)",
+                        color: active ? opt.color : "var(--text-secondary)",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  className="block text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  第 0 步破盾微动作
+                </label>
+                <input
+                  type="text"
+                  disabled={isDeleted}
+                  value={microStepDraft}
+                  onChange={(e) => setMicroStepDraft(e.target.value)}
+                  onBlur={() => void handlePrepBlur()}
+                  placeholder="例如：打开空白文档写下 3 行标题（5 分钟）"
+                  className="control-surface w-full px-2.5 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="task-detail-reminder-message"
+                  className="block text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  专属提醒语
+                </label>
+                <input
+                  id="task-detail-reminder-message"
+                  data-testid="detail-reminder-message-input"
+                  aria-label="专属提醒语"
+                  type="text"
+                  maxLength={500}
+                  disabled={isDeleted}
+                  value={reminderMessageDraft}
+                  onChange={(e) => setReminderMessageDraft(e.target.value)}
+                  onBlur={() => void handleReminderMessageBlur()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (document.activeElement === e.currentTarget) {
+                        e.currentTarget.blur();
+                      } else {
+                        void handleReminderMessageBlur();
+                      }
+                    }
+                  }}
+                  placeholder="留空则使用全局提醒模板..."
+                  className="control-surface w-full px-2.5 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="task-detail-waiting-reason"
+                  className="block text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  等待原因
+                </label>
+                <input
+                  id="task-detail-waiting-reason"
+                  aria-label="等待原因"
+                  type="text"
+                  disabled={isDeleted}
+                  value={waitingReasonDraft}
+                  onChange={(e) => setWaitingReasonDraft(e.target.value)}
+                  onBlur={() => void handleWaitingReasonBlur()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="例如：等待他人回复或前置任务完成..."
+                  className="control-surface w-full px-2.5 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  className="block text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  预备草稿 Markdown（前 30% 削血提纲）
+                </label>
+                <textarea
+                  rows={3}
+                  disabled={isDeleted}
+                  value={prepDraftMd}
+                  onChange={(e) => setPrepDraftMd(e.target.value)}
+                  onBlur={() => void handlePrepBlur()}
+                  placeholder="由 AI 侦察或外部 Agent 预填的启动草稿..."
+                  className="control-surface w-full resize-y px-2.5 py-1.5 font-mono text-[11px] leading-relaxed"
+                />
+              </div>
+
+              {!isDeleted && (
+                <div className="space-y-1">
+                  <span
+                    className="block text-[0.6875rem]"
+                    style={{ color: "var(--text-tertiary)" }}
+                  >
+                    4 选 1 零愧疚诊断
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {DRAWER_DIAGNOSE_ACTIONS.map((item) => (
                       <button
+                        key={item.action}
                         type="button"
-                        disabled={promotingTodos}
-                        onClick={() => void handlePromoteMarkdownTodos()}
-                        className="dida-transition inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95 disabled:opacity-50"
+                        disabled={diagnosing}
+                        onClick={() => void handleDrawerDiagnose(item.action)}
+                        className="faro-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
                         style={{
-                          backgroundColor: "var(--accent-soft)",
-                          color: "var(--accent)",
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--bg-elevated)",
+                          color: "var(--text-secondary)",
                         }}
                       >
-                        <ArrowUpRight size={11} />
-                        将 Markdown 待办转为子任务（{openMarkdownTodos.length}）
+                        {item.label}
                       </button>
-                    </div>
-                  )}
-                  <textarea
-                    ref={notesTextareaRef}
-                    disabled={isDeleted}
-                    rows={5}
-                    value={notesDraft}
-                    onChange={(e) => setNotesDraft(e.target.value)}
-                    onBlur={() => void handleNotesBlur()}
-                    placeholder="支持标题、列表、- [ ] 待办、**加粗**、`代码`、引用和链接..."
-                    className="min-h-[112px] w-full resize-none bg-transparent text-xs leading-relaxed outline-none disabled:opacity-50"
-                    style={{ color: "var(--text-primary)" }}
-                  />
-                </>
-              ) : (
-                <div className="min-h-[112px]">
-                  <MarkdownPreview
-                    content={notesDraft}
-                    onToggleChecklist={
-                      isDeleted
-                        ? undefined
-                        : (idx) => void handleToggleChecklist(idx)
-                    }
-                  />
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-          </div>
+          </CollapsibleSection>
         </section>
       </div>
           <SingleStepTunnelModal

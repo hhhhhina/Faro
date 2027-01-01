@@ -99,6 +99,8 @@ export const DEFAULT_LOCAL_APPEARANCE: LocalAppearanceConfig = {
   window_opacity: 0.78,
   widget_styles: {},
   sidebar_mode: "expanded",
+  home_layout: "cockpit",
+  home_bubble_order: [],
 };
 
 const RADIUS_TOKENS: Record<CornerRadius, { card: string; control: string }> = {

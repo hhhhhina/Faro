@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api, type ResistanceLevel, type Task } from "../lib/api";
+import { useBackHandler } from "../hooks/useBackHandler";
 import { useAppStore } from "../stores/appStore";
 import { useEconomyStore } from "../stores/economyStore";
 import { useFocusStore } from "../stores/focusStore";
@@ -69,6 +70,8 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
   const [claiming, setClaiming] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(task !== null, onClose, "single-step-tunnel");
 
   useEffect(() => {
     if (!task) return;
@@ -299,7 +302,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                 type="button"
                 aria-label="关闭破冰隧道"
                 onClick={onClose}
-                className="dida-transition cloudy-press-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition cloudy-press-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <X size={16} />
@@ -343,7 +346,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                       type="button"
                       disabled={scouting}
                       onClick={() => void handleAiScout()}
-                      className="dida-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                      className="faro-transition cloudy-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
                       style={{
                         background: "linear-gradient(135deg, var(--accent), #8b5cf6)",
                       }}
@@ -369,7 +372,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                           key={lvl}
                           type="button"
                           onClick={() => setResistance(lvl)}
-                          className="dida-transition rounded-lg px-2 py-0.5 text-[11px] font-medium"
+                          className="faro-transition rounded-lg px-2 py-0.5 text-[11px] font-medium"
                           style={{
                             backgroundColor:
                               resistance === lvl
@@ -394,7 +397,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                       type="button"
                       disabled={savingPrep}
                       onClick={() => void handleSavePrep()}
-                      className="dida-transition inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:brightness-95 disabled:opacity-40"
+                      className="faro-transition inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:brightness-95 disabled:opacity-40"
                       style={{
                         borderColor: "var(--border-subtle)",
                         backgroundColor: "var(--bg-elevated)",
@@ -459,7 +462,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                   <button
                     type="button"
                     onClick={() => setRunning((r) => !r)}
-                    className="dida-transition cloudy-press inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white"
+                    className="faro-transition cloudy-press inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white"
                     style={{ backgroundColor: "var(--accent)" }}
                   >
                     {running ? <Pause size={13} /> : <Play size={13} />}
@@ -472,7 +475,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                       setRunning(false);
                       setRemainingSec(ICEBREAKER_SECONDS);
                     }}
-                    className="dida-transition inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+                    className="faro-transition inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
                     style={{
                       borderColor: "var(--border-subtle)",
                       backgroundColor: "var(--bg-elevated)",
@@ -486,7 +489,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                   <button
                     type="button"
                     onClick={() => void handleLaunchPomodoro5m()}
-                    className="dida-transition inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+                    className="faro-transition inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
                     style={{
                       borderColor: "var(--border-subtle)",
                       backgroundColor: "var(--bg-elevated)",
@@ -500,7 +503,7 @@ export function SingleStepTunnelModal({ task, onClose }: SingleStepTunnelModalPr
                     type="button"
                     disabled={isIceBroken || claiming}
                     onClick={() => void handleClaimIcebreaker()}
-                    className="dida-transition cloudy-press ml-auto inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                    className="faro-transition cloudy-press ml-auto inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
                     style={{
                       backgroundColor: isIceBroken ? "#10b981" : "#f59e0b",
                     }}

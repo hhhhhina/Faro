@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/dida-core", "crates/dida-cli", "crates/dida-ffi", "apps/app/src-tauri"]
+members = ["crates/faro-core", "crates/faro-cli", "crates/faro-ffi", "apps/app/src-tauri"]
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.8.0"
 
 [profile.release]
 opt-level = "z"

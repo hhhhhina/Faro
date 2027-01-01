@@ -6,11 +6,11 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[cfg(not(target_os = "android"))]
-use dida_core::DidaDb;
-use dida_core::HolidayCalendar;
+use faro_core::FaroDb;
+use faro_core::HolidayCalendar;
 
 #[cfg(target_os = "android")]
-pub use dida_ffi::android_jni::*;
+pub use faro_ffi::android_jni::*;
 
 pub mod commands;
 #[cfg(desktop)]
@@ -60,20 +60,20 @@ impl ReminderWorkerState {
 }
 
 #[cfg(desktop)]
-struct DesktopMcpHostOps {
-    app_handle: tauri::AppHandle,
-    sounds_dir: PathBuf,
+pub(crate) struct DesktopMcpHostOps {
+    pub(crate) app_handle: tauri::AppHandle,
+    pub(crate) sounds_dir: PathBuf,
 }
 
 #[cfg(desktop)]
-impl dida_core::McpHostOps for DesktopMcpHostOps {
-    fn get_autostart(&self) -> dida_core::Result<bool> {
-        desktop_win::autostart_is_enabled().map_err(dida_core::DidaError::Validation)
+impl faro_core::McpHostOps for DesktopMcpHostOps {
+    fn get_autostart(&self) -> faro_core::Result<bool> {
+        desktop_win::autostart_is_enabled().map_err(faro_core::FaroError::Validation)
     }
 
-    fn set_autostart(&self, enabled: bool) -> dida_core::Result<bool> {
+    fn set_autostart(&self, enabled: bool) -> faro_core::Result<bool> {
         let actual =
-            desktop_win::set_autostart(enabled).map_err(dida_core::DidaError::Validation)?;
+            desktop_win::set_autostart(enabled).map_err(faro_core::FaroError::Validation)?;
         let app_clone = self.app_handle.clone();
         tauri::async_runtime::spawn(async move {
             tray::sync_autostart_check(&app_clone, actual);
@@ -84,7 +84,7 @@ impl dida_core::McpHostOps for DesktopMcpHostOps {
     fn import_custom_sound_from_path(
         &self,
         source_path: &str,
-    ) -> dida_core::Result<(String, String)> {
+    ) -> faro_core::Result<(String, String)> {
         commands::import_custom_sound_from_disk_path(&self.sounds_dir, source_path)
     }
 }
@@ -93,21 +93,21 @@ impl dida_core::McpHostOps for DesktopMcpHostOps {
 fn app_data_dir() -> Result<PathBuf, String> {
     if let Some(appdata) = std::env::var_os("APPDATA") {
         if !appdata.is_empty() {
-            return Ok(PathBuf::from(appdata).join("DidaLike"));
+            return Ok(PathBuf::from(appdata).join("Faro"));
         }
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(home).join(".config").join("DidaLike"));
+        return Ok(PathBuf::from(home).join(".config").join("Faro"));
     }
     Err("cannot determine application data directory".into())
 }
 
 #[cfg(desktop)]
 fn resolve_db_path() -> Result<PathBuf, String> {
-    if let Some(env_path) = std::env::var_os("DIDA_DB_PATH").filter(|v| !v.is_empty()) {
+    if let Some(env_path) = std::env::var_os("FARO_DB_PATH").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(env_path));
     }
-    Ok(app_data_dir()?.join("dida.db"))
+    Ok(app_data_dir()?.join("faro.db"))
 }
 
 #[cfg(mobile)]
@@ -122,12 +122,12 @@ fn resolve_db_path(app: &tauri::App) -> Result<PathBuf, String> {
             dir.display()
         )
     })?;
-    Ok(dir.join("dida.db"))
+    Ok(dir.join("faro.db"))
 }
 
 #[cfg(desktop)]
 fn resolve_ipc_file_path() -> Result<PathBuf, String> {
-    if let Some(env_path) = std::env::var_os("DIDA_IPC_FILE").filter(|v| !v.is_empty()) {
+    if let Some(env_path) = std::env::var_os("FARO_IPC_FILE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(env_path));
     }
     Ok(app_data_dir()?.join("ipc.json"))
@@ -162,9 +162,10 @@ pub fn run() {
             let db_path = resolve_db_path(app)?;
 
             #[cfg(target_os = "android")]
-            let db = dida_ffi::api::open_shared_db(&db_path)?;
+            let db = faro_ffi::api::open_shared_db(&db_path)?;
             #[cfg(not(target_os = "android"))]
-            let db = Arc::new(DidaDb::open(&db_path)?);
+            let db = Arc::new(FaroDb::open(&db_path)?);
+            let _ = faro_core::AiHubRepo::recover_interrupted_proposals(&db);
             let sounds_dir = db_path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -174,7 +175,7 @@ pub fn run() {
 
             #[cfg(desktop)]
             if let Ok(exe) = std::env::current_exe() {
-                let _ = dida_core::SettingsRepo::save_desktop_exe_path(
+                let _ = faro_core::SettingsRepo::save_desktop_exe_path(
                     &db,
                     &exe.to_string_lossy(),
                 );
@@ -183,8 +184,8 @@ pub fn run() {
             #[cfg(target_os = "android")]
             {
                 let app_handle_for_ffi = app.handle().clone();
-                dida_ffi::api::register_mutation_listener(Arc::new(move || {
-                    let _ = app_handle_for_ffi.emit("dida://data-changed", ());
+                faro_ffi::api::register_mutation_listener(Arc::new(move || {
+                    let _ = app_handle_for_ffi.emit("faro://data-changed", ());
                 }));
             }
 
@@ -195,8 +196,8 @@ pub fn run() {
 
             let app_handle_for_sync = app.handle().clone();
             let on_remote_applied = Arc::new(move || {
-                let _ = app_handle_for_sync.emit("dida://data-changed", ());
-                let _ = app_handle_for_sync.emit("dida://widget-style-changed", ());
+                let _ = app_handle_for_sync.emit("faro://data-changed", ());
+                let _ = app_handle_for_sync.emit("faro://widget-style-changed", ());
                 reminders::notify_worker(&app_handle_for_sync);
             });
             let sync_service = Arc::new(SyncService::start(
@@ -217,11 +218,13 @@ pub fn run() {
                 });
                 let on_mutated = Arc::new(move |signals: ipc_server::IpcMutationSignals| {
                     if signals.data_changed {
-                        let _ = app_handle.emit("dida://data-changed", ());
+                        let _ = app_handle.emit("faro://data-changed", ());
+                    }
+                    if signals.sync_changed {
                         sync_for_ipc.sync_revocations_and_notify();
                     }
                     if signals.appearance_changed {
-                        let _ = app_handle.emit("dida://widget-style-changed", ());
+                        let _ = app_handle.emit("faro://widget-style-changed", ());
                         let app_for_backdrop = app_handle.clone();
                         let db_for_backdrop = Arc::clone(&db_for_ipc);
                         tauri::async_runtime::spawn(async move {
@@ -301,7 +304,7 @@ pub fn run() {
                         let _ = std::thread::Builder::new()
                             .name("faro-auto-backup".into())
                             .spawn(move || {
-                                if let Err(err) = dida_core::run_auto_rolling_backup(
+                                if let Err(err) = faro_core::run_auto_rolling_backup(
                                     &db_for_backup,
                                     &backup_dir,
                                     &today_date,
@@ -332,7 +335,7 @@ pub fn run() {
                             })
                     {
                         eprintln!(
-                            "[dida-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}"
+                            "[faro-app] warning: failed to register Ctrl+Alt+Space global shortcut: {err}"
                         );
                     }
                     let started = ReminderWorker::start(
@@ -360,6 +363,7 @@ pub fn run() {
             commands::task_create,
             commands::task_update,
             commands::task_complete,
+            commands::task_uncomplete,
             commands::task_delete,
             commands::task_restore,
             commands::occurrence_complete,
@@ -452,6 +456,7 @@ pub fn run() {
             commands::ai_provider_save,
             commands::ai_scout_task,
             commands::ai_organize_brain_dump,
+            commands::settings_catalog_get,
             commands::app_preferences_get,
             commands::app_preferences_save,
             commands::app_preferences_reset,
@@ -461,6 +466,16 @@ pub fn run() {
             commands::reminder_sound_import,
             commands::reminder_sound_read_data_url,
             commands::reminder_sound_clear,
+            commands::ai_hub_status_get,
+            commands::ai_write_policy_set,
+            commands::ai_request_create,
+            commands::ai_request_list,
+            commands::ai_request_cancel,
+            commands::ai_proposal_list,
+            commands::ai_proposal_accept,
+            commands::ai_proposal_accept_all,
+            commands::ai_proposal_reject,
+            commands::ai_activity_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Faro Tauri application");
@@ -516,9 +531,8 @@ mod custom_protocol_tests {
         let index_html =
             std::str::from_utf8(index_asset.as_ref()).expect("index.html must be valid UTF-8");
         assert!(
-            index_html.contains("<title>Faro · 澄屿</title>")
-                || index_html.contains("<title>DidaLike</title>"),
-            "embedded index.html should contain Faro · 澄屿 or DidaLike title"
+            index_html.contains("<title>Faro · 澄屿</title>"),
+            "embedded index.html should contain Faro · 澄屿 title"
         );
 
         let widget_asset = context
@@ -528,8 +542,8 @@ mod custom_protocol_tests {
         let widget_html =
             std::str::from_utf8(widget_asset.as_ref()).expect("widget.html must be valid UTF-8");
         assert!(
-            widget_html.contains("<title>Faro") || widget_html.contains("<title>DidaLike Widget</title>"),
-            "embedded widget.html should contain Faro or DidaLike Widget title"
+            widget_html.contains("<title>Faro"),
+            "embedded widget.html should contain Faro title"
         );
     }
 

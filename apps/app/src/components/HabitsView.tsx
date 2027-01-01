@@ -384,7 +384,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
           <button
             type="button"
             onClick={() => openCreateForm("morning")}
-            className="dida-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white"
+            className="faro-transition inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white"
             style={{
               borderRadius: "var(--radius-control)",
               backgroundColor: "var(--accent)",
@@ -496,7 +496,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                           transition={SPRING_SNAPPY}
                           aria-label={`在${section.label}新建习惯`}
                           onClick={() => openCreateForm(section.key)}
-                          className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                          className="faro-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                           style={{ color: "var(--text-secondary)" }}
                         >
                           <Plus size={13} />
@@ -550,7 +550,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                             animate={{ opacity: 1, y: 0 }}
                             transition={SPRING_SMOOTH}
                             data-testid={`habit-card-${habit.id}`}
-                            className="dida-transition group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5"
+                            className="faro-transition group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5"
                             style={{
                               backgroundColor: completed
                                 ? "var(--accent-soft)"
@@ -570,7 +570,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                   onClick={() =>
                                     void handleCheckin(habit.id, completed ? -1 : 1)
                                   }
-                                  className="dida-transition relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-50"
+                                  className="faro-transition relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-50"
                                   style={{
                                     borderColor: accent,
                                     backgroundColor: completed ? accent : "transparent",
@@ -704,7 +704,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                     transition={SPRING_BOUNCY}
                                     aria-label={`减少打卡 ${habit.name}`}
                                     onClick={() => void handleCheckin(habit.id, -1)}
-                                    className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+                                    className="faro-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
                                     style={{ color: "var(--text-secondary)" }}
                                   >
                                     <Minus size={11} />
@@ -722,7 +722,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                     transition={SPRING_BOUNCY}
                                     aria-label={`增加打卡 ${habit.name}`}
                                     onClick={() => void handleCheckin(habit.id, 1)}
-                                    className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+                                    className="faro-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
                                     style={{ color: accent }}
                                   >
                                     <Plus size={11} />
@@ -734,7 +734,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                 type="button"
                                 aria-label={`编辑习惯 ${habit.name}`}
                                 onClick={() => openEditForm(item)}
-                                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md opacity-70 hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                                className="faro-transition flex h-6 w-6 items-center justify-center rounded-md opacity-70 hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
                                 style={{ color: "var(--text-secondary)" }}
                               >
                                 <Pencil size={12} />
@@ -744,7 +744,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                                 disabled={isBusy}
                                 aria-label={`归档习惯 ${habit.name}`}
                                 onClick={() => void handleArchive(habit.id)}
-                                className="dida-transition flex h-6 w-6 items-center justify-center rounded-md opacity-70 hover:bg-black/5 hover:opacity-100 disabled:opacity-40 dark:hover:bg-white/10"
+                                className="faro-transition flex h-6 w-6 items-center justify-center rounded-md opacity-70 hover:bg-black/5 hover:opacity-100 disabled:opacity-40 dark:hover:bg-white/10"
                                 style={{ color: "var(--text-secondary)" }}
                               >
                                 <Archive size={12} />
@@ -896,7 +896,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                         onClick={() =>
                           setForm((p) => ({ ...p, frequencyKind: opt.key }))
                         }
-                        className="dida-transition flex-1 rounded-lg border px-2 py-1.5 text-xs font-medium"
+                        className="faro-transition flex-1 rounded-lg border px-2 py-1.5 text-xs font-medium"
                         style={{
                           borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                           backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -918,7 +918,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
                           key={w.value}
                           type="button"
                           onClick={() => toggleWeekday(w.value)}
-                          className="dida-transition flex h-7 w-7 items-center justify-center rounded-full text-xs font-medium"
+                          className="faro-transition flex h-7 w-7 items-center justify-center rounded-full text-xs font-medium"
                           style={{
                             backgroundColor: active ? "var(--accent)" : "var(--bg-hover)",
                             color: active ? "#fff" : "var(--text-secondary)",
@@ -1012,7 +1012,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="dida-transition px-3.5 py-1.5 text-xs font-medium"
+                className="faro-transition px-3.5 py-1.5 text-xs font-medium"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--bg-hover)",
@@ -1024,7 +1024,7 @@ export function HabitsView({ refreshSignal }: HabitsViewProps = {}) {
               <button
                 type="submit"
                 disabled={saving || !form.name.trim()}
-                className="dida-transition px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                className="faro-transition px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 style={{
                   borderRadius: "var(--radius-control)",
                   backgroundColor: "var(--accent)",

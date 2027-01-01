@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Bell, Calendar, Clock, CornerDownLeft, Flag, Search } from "lucide-react";
+import {
+  Bell,
+  Calendar,
+  ChevronDown,
+  Clock,
+  CornerDownLeft,
+  Flag,
+  FolderOpen,
+  Search,
+} from "lucide-react";
 import {
   api,
   hasTauriRuntime,
@@ -9,6 +18,7 @@ import {
   type QuickCaptureDraft,
 } from "../lib/api";
 import { detectLocalTimezone, getLocalDateString } from "../stores/appStore";
+import { SmoothCollapse } from "../components/MotionPrimitives";
 import { PRIORITY_COLOR, PRIORITY_LABEL } from "../components/PriorityPicker";
 import {
   addDays,
@@ -78,6 +88,7 @@ export function QuickCaptureBar() {
   const [dateOverride, setDateOverride] = useState<DateOverride>("none");
   const [priorityOverride, setPriorityOverride] = useState<Priority | null>(null);
   const [reminderOverride, setReminderOverride] = useState<ReminderOverride>("none");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -168,6 +179,7 @@ export function QuickCaptureBar() {
     setPriorityOverride(null);
     setReminderOverride("none");
     setSelectedListId("");
+    setDetailsOpen(false);
     setError(null);
   }
 
@@ -329,12 +341,24 @@ export function QuickCaptureBar() {
     return start;
   }, [dateOverride, activeDraft]);
 
-  const hasDateActive =
-    dateOverride === "today" ||
-    dateOverride === "tomorrow" ||
-    (dateOverride === "none" && Boolean(activeDraft?.start_date));
-
-  const showInteractiveStrip = trimmedRaw.length > 0;
+  const showDateChip =
+    dateOverride !== "none" || Boolean(activeDraft?.start_date);
+  const showPriorityChip =
+    priorityOverride !== null ||
+    (activeDraft?.priority !== undefined && activeDraft.priority !== "none");
+  const showReminderChip = reminderOverride !== "none";
+  const showListChip = selectedListId !== "";
+  const selectedListName = useMemo(
+    () => lists.find((l) => l.id === selectedListId)?.name ?? "清单",
+    [lists, selectedListId],
+  );
+  const hasParsedChips =
+    showDateChip ||
+    Boolean(timeRangeLabel) ||
+    showPriorityChip ||
+    showReminderChip ||
+    showListChip ||
+    Boolean(activeDraft?.tags.length);
 
   return (
     <div
@@ -350,8 +374,9 @@ export function QuickCaptureBar() {
         color: "var(--text-primary)",
       }}
     >
-      <div className="flex shrink-0 items-center gap-2.5 px-4 py-3">
-        <Search size={18} style={{ color: "var(--accent)" }} className="shrink-0" />
+      {/* Slim single input + ＋ 细节 + submit */}
+      <div className="flex shrink-0 items-center gap-2 px-4 py-3">
+        <Search size={17} style={{ color: "var(--accent)" }} className="shrink-0" />
         <input
           ref={inputRef}
           type="text"
@@ -366,10 +391,28 @@ export function QuickCaptureBar() {
         />
         <button
           type="button"
+          data-testid="quick-capture-more-toggle"
+          aria-expanded={detailsOpen}
+          onClick={() => setDetailsOpen((prev) => !prev)}
+          className="faro-transition inline-flex shrink-0 items-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+          style={{
+            backgroundColor: detailsOpen ? "var(--accent-soft)" : "transparent",
+            color: detailsOpen ? "var(--accent)" : "var(--text-secondary)",
+          }}
+        >
+          <span>＋ 细节</span>
+          <ChevronDown
+            size={11}
+            className="transition-transform duration-150"
+            style={{ transform: detailsOpen ? "rotate(180deg)" : "rotate(0deg)" }}
+          />
+        </button>
+        <button
+          type="button"
           aria-label="提交任务"
           disabled={submitting || !raw.trim()}
           onClick={() => void handleSubmit()}
-          className="dida-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-35"
+          className="faro-transition inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white disabled:opacity-35"
           style={{ backgroundColor: "var(--accent)" }}
         >
           <CornerDownLeft size={12} />
@@ -377,58 +420,58 @@ export function QuickCaptureBar() {
         </button>
       </div>
 
+      {/* Inline chips ONLY for parsed or overridden values + collapsible details */}
       <div
-        className="flex min-h-0 flex-1 items-center justify-between gap-2 border-t px-4 py-2 text-[11px]"
+        className="flex min-h-0 flex-1 flex-col justify-center gap-1.5 overflow-y-auto border-t px-4 py-1.5 text-[11px]"
         style={{
           borderColor: "var(--border-subtle)",
           backgroundColor: "var(--bg-hover)",
         }}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {error ? (
-            <span role="alert" style={{ color: "#ef4444" }}>
-              {error}
-            </span>
-          ) : showInteractiveStrip ? (
-            <>
+        {error ? (
+          <span role="alert" style={{ color: "#ef4444" }}>
+            {error}
+          </span>
+        ) : hasParsedChips && !detailsOpen ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showDateChip && (
               <button
                 type="button"
                 aria-label="切换快添日期"
                 title={dateChipTitle}
                 onClick={cycleDateOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
                 style={{
-                  backgroundColor: hasDateActive
-                    ? "var(--accent-soft)"
-                    : "var(--bg-elevated)",
-                  color: hasDateActive ? "var(--accent)" : "var(--text-secondary)",
-                  border: hasDateActive
-                    ? "1px solid transparent"
-                    : "1px solid var(--border-subtle)",
+                  backgroundColor:
+                    dateOverride === "clear" ? "var(--bg-elevated)" : "var(--accent-soft)",
+                  color:
+                    dateOverride === "clear" ? "var(--text-secondary)" : "var(--accent)",
                 }}
               >
                 <Calendar size={10} />
                 {dateLabel}
               </button>
+            )}
 
-              {timeRangeLabel && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums"
-                  style={{
-                    backgroundColor: "rgba(16, 185, 129, 0.14)",
-                    color: "#059669",
-                  }}
-                >
-                  <Clock size={10} />
-                  {timeRangeLabel}
-                </span>
-              )}
+            {timeRangeLabel && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums"
+                style={{
+                  backgroundColor: "rgba(16, 185, 129, 0.14)",
+                  color: "#059669",
+                }}
+              >
+                <Clock size={10} />
+                {timeRangeLabel}
+              </span>
+            )}
 
+            {showPriorityChip && (
               <button
                 type="button"
                 aria-label="切换快添优先级"
                 onClick={cyclePriorityOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
                   color:
@@ -449,73 +492,191 @@ export function QuickCaptureBar() {
                   ? "无优先级"
                   : `${PRIORITY_LABEL[effectivePriority]}优先级`}
               </button>
+            )}
 
+            {showReminderChip && (
               <button
                 type="button"
                 aria-label="切换快添提醒"
                 onClick={cycleReminderOverride}
-                className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
                 style={{
                   backgroundColor:
                     reminderOverride === "strong"
                       ? "rgba(239, 68, 68, 0.14)"
-                      : reminderOverride === "soft"
-                        ? "var(--accent-soft)"
-                        : "var(--bg-elevated)",
+                      : "var(--accent-soft)",
                   color:
-                    reminderOverride === "strong"
-                      ? "#ef4444"
-                      : reminderOverride === "soft"
-                        ? "var(--accent)"
-                        : "var(--text-secondary)",
-                  border:
-                    reminderOverride === "none"
-                      ? "1px solid var(--border-subtle)"
-                      : "1px solid transparent",
+                    reminderOverride === "strong" ? "#ef4444" : "var(--accent)",
                 }}
               >
                 <Bell size={10} />
                 {REMINDER_OVERRIDE_LABEL[reminderOverride]}
               </button>
+            )}
 
-              <select
-                aria-label="快添所属清单"
-                value={selectedListId}
-                onChange={(e) => setSelectedListId(e.target.value)}
-                className="control-surface max-w-[108px] truncate rounded-full px-2 py-0.5 text-[11px]"
+            {showListChip && (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(true)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  color: "var(--text-primary)",
+                }}
               >
-                <option value="">无清单</option>
-                {lists.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
+                <FolderOpen size={10} />
+                {selectedListName}
+              </button>
+            )}
 
-              {activeDraft?.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  #{tag}
-                </span>
-              ))}
-            </>
-          ) : (
+            {activeDraft?.tags.map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  color: "var(--text-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        ) : !detailsOpen ? (
+          <div className="flex items-center justify-between gap-2">
             <span style={{ color: "var(--text-tertiary)" }}>
               支持自然语言识别日期、时间段、优先级与 #标签
             </span>
-          )}
-        </div>
+            <span className="shrink-0 text-[10px]" style={{ color: "var(--text-tertiary)" }}>
+              Enter 创建 · Esc 隐藏
+            </span>
+          </div>
+        ) : null}
 
-        <span className="shrink-0 text-[10px]" style={{ color: "var(--text-tertiary)" }}>
-          Enter 创建 · Esc 隐藏
-        </span>
+        <SmoothCollapse open={detailsOpen}>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button
+              type="button"
+              aria-label="切换快添日期"
+              title={dateChipTitle}
+              onClick={cycleDateOverride}
+              className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums hover:brightness-95"
+              style={{
+                backgroundColor:
+                  showDateChip && dateOverride !== "clear"
+                    ? "var(--accent-soft)"
+                    : "var(--bg-elevated)",
+                color:
+                  showDateChip && dateOverride !== "clear"
+                    ? "var(--accent)"
+                    : "var(--text-secondary)",
+                border:
+                  showDateChip && dateOverride !== "clear"
+                    ? "1px solid transparent"
+                    : "1px solid var(--border-subtle)",
+              }}
+            >
+              <Calendar size={10} />
+              {dateLabel}
+            </button>
+
+            {timeRangeLabel && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums"
+                style={{
+                  backgroundColor: "rgba(16, 185, 129, 0.14)",
+                  color: "#059669",
+                }}
+              >
+                <Clock size={10} />
+                {timeRangeLabel}
+              </span>
+            )}
+
+            <button
+              type="button"
+              aria-label="切换快添优先级"
+              onClick={cyclePriorityOverride}
+              className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                color:
+                  effectivePriority === "none"
+                    ? "var(--text-secondary)"
+                    : PRIORITY_COLOR[effectivePriority],
+                border:
+                  effectivePriority === "none"
+                    ? "1px solid var(--border-subtle)"
+                    : `1px solid ${PRIORITY_COLOR[effectivePriority]}`,
+              }}
+            >
+              <Flag
+                size={10}
+                fill={effectivePriority === "none" ? "none" : "currentColor"}
+              />
+              {effectivePriority === "none"
+                ? "无优先级"
+                : `${PRIORITY_LABEL[effectivePriority]}优先级`}
+            </button>
+
+            <button
+              type="button"
+              aria-label="切换快添提醒"
+              onClick={cycleReminderOverride}
+              className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium hover:brightness-95"
+              style={{
+                backgroundColor:
+                  reminderOverride === "strong"
+                    ? "rgba(239, 68, 68, 0.14)"
+                    : reminderOverride === "soft"
+                      ? "var(--accent-soft)"
+                      : "var(--bg-elevated)",
+                color:
+                  reminderOverride === "strong"
+                    ? "#ef4444"
+                    : reminderOverride === "soft"
+                      ? "var(--accent)"
+                      : "var(--text-secondary)",
+                border:
+                  reminderOverride === "none"
+                    ? "1px solid var(--border-subtle)"
+                    : "1px solid transparent",
+              }}
+            >
+              <Bell size={10} />
+              {REMINDER_OVERRIDE_LABEL[reminderOverride]}
+            </button>
+
+            <select
+              aria-label="快添所属清单"
+              value={selectedListId}
+              onChange={(e) => setSelectedListId(e.target.value)}
+              className="control-surface max-w-[118px] truncate rounded-full px-2 py-0.5 text-[11px]"
+            >
+              <option value="">无清单</option>
+              {lists.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+
+            {activeDraft?.tags.map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  color: "var(--text-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        </SmoothCollapse>
       </div>
     </div>
   );

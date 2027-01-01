@@ -1,92 +1,86 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BellRing,
-  Brain,
+  CalendarSync,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Database,
   Download,
-  Image as ImageIcon,
-  LayoutGrid,
   Monitor,
   Moon,
   Palette,
-  PanelLeft,
+  Play,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Timer,
+  Trash2,
   Upload,
+  Volume2,
   X,
 } from "lucide-react";
-import type {
-  AmbientMode,
-  AnimationLevel,
-  CalendarDefaultMode,
-  ColorMode,
-  CornerRadius,
-  Density,
-  DeskCalendarMode,
-  GlassStyle,
-  SidebarMode,
-  VisibleModules,
+import {
+  api,
+  DEFAULT_SETTINGS_CATALOG,
+  type AnimationLevel,
+  type ColorMode,
+  type DeviceReminderSettings,
+  type GlassStyle,
+  type ReminderSoundPreset,
+  type SettingsCatalogEntry,
+  type WidgetRuntimeInfo,
 } from "../lib/api";
+import {
+  getHyperOsPermissionStatus,
+  isAndroidNative,
+  listAndroidWritableCalendars,
+  openHyperOsSetting,
+  requestAndroidCalendarPermissions,
+  rescheduleAndroidAlarms,
+  triggerAndroidCalendarSync,
+  triggerAndroidTestAlarm,
+  type AndroidWritableCalendar,
+  type HyperOsPermissionStatus,
+  type HyperOsSettingKind,
+} from "../lib/androidBridge";
+import { useBackHandler } from "../hooks/useBackHandler";
+import { playReminderSound, REMINDER_SOUND_LABELS } from "../lib/reminderSounds";
 import { useAppStore } from "../stores/appStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useThemeStore } from "../stores/themeStore";
-import { AmbientBackdrop } from "./AmbientBackdrop";
+import { CatalogSettingsRenderer } from "./CatalogSettingsRenderer";
+import { CollapsibleSection } from "./CollapsibleSection";
 import { SPRING_LIQUID, SPRING_SNAPPY } from "./MotionPrimitives";
-import { SettingsAiMemoryTab } from "./SettingsAiMemoryTab";
 import { SettingsBackupTab } from "./SettingsBackupTab";
-import { SettingsDesktopTab } from "./SettingsDesktopTab";
 import { SettingsSyncTab } from "./SettingsSyncTab";
 
-type SettingsTabId = "appearance" | "desktop" | "data" | "ai_memory";
+type SettingsTabId = "appearance" | "reminders" | "data";
+type ChannelChoice = "card" | "toast" | "both" | "silent";
 
-const SETTINGS_TABS: Array<{
+const MAX_CUSTOM_SOUND_BYTES = 5 * 1024 * 1024;
+const SOUND_PRESET_KEYS = Object.keys(REMINDER_SOUND_LABELS) as ReminderSoundPreset[];
+
+const SETTINGS_TABS: ReadonlyArray<{
   id: SettingsTabId;
   label: string;
-  subtitle: string;
   icon: typeof Palette;
 }> = [
-  { id: "appearance", label: "外观与动效", subtitle: "材质、动效与主页日历", icon: Palette },
-  { id: "desktop", label: "提醒与个性化", subtitle: "弹窗、音效、模板与偏好", icon: BellRing },
-  { id: "data", label: "数据与同步", subtitle: "多端同步与备份", icon: Database },
-  { id: "ai_memory", label: "AI 与记忆", subtitle: "简报、MCP 与单点 AI", icon: Brain },
+  { id: "appearance", label: "外观", icon: Palette },
+  { id: "reminders", label: "提醒", icon: BellRing },
+  { id: "data", label: "数据与同步", icon: Database },
 ];
-
-const ANIMATION_LEVEL_OPTIONS: Array<{
-  value: AnimationLevel;
-  label: string;
-  desc: string;
-}> = [
-  { value: "smooth", label: "丝滑流畅", desc: "流体弹簧与折光翻页" },
-  { value: "vivid", label: "炫酷景深", desc: "更强 3D 景深与弹性过渡" },
-  { value: "minimal", label: "极简轻动效", desc: "轻柔淡变，极致省电" },
-];
-
-const DESK_CALENDAR_MODE_OPTIONS: Array<{
-  value: DeskCalendarMode;
-  label: string;
-}> = [
-  { value: "day", label: "大数字（一页一天）" },
-  { value: "month", label: "小数字（一页一月）" },
-];
-
-const CALENDAR_DEFAULT_VIEW_OPTIONS: Array<{
-  value: CalendarDefaultMode;
-  label: string;
-}> = [
-  { value: "day", label: "日" },
-  { value: "week", label: "周" },
-  { value: "month", label: "月" },
-];
-
-export interface SettingsAppearanceModalProps {
-  open?: boolean;
-  onClose?: () => void;
-}
 
 const ACCENT_SWATCHES = [
   "#3b82f6",
@@ -97,124 +91,160 @@ const ACCENT_SWATCHES = [
   "#ec4899",
 ];
 
-const COLOR_MODES: Array<{ value: ColorMode; label: string; icon: typeof Sun }> = [
+const COLOR_MODES: ReadonlyArray<{
+  value: ColorMode;
+  label: string;
+  icon: typeof Sun;
+}> = [
   { value: "system", label: "跟随系统", icon: Monitor },
   { value: "light", label: "浅色", icon: Sun },
   { value: "dark", label: "深色", icon: Moon },
 ];
 
-const CORNER_OPTIONS: Array<{ value: CornerRadius; label: string }> = [
-  { value: "sharp", label: "利落" },
-  { value: "standard", label: "标准" },
-  { value: "rounded", label: "圆润" },
-];
-
-const DENSITY_OPTIONS: Array<{ value: Density; label: string }> = [
-  { value: "compact", label: "紧凑" },
-  { value: "comfortable", label: "舒展" },
-];
-
-const GLASS_STYLE_OPTIONS: Array<{ value: GlassStyle; label: string }> = [
+const GLASS_STYLE_OPTIONS: ReadonlyArray<{ value: GlassStyle; label: string }> = [
   { value: "liquid", label: "液态玻璃" },
   { value: "frosted", label: "柔和毛玻璃" },
 ];
 
-const AMBIENT_MODE_OPTIONS: Array<{
-  value: AmbientMode;
+const ANIMATION_LEVEL_OPTIONS: ReadonlyArray<{
+  value: AnimationLevel;
   label: string;
-  desc: string;
 }> = [
-  { value: "silk", label: "丝绸流光", desc: "柔和光团缓流" },
-  { value: "aurora", label: "极光纱幕", desc: "倾斜流动极光" },
-  { value: "dots", label: "静谧点阵", desc: "微点纸感聚光" },
-  { value: "minimal", label: "极简纯色", desc: "零动效纯玻璃" },
+  { value: "smooth", label: "丝滑流畅" },
+  { value: "vivid", label: "炫酷景深" },
+  { value: "minimal", label: "极简轻动效" },
 ];
 
-const AMBIENT_LABEL: Record<AmbientMode, string> = {
-  silk: "丝绸流光",
-  aurora: "极光纱幕",
-  dots: "静谧点阵",
-  minimal: "极简纯色",
-};
+const ANDROID_ALARM_RELOAD_KEYS = new Set([
+  "policy",
+  "sound_preset",
+  "strong_sound_preset",
+  "sound_volume",
+  "custom_sound_file",
+  "custom_sound_name",
+  "android_local_alarm_enabled",
+]);
 
-const SIDEBAR_MODE_OPTIONS: Array<{ value: SidebarMode; label: string }> = [
-  { value: "expanded", label: "展开" },
-  { value: "collapsed", label: "收缩" },
-  { value: "capsule", label: "胶囊悬浮" },
+const ANDROID_CALENDAR_SYNC_KEYS = new Set([
+  "android_calendar_sync_enabled",
+  "android_calendar_id",
+  "android_calendar_reminder_minutes",
+  "android_calendar_sync_all_day",
+  "android_calendar_sync_horizon_days",
+]);
+
+const CHANNEL_CHOICES: ReadonlyArray<{ value: ChannelChoice; label: string }> = [
+  { value: "card", label: "右下角卡片" },
+  { value: "toast", label: "系统通知" },
+  { value: "both", label: "两者" },
+  { value: "silent", label: "静音" },
 ];
 
-const MODULE_TOGGLES: Array<{
-  key: keyof VisibleModules;
-  label: string;
-  viewKey: "today" | "next7" | "calendar" | "eisenhower" | "habits" | "pomodoro";
-  description: string;
-}> = [
-  {
-    key: "eisenhower",
-    label: "四象限",
-    viewKey: "eisenhower",
-    description: "重要紧急矩阵管理",
-  },
-  {
-    key: "habits",
-    label: "习惯打卡",
-    viewKey: "habits",
-    description: "任务页右侧独立栏",
-  },
-  {
-    key: "pomodoro",
-    label: "番茄专注",
-    viewKey: "pomodoro",
-    description: "倒计时与心流统计",
-  },
-];
+function deriveChannelChoice(
+  settings: DeviceReminderSettings,
+  androidMode: boolean,
+): ChannelChoice {
+  if (settings.policy === "silent") return "silent";
+  if (androidMode) {
+    const local = settings.android_local_alarm_enabled;
+    const cal = settings.android_calendar_sync_enabled;
+    if (local && cal) return "both";
+    if (cal) return "toast";
+    return "card";
+  }
+  const popup = settings.windows_popup_enabled;
+  const toast = settings.windows_system_toast_enabled;
+  if (popup && toast) return "both";
+  if (toast) return "toast";
+  return "card";
+}
 
-function normalizeAmbient(raw: string | undefined): AmbientMode {
-  if (raw === "aurora" || raw === "glow") return "aurora";
-  if (raw === "dots") return "dots";
-  if (raw === "minimal") return "minimal";
-  return "silk";
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  if (typeof file.arrayBuffer === "function") {
+    return file.arrayBuffer().then((buf) => bytesToBase64(new Uint8Array(buf)));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(bytesToBase64(new Uint8Array(reader.result)));
+      } else {
+        reject(new Error("无法读取音频文件"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取音频文件失败"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export interface SettingsAppearanceModalProps {
+  open?: boolean;
+  onClose?: () => void;
+  onAskAiSetting?: (group: string) => void;
 }
 
 export function SettingsAppearanceModal({
   open: controlledOpen,
   onClose,
+  onAskAiSetting,
 }: SettingsAppearanceModalProps = {}) {
+  const androidMode = isAndroidNative();
   const storeOpen = useAppStore((s) => s.settingsDrawerOpen);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
-  const activeView = useAppStore((s) => s.activeView);
-  const setActiveView = useAppStore((s) => s.setActiveView);
 
   const theme = useThemeStore((s) => s.theme);
-  const localAppearance = useThemeStore((s) => s.localAppearance);
-  const preferences = usePreferencesStore((s) => s.preferences);
-  const updatePreferences = usePreferencesStore((s) => s.updatePreferences);
-  const prefsError = usePreferencesStore((s) => s.error);
-  const clearPrefsError = usePreferencesStore((s) => s.clearError);
   const themeError = useThemeStore((s) => s.error);
   const clearThemeError = useThemeStore((s) => s.clearError);
   const updateTheme = useThemeStore((s) => s.updateTheme);
-  const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
   const flushPendingSaves = useThemeStore((s) => s.flushPendingSaves);
   const exportThemeJson = useThemeStore((s) => s.exportThemeJson);
   const importThemeJson = useThemeStore((s) => s.importThemeJson);
 
+  const preferences = usePreferencesStore((s) => s.preferences);
+  const reminderSettings = usePreferencesStore((s) => s.reminderSettings);
+  const prefsError = usePreferencesStore((s) => s.error);
+  const clearPrefsError = usePreferencesStore((s) => s.clearError);
+  const updatePreferences = usePreferencesStore((s) => s.updatePreferences);
+  const resetPreferences = usePreferencesStore((s) => s.resetPreferences);
+  const updateReminderSettings = usePreferencesStore((s) => s.updateReminderSettings);
+  const resetReminderSettings = usePreferencesStore((s) => s.resetReminderSettings);
+  const importCustomSound = usePreferencesStore((s) => s.importCustomSound);
+  const clearCustomSound = usePreferencesStore((s) => s.clearCustomSound);
+
   const isOpen = controlledOpen ?? storeOpen;
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
-  const [wallpaperDraft, setWallpaperDraft] = useState(
-    localAppearance.background_image_path ?? "",
-  );
-  const [themeJsonOpen, setThemeJsonOpen] = useState(false);
-  const [jsonText, setJsonText] = useState("");
+  const [catalog, setCatalog] = useState<SettingsCatalogEntry[]>(DEFAULT_SETTINGS_CATALOG);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [capsuleInfo, setCapsuleInfo] = useState<WidgetRuntimeInfo | null>(null);
+  const [permStatus, setPermStatus] = useState<HyperOsPermissionStatus | null>(null);
+  const [calendars, setCalendars] = useState<AndroidWritableCalendar[]>([]);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setWallpaperDraft(localAppearance.background_image_path ?? "");
-  }, [localAppearance.background_image_path]);
+  const soundFileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewStopRef = useRef<(() => void) | null>(null);
 
   const handleClose = useCallback(() => {
+    previewStopRef.current?.();
+    previewStopRef.current = null;
     void flushPendingSaves();
     if (onClose) {
       onClose();
@@ -223,32 +253,125 @@ export function SettingsAppearanceModal({
     }
   }, [flushPendingSaves, onClose, setSettingsDrawerOpen]);
 
+  useBackHandler(isOpen, handleClose, "settings-modal");
+
   useEffect(() => {
     return () => {
+      previewStopRef.current?.();
+      previewStopRef.current = null;
       void useThemeStore.getState().flushPendingSaves();
     };
   }, []);
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
     void usePreferencesStore.getState().loadAll().catch(() => {});
+
+    if (typeof api.settingsCatalogGet === "function") {
+      void Promise.resolve(api.settingsCatalogGet())
+        .then((items) => {
+          if (!cancelled && Array.isArray(items) && items.length > 0) {
+            setCatalog(items);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (androidMode) {
+      setPermStatus(getHyperOsPermissionStatus());
+      setCalendars(listAndroidWritableCalendars());
+    } else {
+      if (typeof api.autostartGet === "function") {
+        void Promise.resolve(api.autostartGet())
+          .then((val) => {
+            if (!cancelled) setAutostartEnabled(Boolean(val));
+          })
+          .catch(() => {});
+      }
+      if (typeof api.widgetListState === "function") {
+        void Promise.resolve(api.widgetListState())
+          .then((items) => {
+            if (!cancelled && Array.isArray(items)) {
+              setCapsuleInfo(items.find((w) => w.kind === "capsule") ?? null);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         handleClose();
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, handleClose]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isOpen, androidMode, handleClose]);
 
-  const currentAmbient = normalizeAmbient(theme.ambient_mode);
+  const advancedAppearanceEntries = useMemo(
+    () => catalog.filter((e) => e.group === "appearance" && e.level !== "common"),
+    [catalog],
+  );
+  const advancedReminderEntries = useMemo(
+    () =>
+      catalog.filter(
+        (e) =>
+          e.group === "reminders" &&
+          e.level !== "common" &&
+          e.key !== "custom_sound_file" &&
+          e.key !== "custom_sound_name",
+      ),
+    [catalog],
+  );
 
-  function commitWallpaper(nextPath: string) {
-    const trimmed = nextPath.trim();
-    void updateLocalAppearance({
-      background_image_path: trimmed.length > 0 ? trimmed : null,
-    }).catch(() => {});
-  }
+  const channelChoice = deriveChannelChoice(reminderSettings, androidMode);
+  const hasMissingAndroidPermissions = Boolean(
+    androidMode &&
+      (!permStatus ||
+        !permStatus.exactAlarmGranted ||
+        !permStatus.notificationsGranted ||
+        !permStatus.fullScreenIntentGranted ||
+        !permStatus.batteryOptimizationIgnored ||
+        !permStatus.calendarGranted),
+  );
+
+  const handleAfterReminderCatalogSave = useCallback(
+    (key: string, value: unknown) => {
+      if (!androidMode) return;
+      if (ANDROID_ALARM_RELOAD_KEYS.has(key)) {
+        rescheduleAndroidAlarms();
+      }
+      if (key === "android_calendar_sync_enabled") {
+        if (value === true) {
+          const latestPerm = getHyperOsPermissionStatus();
+          setPermStatus(latestPerm);
+          if (latestPerm?.calendarGranted) {
+            setCalendars(listAndroidWritableCalendars());
+            triggerAndroidCalendarSync();
+          } else {
+            requestAndroidCalendarPermissions();
+            setStatusMessage("已开启系统日历同步；请在系统弹窗中授予日历权限后再同步");
+          }
+        } else {
+          triggerAndroidCalendarSync();
+        }
+        return;
+      }
+      if (ANDROID_CALENDAR_SYNC_KEYS.has(key)) {
+        const latest = usePreferencesStore.getState().reminderSettings;
+        const latestPerm = getHyperOsPermissionStatus();
+        setPermStatus(latestPerm);
+        if (latest.android_calendar_sync_enabled && latestPerm?.calendarGranted) {
+          triggerAndroidCalendarSync();
+        }
+      }
+    },
+    [androidMode],
+  );
 
   function handleColorModeSelect(nextMode: ColorMode, event: MouseEvent<HTMLButtonElement>) {
     const apply = () => {
@@ -288,39 +411,199 @@ export function SettingsAppearanceModal({
         });
         return;
       } catch {
-        // Fall through if View Transition is unavailable.
+        // Fallback cleanly when View Transition is unavailable.
       }
     }
     apply();
   }
 
-  async function handleToggleModule(
-    key: keyof VisibleModules,
-    viewKey: "today" | "next7" | "calendar" | "eisenhower" | "habits" | "pomodoro",
-  ) {
-    const nextVisible = !theme.visible_modules[key];
-    setJsonError(null);
+  async function handleSelectChannel(choice: ChannelChoice) {
+    setActionError(null);
+    setStatusMessage(null);
+    const patch: Partial<DeviceReminderSettings> = androidMode
+      ? choice === "silent"
+        ? { policy: "silent" }
+        : choice === "card"
+          ? {
+              policy: "all",
+              android_local_alarm_enabled: true,
+              android_calendar_sync_enabled: false,
+            }
+          : choice === "toast"
+            ? {
+                policy: "all",
+                android_local_alarm_enabled: false,
+                android_calendar_sync_enabled: true,
+              }
+            : {
+                policy: "all",
+                android_local_alarm_enabled: true,
+                android_calendar_sync_enabled: true,
+              }
+      : choice === "silent"
+        ? { policy: "silent" }
+        : choice === "card"
+          ? {
+              policy: "all",
+              windows_popup_enabled: true,
+              windows_system_toast_enabled: false,
+            }
+          : choice === "toast"
+            ? {
+                policy: "all",
+                windows_popup_enabled: false,
+                windows_system_toast_enabled: true,
+              }
+            : {
+                policy: "all",
+                windows_popup_enabled: true,
+                windows_system_toast_enabled: true,
+              };
+
     try {
-      await updateTheme({
-        visible_modules: {
-          ...theme.visible_modules,
-          [key]: nextVisible,
-        },
-      });
-      if (!nextVisible && activeView.key === viewKey) {
-        const fallback =
-          viewKey === "today" || !theme.visible_modules.today ? "inbox" : "today";
-        await setActiveView({ key: fallback });
+      await updateReminderSettings(patch);
+      if (androidMode) {
+        rescheduleAndroidAlarms();
+        if (choice === "toast" || choice === "both") {
+          const latestPerm = getHyperOsPermissionStatus();
+          setPermStatus(latestPerm);
+          if (latestPerm?.calendarGranted) {
+            triggerAndroidCalendarSync();
+          } else {
+            requestAndroidCalendarPermissions();
+          }
+        }
       }
     } catch (err) {
-      setJsonError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
-  async function handleExport() {
+  async function handlePreviewSound() {
+    setActionError(null);
+    previewStopRef.current?.();
+    previewStopRef.current = null;
+    try {
+      let customDataUrl: string | null = null;
+      if (
+        reminderSettings.sound_preset === "custom" &&
+        typeof api.reminderSoundReadDataUrl === "function"
+      ) {
+        customDataUrl = await api.reminderSoundReadDataUrl();
+      }
+      previewStopRef.current = playReminderSound(
+        reminderSettings.sound_preset,
+        reminderSettings.sound_volume,
+        customDataUrl,
+      );
+    } catch (err) {
+      setActionError(errorMessage(err));
+    }
+  }
+
+  async function handleCustomSoundPick(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setActionError(null);
+    setStatusMessage(null);
+    if (file.size > MAX_CUSTOM_SOUND_BYTES) {
+      setActionError("音频文件大小不能超过 5 MB，请压缩或裁剪后重试");
+      return;
+    }
+    setBusyKey("sound-import");
+    try {
+      const base64 = await readFileAsBase64(file);
+      await importCustomSound(file.name, base64);
+      setStatusMessage(`已导入本地音频：${file.name}`);
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleClearCustomSound() {
+    setBusyKey("sound-clear");
+    setActionError(null);
+    try {
+      await clearCustomSound();
+      setStatusMessage("已清除自定义本地音频");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleAutostart() {
+    setBusyKey("autostart");
+    setActionError(null);
+    try {
+      const saved = await api.autostartSet(!autostartEnabled);
+      setAutostartEnabled(Boolean(saved));
+      setStatusMessage(saved ? "已开启开机静默自启" : "已关闭开机静默自启");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleCapsule() {
+    setBusyKey("capsule");
+    setActionError(null);
+    try {
+      const nextOpen = !(capsuleInfo?.open ?? false);
+      const updated = await api.widgetToggle("capsule", nextOpen);
+      setCapsuleInfo(updated);
+      setStatusMessage(`番茄悬浮胶囊已${updated.open ? "开启" : "关闭"}`);
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleTestReminder() {
+    setBusyKey("test-reminder");
+    setActionError(null);
+    setStatusMessage(null);
+    try {
+      if (reminderSettings.policy === "silent") {
+        setStatusMessage("当前为静音模式，已跳过测试提醒");
+        return;
+      }
+      if (androidMode) {
+        const ok = triggerAndroidTestAlarm("soft");
+        if (!ok) {
+          setActionError("未能拉起原生提醒界面，请检查通知权限");
+          return;
+        }
+      } else {
+        await api.reminderTest("soft");
+      }
+      setStatusMessage("已发送测试提醒");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  function handleOpenHyperOs(kind: HyperOsSettingKind, label: string) {
+    setActionError(null);
+    const ok = openHyperOsSetting(kind);
+    if (!ok) {
+      setActionError(`未能打开「${label}」系统页面`);
+    } else {
+      setStatusMessage(`已尝试跳转「${label}」`);
+    }
+  }
+
+  async function handleExportThemeJson() {
     setJsonError(null);
     setStatusMessage(null);
-    setThemeJsonOpen(true);
     try {
       const raw = await exportThemeJson();
       setJsonText(raw);
@@ -329,11 +612,11 @@ export function SettingsAppearanceModal({
       }
       setStatusMessage("已导出 theme.json");
     } catch (err) {
-      setJsonError(err instanceof Error ? err.message : String(err));
+      setJsonError(errorMessage(err));
     }
   }
 
-  function handleDownload() {
+  function handleDownloadThemeJson() {
     if (!jsonText.trim()) return;
     const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -346,7 +629,7 @@ export function SettingsAppearanceModal({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function handleImport() {
+  async function handleImportThemeJson() {
     setJsonError(null);
     setStatusMessage(null);
     if (!jsonText.trim()) {
@@ -357,18 +640,17 @@ export function SettingsAppearanceModal({
       await importThemeJson(jsonText);
       setStatusMessage("已导入并应用 theme.json");
     } catch (err) {
-      setJsonError(err instanceof Error ? err.message : String(err));
+      setJsonError(errorMessage(err));
     }
   }
 
-  function handleFilePick(e: ChangeEvent<HTMLInputElement>) {
+  function handleThemeFilePick(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setJsonText(reader.result);
-        setThemeJsonOpen(true);
         setJsonError(null);
       }
     };
@@ -404,21 +686,24 @@ export function SettingsAppearanceModal({
               transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] },
             }}
             transition={SPRING_LIQUID}
-            className="glass-drawer flex h-[min(660px,90vh)] w-[min(860px,96vw)] flex-col overflow-hidden sm:flex-row"
+            className="glass-drawer flex h-[min(640px,90vh)] w-[min(820px,96vw)] flex-col overflow-hidden sm:flex-row"
             style={{
               borderRadius: "var(--radius-card)",
               border: "1px solid var(--glass-border-rim)",
             }}
           >
-            {/* Left fixed narrow navigation rail (collapses to top strip on narrow mobile) */}
+            {/* Left rail: strictly 3 pages */}
             <aside
-              className="flex shrink-0 flex-col justify-between sm:w-[176px]"
+              className="flex shrink-0 flex-col sm:w-[164px]"
               style={{
                 borderBottom: "1px solid var(--border-subtle)",
                 backgroundColor: "var(--bg-glass)",
               }}
             >
-              <div className="flex flex-col gap-3 p-3.5 sm:h-full sm:border-r sm:border-b-0 sm:p-4" style={{ borderColor: "var(--border-subtle)" }}>
+              <div
+                className="flex flex-col gap-3 p-3.5 sm:h-full sm:border-r sm:border-b-0 sm:p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
@@ -430,26 +715,18 @@ export function SettingsAppearanceModal({
                     >
                       <SlidersHorizontal size={14} />
                     </span>
-                    <div className="min-w-0">
-                      <h2
-                        className="truncate text-[14px] font-semibold leading-tight"
-                        style={{ color: "var(--text-primary)" }}
-                      >
-                        设置中心
-                      </h2>
-                      <p
-                        className="hidden truncate text-[11px] sm:block"
-                        style={{ color: "var(--text-tertiary)" }}
-                      >
-                        液态玻璃 · 同步备份
-                      </p>
-                    </div>
+                    <h2
+                      className="truncate text-[14px] font-semibold leading-tight"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      设置
+                    </h2>
                   </div>
                   <button
                     type="button"
                     aria-label="关闭设置"
                     onClick={handleClose}
-                    className="dida-transition cloudy-press-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 sm:hidden dark:hover:bg-white/10"
+                    className="faro-transition cloudy-press-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 sm:hidden dark:hover:bg-white/10"
                     style={{ color: "var(--text-secondary)" }}
                   >
                     <X size={15} />
@@ -471,7 +748,7 @@ export function SettingsAppearanceModal({
                         role="tab"
                         aria-selected={active}
                         onClick={() => setActiveTab(tab.id)}
-                        className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-left sm:flex-none sm:justify-start sm:px-3 sm:py-2.5"
+                        className="faro-transition cloudy-press relative z-0 flex h-[36px] flex-1 items-center justify-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-semibold sm:flex-none sm:justify-start sm:px-3"
                         style={{
                           color: active ? "var(--accent)" : "var(--text-primary)",
                         }}
@@ -484,18 +761,8 @@ export function SettingsAppearanceModal({
                             className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-xl"
                           />
                         )}
-                        <Icon size={15} className="shrink-0" />
-                        <div className="min-w-0">
-                          <span className="block truncate text-[12px] font-semibold leading-tight">
-                            {tab.label}
-                          </span>
-                          <span
-                            className="hidden truncate text-[10px] sm:block"
-                            style={{ color: "var(--text-tertiary)" }}
-                          >
-                            {tab.subtitle}
-                          </span>
-                        </div>
+                        <Icon size={14} className="shrink-0" />
+                        <span className="truncate">{tab.label}</span>
                       </button>
                     );
                   })}
@@ -505,40 +772,27 @@ export function SettingsAppearanceModal({
 
             {/* Right content pane */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              {/* Stable top header bar */}
               <header
-                className="hidden h-[52px] shrink-0 items-center justify-between px-5 sm:flex"
+                className="hidden h-[50px] shrink-0 items-center justify-between px-5 sm:flex"
                 style={{ borderBottom: "1px solid var(--border-subtle)" }}
               >
-                <div>
-                  <h3
-                    className="text-[14px] font-semibold"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {SETTINGS_TABS.find((t) => t.id === activeTab)?.label}
-                  </h3>
-                  <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                    {activeTab === "appearance"
-                      ? "液态玻璃外观、动效强度、主页日历与内容字号"
-                      : activeTab === "desktop"
-                        ? "提醒通道、音效与模板、专注与新建任务偏好及设备设置"
-                        : activeTab === "ai_memory"
-                          ? "Faro 记忆灯塔、BYOA MCP 网关与可选本机单点 AI"
-                          : "局域网 / WebDAV 端到端加密同步、数据导入导出与主题迁移"}
-                  </p>
-                </div>
+                <h3
+                  className="text-[14px] font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {SETTINGS_TABS.find((t) => t.id === activeTab)?.label}
+                </h3>
                 <button
                   type="button"
                   aria-label="关闭外观设置"
                   onClick={handleClose}
-                  className="dida-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition cloudy-press-icon flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <X size={16} />
                 </button>
               </header>
 
-              {/* Scrollable body */}
               <div className="custom-scrollbar flex-1 overflow-y-auto px-4 py-4 sm:px-5">
                 <motion.div
                   key={activeTab}
@@ -547,367 +801,160 @@ export function SettingsAppearanceModal({
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-4"
                 >
-                  {activeTab === "desktop" && <SettingsDesktopTab />}
-
-                  {activeTab === "ai_memory" && <SettingsAiMemoryTab />}
-
-                  {activeTab === "data" && (
-                    <div className="space-y-5">
-                      {/* Section 1: Sync */}
-                      <section
-                        data-testid="settings-data-sync-section"
-                        className="glass-surface space-y-3 rounded-2xl p-4"
+                  {(themeError || prefsError || actionError) && (
+                    <div
+                      role="alert"
+                      data-testid="settings-error-banner"
+                      className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+                      style={{
+                        borderColor: "rgba(239, 68, 68, 0.35)",
+                        backgroundColor: "rgba(239, 68, 68, 0.12)",
+                        color: "#ef4444",
+                      }}
+                    >
+                      <span>{themeError || prefsError || actionError}</span>
+                      <button
+                        type="button"
+                        aria-label="关闭错误提示"
+                        onClick={() => {
+                          clearThemeError();
+                          clearPrefsError();
+                          setActionError(null);
+                        }}
+                        className="rounded p-0.5 hover:bg-black/10"
                       >
-                        <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                          <h4
-                            className="text-[13px] font-semibold"
-                            style={{ color: "var(--text-primary)" }}
-                          >
-                            多端双向加密同步
-                          </h4>
-                          <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                            局域网直连 · WebDAV 兜底
-                          </span>
-                        </div>
-                        <SettingsSyncTab />
-                      </section>
-
-                      {/* Section 2: Import & Backup */}
-                      <section
-                        data-testid="settings-data-backup-section"
-                        className="glass-surface space-y-3 rounded-2xl p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                          <h4
-                            className="text-[13px] font-semibold"
-                            style={{ color: "var(--text-primary)" }}
-                          >
-                            数据导入与全量备份
-                          </h4>
-                          <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                            滴答 CSV · ICS 日历 · JSON 快照
-                          </span>
-                        </div>
-                        <SettingsBackupTab />
-                      </section>
-
-                      {/* Section 3: Collapsible theme.json */}
-                      <section
-                        data-testid="settings-theme-json-section"
-                        className="glass-surface rounded-2xl p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setThemeJsonOpen((prev) => !prev)}
-                            className="flex items-center gap-1.5 text-[13px] font-semibold"
-                            style={{ color: "var(--text-primary)" }}
-                          >
-                            {themeJsonOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                            <span>theme.json 主题配置导入 / 导出</span>
-                          </button>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleExport()}
-                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
-                              style={{
-                                borderColor: "var(--border-subtle)",
-                                backgroundColor: "var(--bg-elevated)",
-                                color: "var(--text-primary)",
-                              }}
-                            >
-                              <Download size={12} />
-                              导出 theme.json
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setThemeJsonOpen(true);
-                                void handleImport();
-                              }}
-                              className="dida-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white"
-                              style={{ backgroundColor: "var(--accent)" }}
-                            >
-                              <Upload size={12} />
-                              导入 theme.json
-                            </button>
-                            {jsonText.trim() && (
-                              <button
-                                type="button"
-                                onClick={handleDownload}
-                                className="dida-transition inline-flex h-[30px] items-center rounded-lg border px-2.5 text-[12px] font-medium"
-                                style={{
-                                  borderColor: "var(--border-subtle)",
-                                  backgroundColor: "var(--bg-hover)",
-                                  color: "var(--text-secondary)",
-                                }}
-                              >
-                                下载文件
-                              </button>
-                            )}
-                            <label
-                              className="dida-transition inline-flex h-[30px] cursor-pointer items-center rounded-lg border px-2.5 text-[12px] font-medium"
-                              style={{
-                                borderColor: "var(--border-subtle)",
-                                backgroundColor: "var(--bg-hover)",
-                                color: "var(--text-secondary)",
-                              }}
-                            >
-                              选择文件
-                              <input
-                                type="file"
-                                accept=".json,application/json"
-                                onChange={handleFilePick}
-                                className="hidden"
-                              />
-                            </label>
-                          </div>
-                        </div>
-
-                        {statusMessage && (
-                          <div
-                            className="mt-2.5 flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px]"
-                            style={{
-                              backgroundColor: "var(--accent-soft)",
-                              color: "var(--accent)",
-                            }}
-                          >
-                            <CheckCircle2 size={13} />
-                            {statusMessage}
-                          </div>
-                        )}
-
-                        {jsonError && (
-                          <div
-                            role="alert"
-                            className="mt-2.5 rounded-xl bg-rose-500/10 px-3 py-1.5 text-[12px] text-rose-500"
-                          >
-                            {jsonError}
-                          </div>
-                        )}
-
-                        {themeJsonOpen && (
-                          <textarea
-                            aria-label="theme.json 内容"
-                            value={jsonText}
-                            onChange={(e) => {
-                              setJsonText(e.target.value);
-                              if (jsonError) setJsonError(null);
-                            }}
-                            rows={4}
-                            placeholder='点击「导出 theme.json」生成可迁移的主题配置，或粘贴 JSON 后点击「导入 theme.json」...'
-                            className="control-surface mt-2.5 w-full resize-y px-3 py-2 font-mono text-[12px]"
-                          />
-                        )}
-                      </section>
+                        <X size={13} />
+                      </button>
                     </div>
                   )}
 
+                  {statusMessage && (
+                    <div
+                      className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]"
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        color: "var(--accent)",
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 size={13} />
+                        {statusMessage}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="关闭状态提示"
+                        onClick={() => setStatusMessage(null)}
+                        className="rounded p-0.5 hover:bg-black/5"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Page 1: 外观 (4 Common controls + collapsed Advanced from catalog) */}
                   {activeTab === "appearance" && (
                     <>
-                      {themeError && (
-                        <div
-                          role="alert"
-                          data-testid="appearance-error-banner"
-                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
-                          style={{
-                            borderColor: "rgba(239, 68, 68, 0.35)",
-                            backgroundColor: "rgba(239, 68, 68, 0.12)",
-                            color: "#ef4444",
-                          }}
-                        >
-                          <span>外观保存失败：{themeError}</span>
-                          <button
-                            type="button"
-                            aria-label="关闭外观错误提示"
-                            onClick={clearThemeError}
-                            className="rounded p-0.5 hover:bg-black/10"
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
-                      )}
-
-                      {prefsError && (
-                        <div
-                          role="alert"
-                          data-testid="preferences-error-banner"
-                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
-                          style={{
-                            borderColor: "rgba(239, 68, 68, 0.35)",
-                            backgroundColor: "rgba(239, 68, 68, 0.12)",
-                            color: "#ef4444",
-                          }}
-                        >
-                          <span>偏好设置保存失败：{prefsError}</span>
-                          <button
-                            type="button"
-                            aria-label="关闭偏好设置错误提示"
-                            onClick={clearPrefsError}
-                            className="rounded p-0.5 hover:bg-black/10"
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Live optical material, ambient & scalable typography preview */}
                       <section
-                        aria-label="实时外观预览"
-                        className="relative overflow-hidden rounded-2xl border p-4"
-                        style={{
-                          borderColor: "var(--glass-border-rim)",
-                          backgroundColor: "var(--bg-surface-solid)",
-                        }}
+                        data-testid="settings-appearance-common"
+                        className="glass-surface space-y-4 rounded-2xl p-4"
                       >
-                        <AmbientBackdrop mode={currentAmbient} />
-                        <div className="glass-card relative z-10 flex items-center justify-between gap-3 px-4 py-3">
-                          <div className="min-w-0">
-                            <p
-                              className="dida-content-text truncate font-semibold leading-snug"
-                              style={{ color: "var(--text-primary)" }}
-                            >
-                              {(theme.glass_style ?? "liquid") === "liquid"
-                                ? "液态玻璃 · 光学折射预览"
-                                : "柔和毛玻璃 · 哑光雾面预览"}
-                            </p>
-                            <p
-                              className="mt-0.5 text-[11px]"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              氛围：{AMBIENT_LABEL[currentAmbient]} · 模糊{" "}
-                              {localAppearance.background_blur_px}px · 字号{" "}
-                              {Math.round(theme.font_scale * 100)}%
-                            </p>
-                          </div>
+                        {/* Common 1: Color mode */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
                           <span
-                            className="liquid-pill shrink-0 px-3 py-1.5 text-[12px] font-semibold"
-                            style={{ color: "var(--accent)" }}
+                            className="block text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
                           >
-                            强调色光泽
+                            明暗模式
                           </span>
-                        </div>
-                      </section>
-
-                      {/* Card 1: Theme & Accent */}
-                      <section className="glass-surface space-y-3 rounded-2xl p-4">
-                        <h4
-                          className="flex items-center gap-1.5 text-[12px] font-semibold"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <Palette size={13} style={{ color: "var(--accent)" }} />
-                          主题与色彩
-                        </h4>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              明暗模式
-                            </span>
-                            <div
-                              className="flex h-[36px] gap-1 rounded-full p-1"
-                              style={{
-                                backgroundColor: "var(--bg-hover)",
-                                border: "1px solid var(--border-subtle)",
-                              }}
-                            >
-                              {COLOR_MODES.map((m) => {
-                                const Icon = m.icon;
-                                const active = theme.color_mode === m.value;
-                                return (
-                                  <button
-                                    key={m.value}
-                                    type="button"
-                                    aria-pressed={active}
-                                    onClick={(e) => handleColorModeSelect(m.value, e)}
-                                    className="dida-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full text-[12px] font-medium"
-                                    style={{
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {active && (
-                                      <motion.span
-                                        layoutId="appearance-color-mode-lens"
-                                        transition={SPRING_LIQUID}
-                                        aria-hidden="true"
-                                        className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                                      />
-                                    )}
-                                    <Icon size={12} />
-                                    {m.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              强调色
-                            </span>
-                            <div className="flex h-[36px] items-center gap-2">
-                              {ACCENT_SWATCHES.map((swatch) => {
-                                const active =
-                                  theme.accent_color.toLowerCase() === swatch.toLowerCase();
-                                return (
-                                  <button
-                                    key={swatch}
-                                    type="button"
-                                    aria-label={`强调色 ${swatch}`}
-                                    onClick={() =>
-                                      void updateTheme({ accent_color: swatch }).catch(() => {})
-                                    }
-                                    className="cloudy-press-icon h-6 w-6 rounded-full transition-transform"
-                                    style={{
-                                      backgroundColor: swatch,
-                                      outline: active
-                                        ? "2px solid var(--text-primary)"
-                                        : "none",
-                                      outlineOffset: "2px",
-                                    }}
-                                  />
-                                );
-                              })}
-                              <input
-                                type="color"
-                                aria-label="自定义强调色"
-                                value={theme.accent_color}
-                                onChange={(e) =>
-                                  void updateTheme({ accent_color: e.target.value }).catch(
-                                    () => {},
-                                  )
-                                }
-                                className="h-7 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-
-                      {/* Card 2: Glass Material, 4-mode Ambient & Local Wallpaper */}
-                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
-                        <h4
-                          className="flex items-center gap-1.5 text-[12px] font-semibold"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <Sparkles size={13} style={{ color: "var(--accent)" }} />
-                          材质与动态氛围
-                        </h4>
-
-                        <div className="space-y-1.5">
-                          <span
-                            className="block text-[11px] font-medium"
-                            style={{ color: "var(--text-secondary)" }}
+                          <div
+                            className="flex h-[36px] gap-1 rounded-full p-1"
+                            style={{
+                              backgroundColor: "var(--bg-hover)",
+                              border: "1px solid var(--border-subtle)",
+                            }}
                           >
-                            玻璃材质
+                            {COLOR_MODES.map((m) => {
+                              const Icon = m.icon;
+                              const active = theme.color_mode === m.value;
+                              return (
+                                <button
+                                  key={m.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={(e) => handleColorModeSelect(m.value, e)}
+                                  className="faro-transition cloudy-press relative z-0 flex flex-1 items-center justify-center gap-1 rounded-full text-[12px] font-medium"
+                                  style={{
+                                    color: active ? "var(--accent)" : "var(--text-secondary)",
+                                  }}
+                                >
+                                  {active && (
+                                    <motion.span
+                                      layoutId="appearance-color-mode-lens"
+                                      transition={SPRING_LIQUID}
+                                      aria-hidden="true"
+                                      className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
+                                    />
+                                  )}
+                                  <Icon size={12} />
+                                  {m.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Common 2: Accent color */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
+                          <span
+                            className="block text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            强调色
+                          </span>
+                          <div className="flex h-[34px] items-center gap-2.5">
+                            {ACCENT_SWATCHES.map((swatch) => {
+                              const active =
+                                theme.accent_color.toLowerCase() === swatch.toLowerCase();
+                              return (
+                                <button
+                                  key={swatch}
+                                  type="button"
+                                  aria-label={`强调色 ${swatch}`}
+                                  onClick={() =>
+                                    void updateTheme({ accent_color: swatch }).catch(() => {})
+                                  }
+                                  className="cloudy-press-icon h-6 w-6 rounded-full transition-transform"
+                                  style={{
+                                    backgroundColor: swatch,
+                                    outline: active
+                                      ? "2px solid var(--text-primary)"
+                                      : "none",
+                                    outlineOffset: "2px",
+                                  }}
+                                />
+                              );
+                            })}
+                            <input
+                              type="color"
+                              aria-label="自定义强调色"
+                              value={theme.accent_color}
+                              onChange={(e) =>
+                                void updateTheme({ accent_color: e.target.value }).catch(
+                                  () => {},
+                                )
+                              }
+                              className="h-7 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Common 3: Glass style */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
+                          <span
+                            className="block text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            玻璃质感
                           </span>
                           <div
                             className="flex h-[36px] max-w-[300px] gap-1 rounded-full p-1"
@@ -917,8 +964,7 @@ export function SettingsAppearanceModal({
                             }}
                           >
                             {GLASS_STYLE_OPTIONS.map((opt) => {
-                              const current = theme.glass_style ?? "liquid";
-                              const active = current === opt.value;
+                              const active = (theme.glass_style ?? "liquid") === opt.value;
                               return (
                                 <button
                                   key={opt.value}
@@ -929,11 +975,9 @@ export function SettingsAppearanceModal({
                                       () => {},
                                     )
                                   }
-                                  className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
+                                  className="faro-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
                                   style={{
-                                    color: active
-                                      ? "var(--accent)"
-                                      : "var(--text-secondary)",
+                                    color: active ? "var(--accent)" : "var(--text-secondary)",
                                   }}
                                 >
                                   {active && (
@@ -951,391 +995,18 @@ export function SettingsAppearanceModal({
                           </div>
                         </div>
 
-                        <div className="space-y-1.5">
+                        {/* Common 4: Motion level */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
                           <span
-                            className="block text-[11px] font-medium"
-                            style={{ color: "var(--text-secondary)" }}
+                            className="block text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
                           >
-                            氛围背景
-                          </span>
-                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                            {AMBIENT_MODE_OPTIONS.map((opt) => {
-                              const active = currentAmbient === opt.value;
-                              return (
-                                <button
-                                  key={opt.value}
-                                  type="button"
-                                  aria-pressed={active}
-                                  onClick={() =>
-                                    void updateTheme({ ambient_mode: opt.value }).catch(
-                                      () => {},
-                                    )
-                                  }
-                                  className="dida-transition cloudy-press relative z-0 flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
-                                  style={{
-                                    borderColor: active
-                                      ? "var(--accent)"
-                                      : "var(--border-subtle)",
-                                    backgroundColor: active
-                                      ? "var(--accent-soft)"
-                                      : "var(--bg-elevated)",
-                                  }}
-                                >
-                                  <span
-                                    className="text-[12px] font-semibold leading-tight"
-                                    style={{
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-primary)",
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </span>
-                                  <span
-                                    className="mt-0.5 text-[10px]"
-                                    style={{ color: "var(--text-tertiary)" }}
-                                  >
-                                    {opt.desc}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Local wallpaper + translucency sliders */}
-                        <div
-                          className="space-y-2.5 pt-3"
-                          style={{ borderTop: "1px solid var(--border-subtle)" }}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="flex items-center gap-1.5 text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              <ImageIcon size={12} style={{ color: "var(--accent)" }} />
-                              本机壁纸与通透度（仅本机生效）
-                            </span>
-                          </div>
-
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              aria-label="背景图片路径"
-                              value={wallpaperDraft}
-                              onChange={(e) => setWallpaperDraft(e.target.value)}
-                              onBlur={() => commitWallpaper(wallpaperDraft)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") commitWallpaper(wallpaperDraft);
-                              }}
-                              placeholder="输入本地图片路径或 URL（留空使用原生玻璃透底）"
-                              className="control-surface h-[34px] min-w-0 flex-1 px-3 text-[12px]"
-                            />
-                            {wallpaperDraft && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setWallpaperDraft("");
-                                  commitWallpaper("");
-                                }}
-                                className="dida-transition h-[34px] rounded-lg px-3 text-[12px]"
-                                style={{
-                                  backgroundColor: "var(--bg-hover)",
-                                  color: "var(--text-secondary)",
-                                }}
-                              >
-                                清除
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                            <label className="space-y-1 text-[12px]">
-                              <div className="flex justify-between">
-                                <span style={{ color: "var(--text-secondary)" }}>
-                                  背景模糊
-                                </span>
-                                <span
-                                  className="tabular-nums"
-                                  style={{ color: "var(--text-tertiary)" }}
-                                >
-                                  {localAppearance.background_blur_px}px
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={60}
-                                step={1}
-                                value={localAppearance.background_blur_px}
-                                onChange={(e) =>
-                                  void updateLocalAppearance(
-                                    { background_blur_px: Number(e.target.value) },
-                                    { debounceMs: 200 },
-                                  ).catch(() => {})
-                                }
-                                className="w-full accent-[var(--accent)]"
-                              />
-                            </label>
-
-                            <label className="space-y-1 text-[12px]">
-                              <div className="flex justify-between">
-                                <span style={{ color: "var(--text-secondary)" }}>
-                                  壁纸遮罩
-                                </span>
-                                <span
-                                  className="tabular-nums"
-                                  style={{ color: "var(--text-tertiary)" }}
-                                >
-                                  {Math.round(localAppearance.background_dim_opacity * 100)}%
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={1}
-                                step={0.01}
-                                value={localAppearance.background_dim_opacity}
-                                onChange={(e) =>
-                                  void updateLocalAppearance(
-                                    { background_dim_opacity: Number(e.target.value) },
-                                    { debounceMs: 200 },
-                                  ).catch(() => {})
-                                }
-                                className="w-full accent-[var(--accent)]"
-                              />
-                            </label>
-
-                            <label className="space-y-1 text-[12px]">
-                              <div className="flex justify-between">
-                                <span style={{ color: "var(--text-secondary)" }}>
-                                  窗口不透明度
-                                </span>
-                                <span
-                                  className="tabular-nums"
-                                  style={{ color: "var(--text-tertiary)" }}
-                                >
-                                  {Math.round(localAppearance.window_opacity * 100)}%
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0.35}
-                                max={1}
-                                step={0.01}
-                                value={localAppearance.window_opacity}
-                                onChange={(e) =>
-                                  void updateLocalAppearance(
-                                    { window_opacity: Number(e.target.value) },
-                                    { debounceMs: 200 },
-                                  ).catch(() => {})
-                                }
-                                className="w-full accent-[var(--accent)]"
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      </section>
-
-                      {/* Card 3: Layout, Sidebar & Stable Font Scale */}
-                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
-                        <h4
-                          className="flex items-center gap-1.5 text-[12px] font-semibold"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <PanelLeft size={13} style={{ color: "var(--accent)" }} />
-                          布局与阅读字号
-                        </h4>
-
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              侧边栏形态（仅本机生效）
-                            </span>
-                            <div
-                              className="flex h-[36px] gap-1 rounded-full p-1"
-                              style={{
-                                backgroundColor: "var(--bg-hover)",
-                                border: "1px solid var(--border-subtle)",
-                              }}
-                            >
-                              {SIDEBAR_MODE_OPTIONS.map((opt) => {
-                                const current = localAppearance.sidebar_mode ?? "expanded";
-                                const active = current === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    aria-pressed={active}
-                                    onClick={() =>
-                                      void updateLocalAppearance({
-                                        sidebar_mode: opt.value,
-                                      }).catch(() => {})
-                                    }
-                                    className="dida-transition cloudy-press relative z-0 flex-1 rounded-full text-[12px] font-medium"
-                                    style={{
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {active && (
-                                      <motion.span
-                                        layoutId="appearance-sidebar-mode-lens"
-                                        transition={SPRING_LIQUID}
-                                        aria-hidden="true"
-                                        className="liquid-lens-pill pointer-events-none absolute inset-0 -z-10 rounded-full"
-                                      />
-                                    )}
-                                    {opt.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <label className="space-y-1.5 text-[12px]">
-                            <div className="flex items-center justify-between">
-                              <span
-                                className="text-[11px] font-medium"
-                                style={{ color: "var(--text-secondary)" }}
-                              >
-                                字体缩放（仅缩放内容文字，按钮固定）
-                              </span>
-                              <span
-                                className="tabular-nums font-semibold"
-                                style={{ color: "var(--accent)" }}
-                              >
-                                {Math.round(theme.font_scale * 100)}%
-                              </span>
-                            </div>
-                            <div className="flex h-[36px] items-center">
-                              <input
-                                type="range"
-                                aria-label="字体缩放"
-                                min={0.85}
-                                max={1.35}
-                                step={0.05}
-                                value={theme.font_scale}
-                                onChange={(e) =>
-                                  void updateTheme(
-                                    { font_scale: Number(e.target.value) },
-                                    { debounceMs: 200 },
-                                  ).catch(() => {})
-                                }
-                                className="w-full accent-[var(--accent)]"
-                              />
-                            </div>
-                          </label>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              圆角风格
-                            </span>
-                            <div className="flex gap-1.5">
-                              {CORNER_OPTIONS.map((opt) => {
-                                const active = theme.corner_radius === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    aria-pressed={active}
-                                    onClick={() =>
-                                      void updateTheme({ corner_radius: opt.value }).catch(
-                                        () => {},
-                                      )
-                                    }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
-                                    style={{
-                                      borderColor: active
-                                        ? "var(--accent)"
-                                        : "var(--border-subtle)",
-                                      backgroundColor: active
-                                        ? "var(--accent-soft)"
-                                        : "var(--bg-elevated)",
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              界面密度
-                            </span>
-                            <div className="flex gap-1.5">
-                              {DENSITY_OPTIONS.map((opt) => {
-                                const active = theme.density === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    aria-pressed={active}
-                                    onClick={() =>
-                                      void updateTheme({ density: opt.value }).catch(
-                                        () => {},
-                                      )
-                                    }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
-                                    style={{
-                                      borderColor: active
-                                        ? "var(--accent)"
-                                        : "var(--border-subtle)",
-                                      backgroundColor: active
-                                        ? "var(--accent-soft)"
-                                        : "var(--bg-elevated)",
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      </section>
-
-                      {/* Card 4: Motion & Home Desk Calendar */}
-                      <section className="glass-surface space-y-3.5 rounded-2xl p-4">
-                        <h4
-                          className="flex items-center gap-1.5 text-[12px] font-semibold"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <Sparkles size={13} style={{ color: "var(--accent)" }} />
-                          动效与主页日历
-                        </h4>
-
-                        <div className="space-y-1.5">
-                          <span
-                            className="block text-[11px] font-medium"
-                            style={{ color: "var(--text-secondary)" }}
-                          >
-                            切页与翻页动画强度
+                            动效强度
                           </span>
                           <div
                             role="radiogroup"
-                            aria-label="动画强度"
-                            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                            aria-label="动效强度"
+                            className="grid grid-cols-3 gap-2"
                           >
                             {ANIMATION_LEVEL_OPTIONS.map((opt) => {
                               const active = preferences.animation_level === opt.value;
@@ -1350,7 +1021,7 @@ export function SettingsAppearanceModal({
                                       () => {},
                                     )
                                   }
-                                  className="dida-transition cloudy-press flex h-[54px] flex-col items-start justify-center rounded-xl border px-3 text-left"
+                                  className="faro-transition cloudy-press h-[36px] rounded-xl border text-[12px] font-medium"
                                   style={{
                                     borderColor: active
                                       ? "var(--accent)"
@@ -1358,234 +1029,704 @@ export function SettingsAppearanceModal({
                                     backgroundColor: active
                                       ? "var(--accent-soft)"
                                       : "var(--bg-elevated)",
+                                    color: active ? "var(--accent)" : "var(--text-primary)",
                                   }}
                                 >
-                                  <span
-                                    className="text-[12px] font-semibold leading-tight"
-                                    style={{
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-primary)",
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </span>
-                                  <span
-                                    className="mt-0.5 text-[10px]"
-                                    style={{ color: "var(--text-tertiary)" }}
-                                  >
-                                    {opt.desc}
-                                  </span>
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Default-collapsed generic Advanced appearance section */}
+                      <section className="glass-surface rounded-2xl p-4">
+                        <CollapsibleSection
+                          sectionId="settings-appearance-advanced"
+                          title="高级外观设置"
+                          bodyClassName="space-y-4 pt-3"
+                        >
+                          <CatalogSettingsRenderer entries={advancedAppearanceEntries} />
+                          {!androidMode && (
+                            <div
+                              className="flex justify-end border-t pt-3"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onAskAiSetting?.("appearance")}
+                                className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <Sparkles size={13} />
+                                让 AI 调整外观…
+                              </button>
+                            </div>
+                          )}
+                        </CollapsibleSection>
+                      </section>
+                    </>
+                  )}
+
+                  {/* Page 2: 提醒 (<= 5 Common controls + collapsed Advanced from catalog) */}
+                  {activeTab === "reminders" && (
+                    <>
+                      <section
+                        data-testid="settings-reminders-common"
+                        className="glass-surface space-y-4 rounded-2xl p-4"
+                      >
+                        {/* Common 1: 4-way channel choice */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
+                          <span
+                            className="block text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            提醒方式
+                          </span>
+                          <div
+                            role="radiogroup"
+                            aria-label="提醒方式"
+                            className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                          >
+                            {CHANNEL_CHOICES.map((opt) => {
+                              const active = channelChoice === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => void handleSelectChannel(opt.value)}
+                                  className="faro-transition cloudy-press h-[36px] rounded-xl border text-[12px] font-medium"
+                                  style={{
+                                    borderColor: active
+                                      ? "var(--accent)"
+                                      : "var(--border-subtle)",
+                                    backgroundColor: active
+                                      ? "var(--accent-soft)"
+                                      : "var(--bg-elevated)",
+                                    color: active ? "var(--accent)" : "var(--text-primary)",
+                                  }}
+                                >
+                                  {opt.label}
                                 </button>
                               );
                             })}
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
+                        {/* Common 2: Compact 1-row sound preset + preview + volume */}
+                        <div data-testid="settings-common-control" className="space-y-1.5">
+                          <span
+                            className="flex items-center gap-1.5 text-[12px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            <Volume2 size={13} style={{ color: "var(--accent)" }} />
+                            提示音与音量
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label="提醒提示音"
+                              value={reminderSettings.sound_preset}
+                              onChange={(e) =>
+                                void updateReminderSettings({
+                                  sound_preset: e.target.value as ReminderSoundPreset,
+                                }).catch((err) => setActionError(errorMessage(err)))
+                              }
+                              className="control-surface h-[34px] min-w-[140px] flex-1 px-2.5 text-[12px]"
                             >
-                              主页日历默认形态
-                            </span>
-                            <div
-                              role="radiogroup"
-                              aria-label="主页日历形态"
-                              className="flex gap-1.5"
+                              {SOUND_PRESET_KEYS.map((key) => (
+                                <option key={key} value={key}>
+                                  {REMINDER_SOUND_LABELS[key].label}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => void handlePreviewSound()}
+                              className="faro-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-3 text-[12px] font-medium"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-elevated)",
+                                color: "var(--text-primary)",
+                              }}
                             >
-                              {DESK_CALENDAR_MODE_OPTIONS.map((opt) => {
-                                const active = preferences.desk_calendar_mode === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={active}
-                                    onClick={() =>
-                                      void updatePreferences({
-                                        desk_calendar_mode: opt.value,
-                                      }).catch(() => {})
-                                    }
-                                    className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border px-2 text-[11px] font-medium"
-                                    style={{
-                                      borderColor: active
-                                        ? "var(--accent)"
-                                        : "var(--border-subtle)",
-                                      backgroundColor: active
-                                        ? "var(--accent-soft)"
-                                        : "var(--bg-elevated)",
-                                      color: active
-                                        ? "var(--accent)"
-                                        : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <span
-                              className="block text-[11px] font-medium"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              日历默认视图
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <div
-                                role="radiogroup"
-                                aria-label="日历默认视图"
-                                className="flex flex-1 gap-1.5"
-                              >
-                                {CALENDAR_DEFAULT_VIEW_OPTIONS.map((opt) => {
-                                  const active = preferences.calendar_default_mode === opt.value;
-                                  return (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      role="radio"
-                                      aria-checked={active}
-                                      onClick={() =>
-                                        void updatePreferences({
-                                          calendar_default_mode: opt.value,
-                                        }).catch(() => {})
-                                      }
-                                      className="dida-transition cloudy-press h-[34px] flex-1 rounded-lg border text-[12px] font-medium"
-                                      style={{
-                                        borderColor: active
-                                          ? "var(--accent)"
-                                          : "var(--border-subtle)",
-                                        backgroundColor: active
-                                          ? "var(--accent-soft)"
-                                          : "var(--bg-elevated)",
-                                        color: active
-                                          ? "var(--accent)"
-                                          : "var(--text-secondary)",
-                                      }}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={preferences.calendar_show_lunar}
-                                aria-label="默认显示农历"
-                                onClick={() =>
-                                  void updatePreferences({
-                                    calendar_show_lunar: !preferences.calendar_show_lunar,
+                              <Play size={12} />
+                              试听
+                            </button>
+                            <div className="flex w-[130px] shrink-0 items-center gap-2">
+                              <input
+                                type="range"
+                                aria-label="音量滑块"
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                value={reminderSettings.sound_volume}
+                                onChange={(e) =>
+                                  void updateReminderSettings({
+                                    sound_volume: Number(e.target.value),
                                   }).catch(() => {})
                                 }
-                                className="dida-transition flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium"
+                                className="w-full accent-[var(--accent)]"
+                              />
+                              <span
+                                className="w-8 shrink-0 text-right text-[11px] tabular-nums"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                {Math.round(reminderSettings.sound_volume * 100)}%
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Common 3 & 4: Platform-specific controls */}
+                        {androidMode ? (
+                          <>
+                            <div data-testid="settings-common-control" className="space-y-1.5">
+                              <span
+                                className="flex items-center gap-1.5 text-[12px] font-semibold"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                <CalendarSync size={13} style={{ color: "var(--accent)" }} />
+                                目标系统日历
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <select
+                                  aria-label="目标系统日历"
+                                  value={
+                                    reminderSettings.android_calendar_id !== null
+                                      ? String(reminderSettings.android_calendar_id)
+                                      : ""
+                                  }
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    void updateReminderSettings({
+                                      android_calendar_id: raw === "" ? null : Number(raw),
+                                    })
+                                      .then(() => {
+                                        const latestPerm = getHyperOsPermissionStatus();
+                                        if (
+                                          usePreferencesStore.getState().reminderSettings
+                                            .android_calendar_sync_enabled &&
+                                          latestPerm?.calendarGranted
+                                        ) {
+                                          triggerAndroidCalendarSync();
+                                        }
+                                      })
+                                      .catch((err) => setActionError(errorMessage(err)));
+                                  }}
+                                  className="control-surface h-[34px] min-w-0 flex-1 px-2.5 text-[12px]"
+                                >
+                                  <option value="">自动选择主日历</option>
+                                  {calendars.map((cal) => (
+                                    <option key={cal.id} value={String(cal.id)}>
+                                      {cal.displayName}
+                                      {cal.accountName ? ` (${cal.accountName})` : ""}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const ok = triggerAndroidCalendarSync();
+                                    setStatusMessage(
+                                      ok ? "已触发系统日历立即同步" : "当前环境不支持日历同步",
+                                    );
+                                  }}
+                                  className="faro-transition inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                                  style={{
+                                    borderColor: "var(--accent)",
+                                    backgroundColor: "var(--accent-soft)",
+                                    color: "var(--accent)",
+                                  }}
+                                >
+                                  <RefreshCw size={12} />
+                                  立即同步日历
+                                </button>
+                              </div>
+                            </div>
+
+                            <div data-testid="settings-common-control">
+                              <CollapsibleSection
+                                sectionId="settings-hyperos-permissions"
+                                title={
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <ShieldCheck size={13} style={{ color: "var(--accent)" }} />
+                                    澎湃 OS 4 权限状态
+                                  </span>
+                                }
+                                badge={hasMissingAndroidPermissions ? "待开启" : "已就绪"}
+                                defaultOpen={hasMissingAndroidPermissions}
+                                bodyClassName="space-y-2 pt-2"
+                              >
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenHyperOs("autostart", "自启动管理")}
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    自启动
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenHyperOs("popup", "后台弹出界面")}
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    后台弹出
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenHyperOs("exact_alarm", "精确闹钟权限")
+                                    }
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    精确闹钟 {permStatus?.exactAlarmGranted ? "✓" : "!"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenHyperOs("fullscreen", "全屏提醒权限")}
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    全屏提醒 {permStatus?.fullScreenIntentGranted ? "✓" : "!"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenHyperOs("battery", "省电策略")}
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    无限制省电{" "}
+                                    {permStatus?.batteryOptimizationIgnored ? "✓" : "!"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      requestAndroidCalendarPermissions();
+                                      setPermStatus(getHyperOsPermissionStatus());
+                                      setCalendars(listAndroidWritableCalendars());
+                                    }}
+                                    className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                      backgroundColor: "var(--bg-elevated)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    日历权限 {permStatus?.calendarGranted ? "✓" : "!"}
+                                  </button>
+                                </div>
+                              </CollapsibleSection>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div
+                              data-testid="settings-common-control"
+                              className="flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={autostartEnabled}
+                                aria-label="开机静默自启"
+                                disabled={busyKey === "autostart"}
+                                onClick={() => void handleToggleAutostart()}
+                                className="faro-transition flex h-[36px] flex-1 items-center justify-between gap-2 rounded-xl border px-3 text-[12px] font-medium disabled:opacity-50"
                                 style={{
-                                  borderColor: preferences.calendar_show_lunar
+                                  borderColor: autostartEnabled
                                     ? "var(--accent)"
                                     : "var(--border-subtle)",
-                                  backgroundColor: preferences.calendar_show_lunar
+                                  backgroundColor: autostartEnabled
                                     ? "var(--accent-soft)"
                                     : "var(--bg-elevated)",
-                                  color: preferences.calendar_show_lunar
-                                    ? "var(--accent)"
-                                    : "var(--text-secondary)",
+                                  color: "var(--text-primary)",
                                 }}
                               >
-                                <span>农历</span>
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Power size={13} style={{ color: "var(--accent)" }} />
+                                  开机静默自启
+                                </span>
                                 <span
-                                  className="flex h-[16px] w-[28px] shrink-0 items-center rounded-full p-0.5 transition-colors"
+                                  className="flex h-[18px] w-[32px] shrink-0 items-center rounded-full p-0.5 transition-colors"
                                   style={{
-                                    backgroundColor: preferences.calendar_show_lunar
+                                    backgroundColor: autostartEnabled
                                       ? "var(--accent)"
                                       : "var(--border-strong)",
                                   }}
                                 >
                                   <span
-                                    className="h-[12px] w-[12px] rounded-full bg-white shadow-sm transition-transform"
+                                    className="h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform"
                                     style={{
-                                      transform: preferences.calendar_show_lunar
-                                        ? "translateX(12px)"
+                                      transform: autostartEnabled
+                                        ? "translateX(14px)"
+                                        : "translateX(0)",
+                                    }}
+                                  />
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busyKey === "test-reminder"}
+                                onClick={() => void handleTestReminder()}
+                                className="faro-transition inline-flex h-[36px] shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-[12px] font-medium disabled:opacity-50"
+                                style={{
+                                  borderColor: "var(--accent)",
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <BellRing size={13} />
+                                测试提醒
+                              </button>
+                            </div>
+
+                            <div data-testid="settings-common-control">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={Boolean(capsuleInfo?.open)}
+                                aria-label="番茄悬浮胶囊"
+                                disabled={busyKey === "capsule"}
+                                onClick={() => void handleToggleCapsule()}
+                                className="faro-transition flex h-[36px] w-full items-center justify-between gap-2 rounded-xl border px-3 text-[12px] font-medium disabled:opacity-50"
+                                style={{
+                                  borderColor: capsuleInfo?.open
+                                    ? "var(--accent)"
+                                    : "var(--border-subtle)",
+                                  backgroundColor: capsuleInfo?.open
+                                    ? "var(--accent-soft)"
+                                    : "var(--bg-elevated)",
+                                  color: "var(--text-primary)",
+                                }}
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Timer size={13} style={{ color: "var(--accent)" }} />
+                                  番茄悬浮胶囊
+                                </span>
+                                <span
+                                  className="flex h-[18px] w-[32px] shrink-0 items-center rounded-full p-0.5 transition-colors"
+                                  style={{
+                                    backgroundColor: capsuleInfo?.open
+                                      ? "var(--accent)"
+                                      : "var(--border-strong)",
+                                  }}
+                                >
+                                  <span
+                                    className="h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform"
+                                    style={{
+                                      transform: capsuleInfo?.open
+                                        ? "translateX(14px)"
                                         : "translateX(0)",
                                     }}
                                   />
                                 </span>
                               </button>
                             </div>
-                          </div>
-                        </div>
+                          </>
+                        )}
                       </section>
 
-                      {/* Card 5: Module visibility toggles */}
-                      <section className="glass-surface space-y-2.5 rounded-2xl p-4">
-                        <h4
-                          className="flex items-center gap-1.5 text-[12px] font-semibold"
-                          style={{ color: "var(--text-primary)" }}
+                      {/* Default-collapsed generic Advanced reminders section */}
+                      <section className="glass-surface rounded-2xl p-4">
+                        <CollapsibleSection
+                          sectionId="settings-reminders-advanced"
+                          title="高级提醒与默认偏好"
+                          bodyClassName="space-y-4 pt-3"
                         >
-                          <LayoutGrid size={13} style={{ color: "var(--accent)" }} />
-                          极简模块显隐
-                        </h4>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          {MODULE_TOGGLES.map((item) => {
-                            const enabled = theme.visible_modules[item.key];
-                            return (
+                          <CatalogSettingsRenderer
+                            entries={advancedReminderEntries}
+                            platform={androidMode ? "android" : "windows"}
+                            onAfterReminderSave={handleAfterReminderCatalogSave}
+                          />
+
+                          {/* Compact local audio file upload / clear */}
+                          <div
+                            className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            <div className="min-w-0">
+                              <p
+                                className="text-[12px] font-medium"
+                                style={{ color: "var(--text-primary)" }}
+                              >
+                                自定义提示音文件（≤ 5 MB）
+                              </p>
+                              <p
+                                className="truncate text-[11px]"
+                                style={{ color: "var(--text-tertiary)" }}
+                              >
+                                {reminderSettings.custom_sound_name ??
+                                  "未上传自定义音频"}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                ref={soundFileInputRef}
+                                type="file"
+                                accept=".mp3,.wav,.ogg,.m4a,.flac,audio/*"
+                                onChange={(e) => void handleCustomSoundPick(e)}
+                                className="hidden"
+                              />
                               <button
-                                key={item.key}
                                 type="button"
-                                role="switch"
-                                aria-checked={enabled}
-                                aria-label={`显示${item.label}`}
-                                onClick={() => void handleToggleModule(item.key, item.viewKey)}
-                                className="dida-transition cloudy-press flex h-[56px] items-center justify-between gap-2 rounded-xl border px-3 text-left"
+                                disabled={busyKey === "sound-import"}
+                                onClick={() => soundFileInputRef.current?.click()}
+                                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
                                 style={{
-                                  borderColor: enabled
-                                    ? "var(--accent)"
-                                    : "var(--border-subtle)",
-                                  backgroundColor: enabled
-                                    ? "var(--accent-soft)"
-                                    : "var(--bg-elevated)",
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-elevated)",
+                                  color: "var(--text-primary)",
                                 }}
                               >
-                                <div className="min-w-0">
-                                  <p
-                                    className="text-[12px] font-semibold leading-tight"
-                                    style={{ color: "var(--text-primary)" }}
-                                  >
-                                    {item.label}
-                                  </p>
-                                  <p
-                                    className="mt-0.5 truncate text-[10px]"
-                                    style={{ color: "var(--text-tertiary)" }}
-                                  >
-                                    {item.description}
-                                  </p>
-                                </div>
-                                <span
-                                  className="flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors"
-                                  style={{
-                                    backgroundColor: enabled
-                                      ? "var(--accent)"
-                                      : "var(--border-strong)",
-                                  }}
-                                >
-                                  <span
-                                    className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
-                                    style={{
-                                      transform: enabled
-                                        ? "translateX(16px)"
-                                        : "translateX(0)",
-                                    }}
-                                  />
-                                </span>
+                                <Upload size={11} />
+                                上传音频
                               </button>
-                            );
-                          })}
-                        </div>
+                              {reminderSettings.custom_sound_file && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey === "sound-clear"}
+                                  onClick={() => void handleClearCustomSound()}
+                                  className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-50"
+                                >
+                                  <Trash2 size={11} />
+                                  清除
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void resetReminderSettings()
+                                    .then(() => {
+                                      if (androidMode) rescheduleAndroidAlarms();
+                                      setStatusMessage("已恢复本机提醒默认设置");
+                                    })
+                                    .catch((err) => setActionError(errorMessage(err)))
+                                }
+                                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                <RotateCcw size={11} />
+                                恢复提醒默认
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void resetPreferences()
+                                    .then(() => setStatusMessage("已恢复默认偏好"))
+                                    .catch((err) => setActionError(errorMessage(err)))
+                                }
+                                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                <RotateCcw size={11} />
+                                恢复偏好默认
+                              </button>
+                            </div>
+
+                            {!androidMode && (
+                              <button
+                                type="button"
+                                onClick={() => onAskAiSetting?.("reminders")}
+                                className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <Sparkles size={13} />
+                                让 AI 调整提醒…
+                              </button>
+                            )}
+                          </div>
+                        </CollapsibleSection>
                       </section>
                     </>
+                  )}
+
+                  {/* Page 3: 数据与同步 */}
+                  {activeTab === "data" && (
+                    <div className="space-y-4">
+                      <section
+                        data-testid="settings-data-sync-section"
+                        className="glass-surface space-y-3 rounded-2xl p-4"
+                      >
+                        <div
+                          className="flex items-center justify-between gap-2 pb-2"
+                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                        >
+                          <h4
+                            className="text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            多端双向加密同步
+                          </h4>
+                          <span
+                            className="text-[11px]"
+                            style={{ color: "var(--text-tertiary)" }}
+                          >
+                            局域网直连 · WebDAV 兜底
+                          </span>
+                        </div>
+                        <SettingsSyncTab />
+                      </section>
+
+                      <section
+                        data-testid="settings-data-backup-section"
+                        className="glass-surface space-y-3 rounded-2xl p-4"
+                      >
+                        <div
+                          className="flex items-center justify-between gap-2 pb-2"
+                          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                        >
+                          <h4
+                            className="text-[13px] font-semibold"
+                            style={{ color: "var(--text-primary)" }}
+                          >
+                            数据导入与全量备份
+                          </h4>
+                          <span
+                            className="text-[11px]"
+                            style={{ color: "var(--text-tertiary)" }}
+                          >
+                            滴答 CSV · ICS 日历 · JSON 快照
+                          </span>
+                        </div>
+                        <SettingsBackupTab />
+                      </section>
+
+                      <section
+                        data-testid="settings-theme-json-section"
+                        className="glass-surface rounded-2xl p-4"
+                      >
+                        <CollapsibleSection
+                          sectionId="settings-theme-json"
+                          title="theme.json 主题配置导入 / 导出"
+                          bodyClassName="space-y-2.5 pt-3"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleExportThemeJson()}
+                              className="faro-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-elevated)",
+                                color: "var(--text-primary)",
+                              }}
+                            >
+                              <Download size={12} />
+                              导出 theme.json
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleImportThemeJson()}
+                              className="faro-transition cloudy-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            >
+                              <Upload size={12} />
+                              导入 theme.json
+                            </button>
+                            {jsonText.trim() && (
+                              <button
+                                type="button"
+                                onClick={handleDownloadThemeJson}
+                                className="faro-transition inline-flex h-[30px] items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  backgroundColor: "var(--bg-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                下载文件
+                              </button>
+                            )}
+                            <label
+                              className="faro-transition inline-flex h-[30px] cursor-pointer items-center rounded-lg border px-2.5 text-[12px] font-medium"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                backgroundColor: "var(--bg-hover)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              选择文件
+                              <input
+                                type="file"
+                                accept=".json,application/json"
+                                onChange={handleThemeFilePick}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+
+                          {jsonError && (
+                            <div
+                              role="alert"
+                              className="rounded-xl bg-rose-500/10 px-3 py-1.5 text-[12px] text-rose-500"
+                            >
+                              {jsonError}
+                            </div>
+                          )}
+
+                          <textarea
+                            aria-label="theme.json 内容"
+                            value={jsonText}
+                            onChange={(e) => {
+                              setJsonText(e.target.value);
+                              if (jsonError) setJsonError(null);
+                            }}
+                            rows={4}
+                            placeholder='点击「导出 theme.json」生成可迁移的主题配置，或粘贴 JSON 后点击「导入 theme.json」...'
+                            className="control-surface w-full resize-y px-3 py-2 font-mono text-[12px]"
+                          />
+                        </CollapsibleSection>
+                      </section>
+                    </div>
                   )}
                 </motion.div>
               </div>

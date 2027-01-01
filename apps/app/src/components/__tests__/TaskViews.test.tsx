@@ -59,7 +59,7 @@ import { Sidebar } from "../Sidebar";
 import { TaskListView } from "../TaskListView";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
 import { EisenhowerView } from "../EisenhowerView";
-import { UndoHistoryDrawer } from "../UndoHistoryDrawer";
+import { HistoryDrawer } from "../HistoryDrawer";
 import { applyCssTokensToRoot, DEFAULT_LOCAL_APPEARANCE } from "../../stores/themeStore";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
@@ -95,6 +95,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 describe("Task 9 translucent design system, task views, matrix & undo drawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage?.clear?.();
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("style");
 
@@ -137,7 +138,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     });
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [],
       folders: [],
       lists: [],
@@ -147,7 +148,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayDate: "2026-12-25",
@@ -161,14 +163,14 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     cleanup();
   });
 
-  it("applies obsidian-dark preset and custom accent #6366f1 to :root CSS vars and hides disabled modules in Sidebar", async () => {
+  it("applies obsidian-dark preset and custom accent #6366f1 to :root CSS vars and keeps all 4 Sidebar destinations visible", async () => {
     await useThemeStore.getState().applyPreset("obsidian-dark");
     await useThemeStore.getState().updateTheme({
       accent_color: "#6366f1",
       visible_modules: {
-        today: true,
-        next_7_days: true,
-        calendar: true,
+        today: false,
+        next_7_days: false,
+        calendar: false,
         eisenhower: false,
         habits: false,
         pomodoro: false,
@@ -187,16 +189,16 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<Sidebar />);
 
-    expect(screen.getByRole("button", { name: "任务" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "今天" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "日历" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "四象限" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "番茄专注" })).toBeNull();
+    expect(screen.getByRole("button", { name: "专注" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "AI" })).toBeTruthy();
   });
 
   it("renders nested subtasks under their parent with independent due-date badges and invokes taskComplete on check", async () => {
     const parent = makeTask({
       id: "parent-1",
-      title: "发布 M1 版本",
+      title: "发布 v1 版本",
       start_date: "2026-12-28",
       priority: "high",
     });
@@ -222,7 +224,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     mockApi.tasksList.mockResolvedValue([parent, child, grandchild]);
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [parent, child, grandchild],
     });
 
@@ -232,7 +234,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     const childNode = screen.getByTestId("task-row-child-1");
     const grandchildNode = screen.getByTestId("task-row-grandchild-1");
 
-    expect(parentNode.textContent).toContain("发布 M1 版本");
+    expect(parentNode.textContent).toContain("发布 v1 版本");
     expect(parentNode.textContent).toContain("2026-12-28");
     expect(childNode.textContent).toContain("准备发布说明");
     expect(childNode.textContent).toContain("2026-12-26");
@@ -272,7 +274,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     ]);
 
     useAppStore.setState({
-      activeView: { key: "eisenhower" },
+      activeView: { key: "today", displayMode: "matrix" },
       eisenhowerItems: items,
     });
 
@@ -295,7 +297,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     });
   });
 
-  it("lists CLI batches in UndoHistoryDrawer and invokes undoBatch(batch_id) on click", async () => {
+  it("lists CLI batches in HistoryDrawer and invokes undoBatch(batch_id) on click", async () => {
     const entries: BatchUndoEntry[] = [
       {
         batch_id: "batch-cli-001",
@@ -329,17 +331,18 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     ]);
 
     useAppStore.setState({
-      undoDrawerOpen: true,
+      historyDrawerOpen: true,
+      historyTab: "undo",
       undoHistory: entries,
     });
 
-    render(<UndoHistoryDrawer />);
+    render(<HistoryDrawer />);
 
     expect(screen.getByText("批量安排周三上午时间块")).toBeTruthy();
-    expect(screen.getByText("CLI")).toBeTruthy();
+    expect(screen.getByText("cli")).toBeTruthy();
     expect(screen.getByText("已撤销")).toBeTruthy();
 
-    const row = screen.getByTestId("undo-entry-batch-cli-001");
+    const row = screen.getByTestId("history-entry-batch-cli-001");
     const undoBtn = within(row).getByRole("button", { name: "撤销" });
     fireEvent.click(undoBtn);
 
@@ -468,8 +471,12 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<TaskDetailDrawer />);
 
+    // Expand Reminders and Subtasks collapsible sections
+    fireEvent.click(screen.getByRole("button", { name: /提醒/ }));
+    fireEvent.click(screen.getByRole("button", { name: /子任务/ }));
+
     // Important #1: All-day reminder locks selector to fixed time with hint
-    expect(screen.getByText("全天任务按固定时刻提醒")).toBeTruthy();
+    expect(await screen.findByText("全天任务按固定时刻提醒")).toBeTruthy();
     const triggerSelect = screen.getByLabelText("提醒触发方式") as HTMLSelectElement;
     expect(triggerSelect.disabled).toBe(true);
     expect(triggerSelect.textContent).toContain("固定时刻");
@@ -537,7 +544,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       return [freshTask];
     });
 
-    const first = useAppStore.getState().setActiveView({ key: "inbox" });
+    const first = useAppStore.getState().setActiveView({ key: "today", scope: { kind: "inbox" } });
     const second = useAppStore.getState().setActiveView({ key: "today" });
     await second;
 
@@ -606,8 +613,10 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     expect(activeBadge.style.color).not.toBe("rgb(239, 68, 68)");
     expect(activeBadge.style.color).not.toBe("#ef4444");
 
-    // Past multi-day task (end < today) IS red overdue
-    const pastBadge = within(screen.getByTestId("task-row-multi-past")).getByText(
+    // Past multi-day task (end < today) lives inside collapsed 已逾期 group and IS red overdue
+    fireEvent.click(screen.getByRole("button", { name: /已逾期/ }));
+    const pastRow = await screen.findByTestId("task-row-multi-past");
+    const pastBadge = within(pastRow).getByText(
       "2026-12-20 ~ 2026-12-24",
     );
     expect(["rgb(239, 68, 68)", "#ef4444"]).toContain(pastBadge.style.color);
@@ -641,7 +650,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     mockApi.taskGet.mockResolvedValue({ ...deletedTask, status: "todo", deleted_at: null });
 
     useAppStore.setState({
-      activeView: { key: "trash" },
+      historyDrawerOpen: true,
+      historyTab: "trash",
       tasks: [deletedTask],
       selectedTaskId: "trash-1",
       selectedTaskFallback: deletedTask,
@@ -721,7 +731,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     mockApi.tasksList.mockResolvedValue([{ ...task, priority: "high" }]);
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [task],
       selectedTaskId: null,
     });
@@ -792,9 +802,13 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     // Task header segmented switcher tabs
     const scopeTabs = screen.getByRole("tablist", { name: "任务范围切换" });
-    fireEvent.click(within(scopeTabs).getByRole("tab", { name: "最近7天" }));
+    fireEvent.click(within(scopeTabs).getByRole("tab", { name: "7天" }));
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "next7" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "today",
+        scope: { kind: "next7" },
+        displayMode: "list",
+      });
       expect(mockApi.tasksList).toHaveBeenCalledWith(
         expect.objectContaining({
           view: { next7_days: { from_date: getLocalDateString() } },
@@ -804,14 +818,18 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     fireEvent.click(within(scopeTabs).getByRole("tab", { name: "收集箱" }));
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "inbox" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "today",
+        scope: { kind: "inbox" },
+        displayMode: "list",
+      });
       expect(mockApi.tasksList).toHaveBeenCalledWith(
         expect.objectContaining({ view: "inbox" }),
       );
     });
   });
 
-  it("sidebar tags section and clicking a tag chip filters tasks by tag and quick-add inherits active tag", async () => {
+  it("tag popover and clicking a tag chip filters tasks by tag and quick-add inherits active tag", async () => {
     const workTask = makeTask({
       id: "work-1",
       title: "季度总结",
@@ -851,18 +869,25 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       </div>,
     );
 
-    const classificationBar = screen.getByTestId("task-classification-bar");
-    expect(within(classificationBar).getByText("#工作")).toBeTruthy();
-    expect(within(classificationBar).getByText("2")).toBeTruthy();
-    expect(within(classificationBar).getByText("#读书")).toBeTruthy();
-    expect(within(classificationBar).getByText("1")).toBeTruthy();
+    // Open 标签 popover to inspect tags and counts
+    fireEvent.click(screen.getByRole("button", { name: /标签/ }));
+    const tagDialog = await screen.findByRole("dialog", { name: "按标签筛选" });
+    expect(within(tagDialog).getByText("#工作")).toBeTruthy();
+    expect(within(tagDialog).getByText("2")).toBeTruthy();
+    expect(within(tagDialog).getByText("#读书")).toBeTruthy();
+    expect(within(tagDialog).getByText("1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /标签/ }));
 
     // Clicking tag chip on a task row filters without selecting task
     const row = screen.getByTestId("task-row-work-1");
     fireEvent.click(within(row).getByRole("button", { name: "#工作" }));
 
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "tag", tag: "工作" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "today",
+        scope: { kind: "tag", tag: "工作" },
+        displayMode: "list",
+      });
       expect(mockApi.tasksList).toHaveBeenCalledWith(
         expect.objectContaining({ tag: "工作" }),
       );
@@ -871,7 +896,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     expect(screen.getByRole("heading", { name: "#工作" })).toBeTruthy();
 
     // Quick-add inside tag view inherits active tag
-    const input = screen.getByPlaceholderText(/添加任务到/);
+    const input = screen.getByPlaceholderText(/添加任务/);
     fireEvent.change(input, { target: { value: "准备周会" } });
     fireEvent.submit(input.closest("form")!);
 
@@ -887,13 +912,23 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     // Clear filter button returns to Today
     fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "today" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "today",
+        scope: { kind: "today" },
+        displayMode: "list",
+      });
     });
 
-    // Inline classification bar tag chip navigates to that tag view
-    fireEvent.click(within(classificationBar).getByRole("button", { name: /#读书/ }));
+    // Tag popover navigates to #读书
+    fireEvent.click(screen.getByRole("button", { name: /标签/ }));
+    const reopened = await screen.findByRole("dialog", { name: "按标签筛选" });
+    fireEvent.click(within(reopened).getByRole("button", { name: /#读书/ }));
     await waitFor(() => {
-      expect(useAppStore.getState().activeView).toEqual({ key: "tag", tag: "读书" });
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "today",
+        scope: { kind: "tag", tag: "读书" },
+        displayMode: "list",
+      });
       expect(mockApi.tasksList).toHaveBeenCalledWith(
         expect.objectContaining({ tag: "读书" }),
       );
@@ -932,7 +967,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     mockApi.tasksList.mockResolvedValue([parent, existingChild, createdChild]);
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [parent, existingChild],
     });
 
@@ -1022,7 +1057,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     }));
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [parent],
       selectedTaskId: "uni-parent",
       selectedTaskFallback: parent,
@@ -1031,19 +1066,23 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
 
     render(<TaskDetailDrawer />);
 
-    const unified = screen.getByTestId("unified-content-section");
-    expect(within(unified).getByText("内容与子任务")).toBeTruthy();
-    expect(within(unified).getByText("1/1")).toBeTruthy();
+    // Notes and Subtasks are collapsed by default with summary badges visible
+    const subtasksToggle = screen.getByRole("button", { name: /子任务/ });
+    const notesToggle = screen.getByRole("button", { name: /备注/ });
+    expect(subtasksToggle.getAttribute("data-section-id")).toBe("task-detail-subtasks");
+    expect(notesToggle.getAttribute("data-section-id")).toBe("task-detail-notes");
+    expect(subtasksToggle.textContent).toContain("1/1");
     expect(screen.queryByText("Markdown 备注")).toBeNull();
-    expect(screen.queryByText(/^子任务（/)).toBeNull();
 
-    // Quick-focus + 子任务 button focuses the inline subtask input
-    const subInput = within(unified).getByPlaceholderText("+ 添加子任务...");
-    fireEvent.click(within(unified).getByRole("button", { name: "+ 子任务" }));
-    expect(document.activeElement).toBe(subInput);
+    // Expand both sections
+    fireEvent.click(subtasksToggle);
+    fireEvent.click(notesToggle);
+
+    const subInput = await screen.findByPlaceholderText("+ 添加子任务...");
+    expect(subInput).toBeTruthy();
 
     // Promote unchecked Markdown - [ ] items to real subtasks
-    const promoteBtn = within(unified).getByRole("button", {
+    const promoteBtn = await screen.findByRole("button", {
       name: /将 Markdown 待办转为子任务/,
     });
     fireEvent.click(promoteBtn);
@@ -1076,8 +1115,8 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       });
     });
 
-    fireEvent.click(within(unified).getByRole("button", { name: "预览" }));
-    const todoCheckbox = within(unified).getByRole("checkbox", {
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const todoCheckbox = screen.getByRole("checkbox", {
       name: "确认会议纪要",
     }) as HTMLInputElement;
     expect(todoCheckbox.checked).toBe(false);
@@ -1113,7 +1152,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     });
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [currentTask],
       selectedTaskId: "rec-builder-1",
       selectedTaskFallback: currentTask,
@@ -1255,7 +1294,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
     });
 
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [taskA, taskB],
       selectedTaskId: "race-a",
       selectedTaskFallback: taskA,
@@ -1285,6 +1324,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
         selectedTaskFallback: taskA,
       });
     });
+    fireEvent.click(screen.getByRole("button", { name: /备注/ }));
     const notesBox = (await screen.findByPlaceholderText(/支持标题、列表/)) as HTMLTextAreaElement;
     expect(notesBox.value).toBe(taskA.notes_md);
 
@@ -1321,7 +1361,7 @@ describe("Task 9 translucent design system, task views, matrix & undo drawer", (
       priority: "low",
     });
     useAppStore.setState({
-      activeView: { key: "inbox" },
+      activeView: { key: "today", scope: { kind: "inbox" } },
       tasks: [task],
     });
 

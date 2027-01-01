@@ -24,6 +24,9 @@ const mockApi = vi.hoisted(() => ({
   quickCaptureToggle: vi.fn(),
   deviceReminderPolicyGet: vi.fn(),
   deviceReminderPolicySet: vi.fn(),
+  deviceReminderSettingsGet: vi.fn(),
+  deviceReminderSettingsSave: vi.fn(),
+  deviceReminderSettingsReset: vi.fn(),
   reminderTest: vi.fn(),
   syncStatus: vi.fn(),
   syncLanClientStatus: vi.fn(),
@@ -55,7 +58,7 @@ vi.mock("../../lib/api", async () => {
 
 import { App } from "../../App";
 import { PomodoroView } from "../PomodoroView";
-import { SettingsDesktopTab } from "../SettingsDesktopTab";
+import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
 import { SettingsSyncTab } from "../SettingsSyncTab";
 import { Sidebar } from "../Sidebar";
 import { useAppStore } from "../../stores/appStore";
@@ -65,9 +68,9 @@ import {
   DEFAULT_THEME_CONFIG,
   useThemeStore,
 } from "../../stores/themeStore";
-import type { DidaAndroidBridgeNative } from "../../lib/androidBridge";
+import type { FaroAndroidBridgeNative } from "../../lib/androidBridge";
 
-function createMockBridge(overrides: Partial<DidaAndroidBridgeNative> = {}): DidaAndroidBridgeNative {
+function createMockBridge(overrides: Partial<FaroAndroidBridgeNative> = {}): FaroAndroidBridgeNative {
   return {
     getPermissionStatus: vi.fn(() =>
       JSON.stringify({
@@ -93,7 +96,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   beforeEach(() => {
     vi.clearAllMocks();
     dataChangedCallbacks.listeners = [];
-    delete window.DidaAndroidBridge;
+    delete window.FaroAndroidBridge;
 
     mockApi.listsAll.mockResolvedValue({ folders: [], lists: [] });
     mockApi.tagsList.mockResolvedValue([]);
@@ -123,6 +126,29 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     mockApi.autostartGet.mockResolvedValue(false);
     mockApi.deviceReminderPolicyGet.mockResolvedValue("all");
     mockApi.deviceReminderPolicySet.mockImplementation(async (policy) => policy);
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({
+      policy: "all",
+      windows_popup_enabled: true,
+      windows_popup_for_soft: true,
+      windows_popup_for_strong: true,
+      windows_system_toast_enabled: true,
+      windows_system_toast_for_soft: true,
+      windows_system_toast_for_strong: false,
+      windows_popup_steal_focus: false,
+      windows_soft_popup_auto_close_sec: null,
+      sound_preset: "chime_soft",
+      strong_sound_preset: "alarm_pulse",
+      sound_volume: 0.8,
+      custom_sound_file: null,
+      custom_sound_name: null,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: false,
+      android_calendar_id: null,
+      android_calendar_reminder_minutes: 10,
+      android_calendar_sync_all_day: true,
+      android_calendar_sync_horizon_days: 30,
+    });
+    mockApi.deviceReminderSettingsSave.mockImplementation(async (s) => s);
     mockApi.reminderTest.mockResolvedValue(undefined);
     mockApi.syncStatus.mockResolvedValue({
       device_id: "dev-android-01",
@@ -132,7 +158,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
         running: false,
         port: 0,
         host_addresses: [],
-        mdns_service: "_didalike._tcp.local.",
+        mdns_service: "_faro._tcp.local.",
         mdns_active: false,
         connected_ws_devices: [],
         active_pairing: null,
@@ -143,7 +169,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
         base_url: "",
         username: "",
         has_password: false,
-        remote_root: "/DidaLike/sync",
+        remote_root: "/Faro/sync",
         auto_sync_interval_sec: 300,
         last_sync_at: null,
         last_error: null,
@@ -192,7 +218,8 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayCompletedCount: 0,
@@ -204,35 +231,27 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   });
 
   afterEach(() => {
-    delete window.DidaAndroidBridge;
+    delete window.FaroAndroidBridge;
     cleanup();
   });
 
-  it("SettingsDesktopTab renders HyperOS 4 permission checklist in Android mode and routes actions to DidaAndroidBridge", async () => {
+  it("SettingsAppearanceModal renders HyperOS 4 permission shortcuts in Android mode and routes actions to FaroAndroidBridge", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
-    render(<SettingsDesktopTab />);
+    render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
 
-    const guide = await screen.findByTestId("hyperos-permission-guide");
-    expect(guide).toBeTruthy();
-    expect(screen.queryByText("桌面悬浮胶囊")).toBeNull();
-    expect(screen.queryByText("开机自动启动")).toBeNull();
+    const permToggle = await screen.findByRole("button", { name: /澎湃 OS 4 权限状态/ });
+    expect(permToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("switch", { name: "番茄悬浮胶囊" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "开机静默自启" })).toBeNull();
 
-    const autostartItem = screen.getByTestId("hyperos-item-autostart");
-    const exactAlarmItem = screen.getByTestId("hyperos-item-exact-alarm");
-    const fullscreenItem = screen.getByTestId("hyperos-item-fullscreen");
-    const batteryItem = screen.getByTestId("hyperos-item-battery");
-
-    expect(within(exactAlarmItem).getByText("已就绪")).toBeTruthy();
-    expect(within(fullscreenItem).getByText("去开启")).toBeTruthy();
-    expect(within(batteryItem).getAllByText("去开启").length).toBeGreaterThanOrEqual(1);
-
-    fireEvent.click(within(autostartItem).getByRole("button", { name: "自启动" }));
-    fireEvent.click(within(autostartItem).getByRole("button", { name: "后台弹出" }));
-    fireEvent.click(within(exactAlarmItem).getByRole("button", { name: "查看设置" }));
-    fireEvent.click(within(fullscreenItem).getByRole("button", { name: "全屏提醒" }));
-    fireEvent.click(within(batteryItem).getByRole("button", { name: "去开启" }));
+    fireEvent.click(screen.getByRole("button", { name: "自启动" }));
+    fireEvent.click(screen.getByRole("button", { name: "后台弹出" }));
+    fireEvent.click(screen.getByRole("button", { name: /精确闹钟/ }));
+    fireEvent.click(screen.getByRole("button", { name: /全屏提醒/ }));
+    fireEvent.click(screen.getByRole("button", { name: /无限制省电/ }));
 
     expect(bridge.openHyperOsSetting).toHaveBeenCalledWith("autostart");
     expect(bridge.openHyperOsSetting).toHaveBeenCalledWith("popup");
@@ -240,66 +259,47 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     expect(bridge.openHyperOsSetting).toHaveBeenCalledWith("fullscreen");
     expect(bridge.openHyperOsSetting).toHaveBeenCalledWith("battery");
 
-    fireEvent.click(screen.getByRole("radio", { name: /仅轻提醒/ }));
+    const channelGroup = screen.getByRole("radiogroup", { name: "提醒方式" });
+    fireEvent.click(within(channelGroup).getByRole("radio", { name: "静音" }));
     await waitFor(() => {
-      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("soft_only");
       expect(bridge.rescheduleAlarms).toHaveBeenCalled();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "测试强提醒" }));
-    await waitFor(() => {
-      expect(bridge.triggerTestAlarm).toHaveBeenCalledWith("strong");
-      expect(
-        screen.getByText("当前策略为「仅轻提醒」，强提醒测试已自动降级为轻提醒"),
-      ).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole("radio", { name: /仅同步不响铃/ }));
-    await waitFor(() => {
-      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("silent");
-    });
-
-    vi.mocked(bridge.triggerTestAlarm).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
-    await waitFor(() => {
-      expect(
-        screen.getByText("当前策略为「仅同步不响铃」，提醒测试已静默跳过"),
-      ).toBeTruthy();
-    });
-    expect(bridge.triggerTestAlarm).not.toHaveBeenCalled();
-
-    expect(mockApi.reminderTest).not.toHaveBeenCalled();
     expect(mockApi.widgetListState).not.toHaveBeenCalled();
     expect(mockApi.autostartGet).not.toHaveBeenCalled();
   });
 
-  it("SettingsDesktopTab keeps desktop Pomodoro capsule controls and hides HyperOS guide when not on Android", async () => {
-    render(<SettingsDesktopTab />);
+  it("SettingsAppearanceModal keeps desktop Pomodoro capsule toggle and hides HyperOS guide when not on Android", async () => {
+    render(<SettingsAppearanceModal open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
 
     await waitFor(() => {
-      expect(screen.getByText("桌面悬浮胶囊")).toBeTruthy();
-      expect(screen.getByTestId("widget-card-capsule")).toBeTruthy();
+      expect(screen.getByRole("switch", { name: "番茄悬浮胶囊" })).toBeTruthy();
+      expect(screen.getByRole("switch", { name: "开机静默自启" })).toBeTruthy();
     });
-    expect(screen.queryByTestId("hyperos-permission-guide")).toBeNull();
+    expect(screen.queryByRole("button", { name: /澎湃 OS 4 权限状态/ })).toBeNull();
     expect(mockApi.widgetListState).toHaveBeenCalled();
     expect(mockApi.autostartGet).toHaveBeenCalled();
   });
 
-  it("App switches activeView to pomodoro when receiving dida:open-view CustomEvent", async () => {
+  it("App switches activeView to focus timer when receiving faro:open-view CustomEvent", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<App />);
     expect(useAppStore.getState().activeView.key).toBe("today");
 
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("dida:open-view", { detail: { view: "pomodoro" } }),
+        new CustomEvent("faro:open-view", { detail: { view: "pomodoro" } }),
       );
     });
 
     await waitFor(() => {
-      expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "focus",
+        tab: "timer",
+      });
     });
   });
 
@@ -307,13 +307,16 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     const bridge = createMockBridge({
       consumePendingView: vi.fn(() => "pomodoro"),
     });
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<App />);
 
     await waitFor(() => {
       expect(bridge.consumePendingView).toHaveBeenCalledTimes(1);
-      expect(useAppStore.getState().activeView.key).toBe("pomodoro");
+      expect(useAppStore.getState().activeView).toEqual({
+        key: "focus",
+        tab: "timer",
+      });
     });
 
     await waitFor(() => {
@@ -339,7 +342,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
 
   it("SettingsSyncTab renders Android LAN client pairing card, parses QR payload, pairs, syncs, unpairs, and calls rescheduleAlarms", async () => {
     const bridge = createMockBridge();
-    window.DidaAndroidBridge = bridge;
+    window.FaroAndroidBridge = bridge;
 
     render(<SettingsSyncTab />);
 
@@ -391,7 +394,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
   });
 
   it("hides desktop window controls in Sidebar and floating capsule button in PomodoroView on Android", () => {
-    window.DidaAndroidBridge = createMockBridge();
+    window.FaroAndroidBridge = createMockBridge();
 
     const { unmount } = render(<Sidebar />);
     expect(screen.queryByRole("button", { name: "最小化窗口" })).toBeNull();
@@ -403,8 +406,8 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     expect(screen.queryByRole("button", { name: /悬浮胶囊/ })).toBeNull();
   });
 
-  it("App refreshes store and appearance when receiving dida:android-resume event", async () => {
-    window.DidaAndroidBridge = createMockBridge();
+  it("App refreshes store and appearance when receiving faro:android-resume event", async () => {
+    window.FaroAndroidBridge = createMockBridge();
     render(<App />);
 
     await waitFor(() => {
@@ -415,7 +418,7 @@ describe("HyperOS 4 permission guide, Android bridge & deep-link wiring", () => 
     mockApi.themeGet.mockClear();
 
     await act(async () => {
-      window.dispatchEvent(new CustomEvent("dida:android-resume"));
+      window.dispatchEvent(new CustomEvent("faro:android-resume"));
     });
 
     await waitFor(() => {

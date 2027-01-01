@@ -89,18 +89,18 @@ function Resolve-BuildToolsDir {
 
 function Ensure-ReleaseKeystore {
     param([string]$JdkHome)
-    if ($env:DIDA_KEYSTORE_PATH) {
-        if (-not (Test-Path $env:DIDA_KEYSTORE_PATH)) {
-            throw "DIDA_KEYSTORE_PATH does not exist: $($env:DIDA_KEYSTORE_PATH)"
+    if ($env:FARO_KEYSTORE_PATH) {
+        if (-not (Test-Path $env:FARO_KEYSTORE_PATH)) {
+            throw "FARO_KEYSTORE_PATH does not exist: $($env:FARO_KEYSTORE_PATH)"
         }
-        if (-not $env:DIDA_KEYSTORE_PASS -or -not $env:DIDA_KEY_ALIAS -or -not $env:DIDA_KEY_PASS) {
-            throw "DIDA_KEYSTORE_PATH is set, so DIDA_KEYSTORE_PASS, DIDA_KEY_ALIAS, and DIDA_KEY_PASS must also be set."
+        if (-not $env:FARO_KEYSTORE_PASS -or -not $env:FARO_KEY_ALIAS -or -not $env:FARO_KEY_PASS) {
+            throw "FARO_KEYSTORE_PATH is set, so FARO_KEYSTORE_PASS, FARO_KEY_ALIAS, and FARO_KEY_PASS must also be set."
         }
-        Write-Host "[build-android-apk] Using caller-provided release keystore: $($env:DIDA_KEYSTORE_PATH)"
+        Write-Host "[build-android-apk] Using caller-provided release keystore: $($env:FARO_KEYSTORE_PATH)"
         return
     }
 
-    $localDir = Join-Path $env:USERPROFILE ".didalike"
+    $localDir = Join-Path $env:USERPROFILE ".faro"
     $keystorePath = Join-Path $localDir "android-local-release.jks"
     $keystoreEnvPath = Join-Path $localDir "android-local-release.env"
     New-Item -ItemType Directory -Force -Path $localDir | Out-Null
@@ -117,19 +117,19 @@ function Ensure-ReleaseKeystore {
                 $loaded[$k] = $v
             }
         }
-        $env:DIDA_KEYSTORE_PATH = $keystorePath
-        $env:DIDA_KEYSTORE_PASS = $loaded["DIDA_KEYSTORE_PASS"]
-        $env:DIDA_KEY_ALIAS = if ($loaded["DIDA_KEY_ALIAS"]) { $loaded["DIDA_KEY_ALIAS"] } else { "didalike" }
-        $env:DIDA_KEY_PASS = if ($loaded["DIDA_KEY_PASS"]) { $loaded["DIDA_KEY_PASS"] } else { $loaded["DIDA_KEYSTORE_PASS"] }
-        if (-not $env:DIDA_KEYSTORE_PASS) {
-            throw "Existing keystore env file is missing DIDA_KEYSTORE_PASS: $keystoreEnvPath"
+        $env:FARO_KEYSTORE_PATH = $keystorePath
+        $env:FARO_KEYSTORE_PASS = $loaded["FARO_KEYSTORE_PASS"]
+        $env:FARO_KEY_ALIAS = if ($loaded["FARO_KEY_ALIAS"]) { $loaded["FARO_KEY_ALIAS"] } else { "faro" }
+        $env:FARO_KEY_PASS = if ($loaded["FARO_KEY_PASS"]) { $loaded["FARO_KEY_PASS"] } else { $loaded["FARO_KEYSTORE_PASS"] }
+        if (-not $env:FARO_KEYSTORE_PASS) {
+            throw "Existing keystore env file is missing FARO_KEYSTORE_PASS: $keystoreEnvPath"
         }
         Write-Host "[build-android-apk] Using persistent local release keystore: $keystorePath"
         return
     }
 
     if ((Test-Path $keystorePath) -and -not (Test-Path $keystoreEnvPath)) {
-        throw "Local keystore exists at $keystorePath but credential file $keystoreEnvPath is missing. Provide DIDA_KEYSTORE_* env vars or remove the orphaned keystore."
+        throw "Local keystore exists at $keystorePath but credential file $keystoreEnvPath is missing. Provide FARO_KEYSTORE_* env vars or remove the orphaned keystore."
     }
 
     $keytool = Join-Path $JdkHome "bin\keytool.exe"
@@ -138,7 +138,7 @@ function Ensure-ReleaseKeystore {
     }
 
     $password = New-RandomKeystorePassword
-    $alias = "didalike"
+    $alias = "faro"
     Write-Host "[build-android-apk] Provisioning persistent local release keystore outside repo: $keystorePath"
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
@@ -152,7 +152,7 @@ function Ensure-ReleaseKeystore {
             -alias $alias `
             -storepass $password `
             -keypass $password `
-            -dname "CN=DidaLike Local,OU=Personal,O=DidaLike,L=Local,ST=Local,C=CN"
+            -dname "CN=Faro Local,OU=Personal,O=Faro,L=Local,ST=Local,C=CN"
         $ktExit = $LASTEXITCODE
     }
     finally {
@@ -163,15 +163,15 @@ function Ensure-ReleaseKeystore {
     }
 
     @(
-        "DIDA_KEYSTORE_PASS=$password"
-        "DIDA_KEY_ALIAS=$alias"
-        "DIDA_KEY_PASS=$password"
+        "FARO_KEYSTORE_PASS=$password"
+        "FARO_KEY_ALIAS=$alias"
+        "FARO_KEY_PASS=$password"
     ) | Set-Content -Path $keystoreEnvPath -Encoding UTF8
 
-    $env:DIDA_KEYSTORE_PATH = $keystorePath
-    $env:DIDA_KEYSTORE_PASS = $password
-    $env:DIDA_KEY_ALIAS = $alias
-    $env:DIDA_KEY_PASS = $password
+    $env:FARO_KEYSTORE_PATH = $keystorePath
+    $env:FARO_KEYSTORE_PASS = $password
+    $env:FARO_KEY_ALIAS = $alias
+    $env:FARO_KEY_PASS = $password
 }
 
 if (-not $DebugBuild) {
@@ -229,10 +229,10 @@ if ($DebugBuild) {
             throw "zipalign failed with exit code $LASTEXITCODE"
         }
         & $apkSigner sign `
-            --ks $env:DIDA_KEYSTORE_PATH `
-            --ks-key-alias $env:DIDA_KEY_ALIAS `
-            --ks-pass "env:DIDA_KEYSTORE_PASS" `
-            --key-pass "env:DIDA_KEY_PASS" `
+            --ks $env:FARO_KEYSTORE_PATH `
+            --ks-key-alias $env:FARO_KEY_ALIAS `
+            --ks-pass "env:FARO_KEYSTORE_PASS" `
+            --key-pass "env:FARO_KEY_PASS" `
             --out $signedPath `
             $alignedPath
         if ($LASTEXITCODE -ne 0) {

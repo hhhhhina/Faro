@@ -390,7 +390,7 @@ export function SettingsAiMemoryTab() {
             type="button"
             onClick={() => void loadAll()}
             disabled={loading}
-            className="dida-transition inline-flex h-[28px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+            className="faro-transition inline-flex h-[28px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
             style={{
               borderColor: "var(--border-subtle)",
               backgroundColor: "var(--bg-elevated)",
@@ -528,7 +528,7 @@ export function SettingsAiMemoryTab() {
             <button
               type="submit"
               disabled={busyKey === "mem-add" || !newTopic.trim() || !newSummary.trim()}
-              className="dida-transition inline-flex h-[32px] items-center gap-1 rounded-lg px-3 text-[12px] font-medium text-white disabled:opacity-40"
+              className="faro-transition inline-flex h-[32px] items-center gap-1 rounded-lg px-3 text-[12px] font-medium text-white disabled:opacity-40"
               style={{ backgroundColor: "var(--accent)" }}
             >
               <Plus size={12} />
@@ -659,7 +659,7 @@ export function SettingsAiMemoryTab() {
               BYOA MCP 本地/局域网网关
             </h4>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              零 Node 依赖纯 Rust 网关 · 39 个全量控制工具（faro mcp / /mcp，覆盖全部非密钥设置与任务/日历/习惯/心愿 CRUD，所有写入可一键撤销）
+              零 Node 依赖纯 Rust 网关 · 40 个全量控制工具（faro mcp / /mcp，覆盖全部非密钥设置与任务/日历/习惯/心愿 CRUD，所有写入可一键撤销）
             </p>
           </div>
 
@@ -773,7 +773,7 @@ export function SettingsAiMemoryTab() {
                 type="button"
                 onClick={() => void handleRevealTokens()}
                 disabled={busyKey === "mcp-reveal"}
-                className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -788,7 +788,7 @@ export function SettingsAiMemoryTab() {
                 type="button"
                 onClick={() => void handleRotateTokens()}
                 disabled={busyKey === "mcp-rotate"}
-                className="dida-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
+                className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -802,7 +802,7 @@ export function SettingsAiMemoryTab() {
               <button
                 type="button"
                 onClick={() => void copyText(MCP_STDIO_SNIPPET, "faro mcp 配置片段")}
-                className="dida-transition ml-auto inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium"
+                className="faro-transition ml-auto inline-flex h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium"
                 style={{
                   backgroundColor: "var(--accent-soft)",
                   color: "var(--accent)",
@@ -836,7 +836,7 @@ export function SettingsAiMemoryTab() {
                 type="button"
                 disabled={busyKey === "mcp-webhook"}
                 onClick={() => void handleSaveWebhook()}
-                className="dida-transition h-[32px] rounded-lg border px-3 text-[12px] font-medium"
+                className="faro-transition h-[32px] rounded-lg border px-3 text-[12px] font-medium"
                 style={{
                   borderColor: "var(--border-subtle)",
                   backgroundColor: "var(--bg-elevated)",
@@ -898,7 +898,7 @@ export function SettingsAiMemoryTab() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSelectPreset(preset.value)}
-                  className="dida-transition h-[34px] rounded-xl border text-[12px] font-medium"
+                  className="faro-transition h-[34px] rounded-xl border text-[12px] font-medium"
                   style={{
                     borderColor: active ? "var(--accent)" : "var(--border-subtle)",
                     backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -959,7 +959,7 @@ export function SettingsAiMemoryTab() {
                   type="button"
                   disabled={busyKey === "ai-clear-key"}
                   onClick={() => void handleClearAiKey()}
-                  className="dida-transition h-[34px] rounded-lg border px-2.5 text-[11px] font-medium hover:bg-rose-500/10 hover:text-rose-500"
+                  className="faro-transition h-[34px] rounded-lg border px-2.5 text-[11px] font-medium hover:bg-rose-500/10 hover:text-rose-500"
                   style={{
                     borderColor: "var(--border-subtle)",
                     color: "var(--text-secondary)",
@@ -975,7 +975,7 @@ export function SettingsAiMemoryTab() {
             <button
               type="submit"
               disabled={busyKey === "ai-save"}
-              className="dida-transition cloudy-press inline-flex h-[34px] items-center gap-1.5 rounded-xl px-4 text-[12px] font-semibold text-white disabled:opacity-45"
+              className="faro-transition cloudy-press inline-flex h-[34px] items-center gap-1.5 rounded-xl px-4 text-[12px] font-semibold text-white disabled:opacity-45"
               style={{ backgroundColor: "var(--accent)" }}
             >
               <Sparkles size={13} />

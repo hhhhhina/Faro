@@ -96,20 +96,10 @@ export function resolveMotionProfile(
 }
 
 export const VIEW_ROUTE_ORDER: Record<string, number> = {
-  tasks: 0,
-  inbox: 0,
   today: 0,
-  next7: 0,
-  list: 0,
-  tag: 0,
-  habits: 0,
-  "task-scope": 0,
   calendar: 1,
-  eisenhower: 2,
-  pomodoro: 3,
-  wishes: 4,
-  completed: 5,
-  trash: 6,
+  focus: 2,
+  ai: 3,
 };
 
 export function getViewOrderIndex(viewKey: string): number {
@@ -471,7 +461,7 @@ export function AnimatedCheckbox({
       }}
       whileTap={disabled ? undefined : { scale: 0.84 }}
       transition={SPRING_SNAPPY}
-      className={`dida-transition relative flex shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40 ${dimensionClass} ${className}`}
+      className={`faro-transition relative flex shrink-0 items-center justify-center rounded-full border-[1.75px] disabled:opacity-40 ${dimensionClass} ${className}`}
       style={{
         borderColor: checked ? accentColor : color,
         backgroundColor: checked ? accentColor : "transparent",

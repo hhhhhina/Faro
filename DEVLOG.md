@@ -1,103 +1,122 @@
-# 开发日志（DEVLOG）
+# 更新日志（DEVLOG）
 
-记录 **Faro · 澄屿** 从初期原型到当前正式发行版的架构演进、功能更新与关键工程问题记录。
-
-- 设计文档：[初始架构（M1–M4）](docs/superpowers/specs/2026-12-25-didalike-design.md) · [抗拖延与 MCP 记忆灯塔（M5–M6）](docs/superpowers/specs/2026-12-30-m5-m6-antiprocrastination-byoa-design.md) · [AI 全量控制与体验重构（M7）](docs/superpowers/specs/2026-12-30-m7-ai-control-ux-reminders-design.md)
-
----
-
-## 版本总览
-
-| 阶段 | 日期 | 关键提交 | 核心内容 |
-| :--- | :--- | :--- | :--- |
-| **M7（v0.7.0）** | 2026-12-31 | `40acb59` | 39 工具全量 MCP 控制、双形态主页日历、右下角无焦点提醒与自定义音效/模板、Android 系统日历同步、渐进式建任务、三档 GPU 动效与 Faro 品牌统一 |
-| **M5–M6** | 2026-12-30 | `7a27847` | 更名 **Faro · 澄屿**、抗拖延破冰与双轨心愿经济、纯 Rust MCP 网关与记忆简报、`--silent` 零 WebView2 托盘启动、7 日自动本地滚动备份 |
-| **M4.5 桌面优化** | 2026-12-30 | `195ea32` | 修复 Windows WebView2 悬浮窗死锁、重构液态玻璃/4 档纯 CSS 氛围、三态胶囊侧边栏、任务页集成习惯栏、显存与后台内存深度瘦身 |
-| **M4** | 2026-12-29 | `1239ac9` | 小米澎湃 OS 4 轻量 Android 客户端（单 `arm64-v8a` `.so` + 原生桌面小组件）、Cloudy 视觉语言、提醒直连专注与二次稍后升强 |
-| **M3** | 2026-12-29 | `d6f9388` | 离线优先双向 E2EE 同步（`ChaCha20-Poly1305` + 字段级 LWW/HLC）、mDNS 局域网同步与坚果云兼容 WebDAV 混合同步 |
-| **M2** | 2026-12-26 | `fc66cbe` | 提醒调度器、中文自然语言快添与全局快添窗、滴答 CSV / `.ics` / JSON 备份导入导出、自定义重复规则与 3D 统计图 |
-| **M1** | 2026-12-25 | `4a2b5d5` | 离线 SQLite WAL 核心、任务/日历/农历节假日/习惯/番茄钟工作台、毛玻璃主题与本地 CLI |
+记录 **Faro · 澄屿** 自 `0.1.0` 至 `0.8.0` 的版本演进、功能变更与发行实测指标。  
+相关架构与模块设计文档见 [docs/design/](docs/design/)。
 
 ---
 
-## 当前发行版实测（v0.7.0）
+## 0.8.0 发行版实测指标
 
 | 维度 | 实测指标 |
 | :--- | :--- |
-| **Windows 客户端** | `FaroApp.exe` **9.70 MB**；`--silent` 静默开机态 **0 个 WebView2 进程**，Rust 宿主 **Private 4.12 MB / 工作集 5.55 MB** |
-| **Windows CLI / MCP** | `faro.exe` **5.84 MB**（零 Node 依赖，支持直连宿主 `POST /mcp` 热刷新或离线直连 SQLite） |
-| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **13.0 MB**（13,628,552 B，v2 签名，单 `arm64-v8a` `.so`，22 个 JNI 接口） |
-| **自动化测试** | **307 / 307 全部通过**（前端 Vitest 103 + Rust `dida-core` 132 / `dida-ffi` 10 / `dida-cli` 21 / `dida-app` 41） |
+| **Windows 客户端** | `FaroApp.exe` **9.88 MB**（`10,355,200 B`）；`--silent` 静默启动 **0 个 WebView2 进程**，Rust 宿主 **Private 4.04 MB / 工作集 5.55 MB**（处理 HTTP 与 stdio MCP 请求后保持 Private 4.04 MB / 工作集 5.55 MB） |
+| **Windows CLI / MCP** | `faro.exe` **6.01 MB**（`6,301,696 B`，纯 Rust 零 Node 依赖；`POST /mcp` 与 `faro mcp` 均提供 `serverInfo.name = "faro-mcp"` 与 **40 个工具**） |
+| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,475,255 B`，较 `0.7.0` 净瘦身 **149.7 KiB**，v2 签名，单 `arm64-v8a` `libfaro_app_lib.so`，**22 / 22** JNI 导出符号） |
+| **自动化测试** | **349 / 349 全部通过**（前端 Vitest 128 + Rust `faro-core` 146 / `faro-ffi` 10 / `faro-cli` 22 / `faro-app` 43） |
 
 ---
 
-## M7 — AI 全量控制、双形态日历与无打扰提醒（2026-12-31 · `40acb59`）
+## [0.8.0] — 2027-01-01
 
-### 新增与改进
-- **双层设置架构与模板引擎**：新增 SQLite Migration `0007`（任务专属字段 `reminder_message`），将设置拆分为跨端同步的 `AppPreferences` 与严格留在本机的 `DeviceReminderSettings`；提醒标题与正文支持变量模板（`{{任务名}}`、`{{时间}}`、`{{日期}}`、`{{清单}}`、`{{优先级}}`、`{{抗拒度}}`、`{{第0步}}`、`{{自定义语}}`）。
-- **外部 AI 全量控制（39 个 MCP 工具 + CLI 对齐）**：MCP 工具扩展至 **39 个**（13 个只读 + 26 个读写，`serverInfo.name = "faro-mcp"`），覆盖全部非密钥设置以及任务、清单、习惯、心愿、日历、记忆、倾倒盒 CRUD，所有写入均支持原子事务与一键撤销。`faro mcp` 在桌面宿主运行时自动代理至本地 `POST /mcp`，改动即时热刷新 UI 与提醒调度；严格屏蔽一切明文密钥与 `ai_provider` 写入，并禁止将本地壁纸设为远端 `http(s)://` 地址。
-- **双形态主页日历与日视图直达**：主页台历卡片支持「大数字（一页一天 3D 翻页）」与「小数字（一页一月迷你月历，含农历与任务微点）」切换；点击月历日期直接跳至日历页对应日期的**日视图**。日历拖拽创建时间块改为弹出锚定确认浮层，不再静默落库默认标题。
-- **Windows 右下角无焦点提醒与自定义音效**：使用 Win32 `SPI_GETWORKAREA` 避让任务栏定位右下角（`400×310`），启用 `WS_EX_NOACTIVATE` 防止抢占前台键盘焦点；右下角交互卡片与 Windows 系统 Toast 拆分为独立开关，支持轻提醒自动收起（悬停暂停）；内置 5 套 Web Audio 合成提示音并支持导入 ≤ 5 MB 本地音频、调节音量与试听。
-- **Android 系统日历同步与动态强提醒**：`dida-ffi` 扩展至 22 个 JNI 接口；新增 `CalendarSyncManager`，基于 `CUSTOM_APP_PACKAGE` 严格隔离托管事件，提供「本地闹钟」与「同步到手机系统日历」独立开关（含可写日历选择）；重构锁屏强提醒 `StrongAlarmActivity`，动态读取模板文案、稍后档位、默认专注/破冰时长，支持 `MediaPlayer` 播放导入的本地铃声，锁屏或通知栏完成任务时同步刷新系统日历。
-- **渐进式全细节建任务**：新增 `TaskComposerCard`，保留简洁单行与实时中文自然语言解析（手动修改的字段不会被防抖解析覆盖），可原地展开专属提醒语、第 0 步、备注与初始子任务；全局快添窗底部芯片支持直接点击调参。
-- **三档 GPU 动效与品牌统一**：新增 `smooth / vivid / minimal` 三档动画强度，全程使用 `transform / opacity / clip-path` 合成属性，零常驻 Canvas/模糊开销；面向用户的窗口标题、托盘、通知、配对链接（`faro://pair?...`，兼容解析旧 `didalike://`）、备份文件（`faro-backup-YYYY-MM-DD.json`）、开机自启项（`Run\Faro`）与 Agent Skill（`skills/faro-agent/SKILL.md`）全面统一为 **Faro · 澄屿**。
+### 新增
+- **AI 中枢（`AiHubView` + 审批闸门 + 40 工具 MCP）**：
+  - 新增 SQLite Migration `0008`（严格本机隔离，不参与同步），扩展请求队列 `brain_dump_queue` 并新增 `ai_proposals` 提案表。
+  - 新增本机写入策略 `ai_write_policy`（`auto` 自动执行 / `approve` 需我确认）；开启确认后，所有 MCP 写工具（含 `undo_batch`，仅 `act_ai_inbox` 豁免）均先进入提案队列，支持查看人类可读摘要并单项/批量采纳或拒绝；采纳时加锁原子回放为普通可撤销批次，目标已失效则标记为 `stale` 并附原因。
+  - MCP 工具收敛并扩展至 **40 个**（13 只读 + 27 读写）：将原脑暴读取并入 `list_ai_inbox`，新增 `act_ai_inbox`（`claim | complete | propose`），`get_focus_brief` 增补待处理请求与提案计数；CLI 同步新增 `faro ai status | policy | requests | proposals | accept | reject`。
+  - 桌面端提供完整 AI 中枢页面（连接状态与一键复制各 Agent 配置、请求委托单、提案审批、按批撤销活动流、高级记忆管理），全应用多处提供带上下文的「问 AI」快捷入口；Android 端提供紧凑只读 AI 活动页。
+- **双形态「今天」主页（驾驶舱 ⇄ 自适应泡泡板）**：
+  - 主页支持顶部一键切换 **Cockpit（驾驶舱）** 与 **Bubbles（自适应泡泡板）**（本机记忆 `home_layout` 与泡泡排序）；由日期、专注焦点、今日时间线、任务、习惯、奖励、AI 状态 7 个内容驱动自适应组件构成。
+  - 泡泡板按内容权重动态分配 `S / M / L` 尺寸并支持指针拖拽重排与 FLIP 过渡动画，零常驻动画循环；切换到非「今天」范围时任务区自动铺满全宽。
+- **全应用返回导航栈（`navigationStore`）**：
+  - 统一管理视图/范围前进后退栈与 LIFO 浮层注册表，支持优先关闭顶层浮层再返回上一视图。
+  - 桌面端支持标题栏前进/后退按钮、`Alt+←/→` 与鼠标侧键（含 Win32 `WM_XBUTTONUP` 原生钩子兜底及 `WM_NCDESTROY` 安全还原）；Android 端接入系统预测性侧滑返回，顶层无退路时移入后台不杀进程。
+- **统一设置目录（Settings Catalog）与通用折叠区块（`CollapsibleSection`）**：
+  - Rust 侧维护单一事实源设置目录，前端设置页精简为「外观 · 提醒 · 数据与同步」三栏，每栏仅暴露最常用控件，其余细节统一折叠于「高级」并由单一通用渲染器渲染。
 
-### 关键细节修复
-- 自定义音频导入与清除统一采用「先提交 SQLite、成功后清理旧文件」的顺序，避免数据库失败时误删磁盘音频。
-- `TaskComposerCard` 在创建初始子任务中途失败时记录已创建的父任务 ID，重试时仅续建剩余子任务，防止生成重复父任务。
-- 关闭 Android 系统日历同步时，FFI 侧直接短路返回空列表，避免在唤醒或切回前台时做无效的任务投影。
+### 改进
+- **信息架构全局收敛**：侧边栏精简为 **今天 · 日历 · 专注 · AI** 四主目的地 + 底部 **历史 · 设置**；收集箱/7 天/清单/标签收拢进「今天」范围筛选，四象限整合进「今天」任务视图切换；专注/习惯/奖励收口为「专注」三分页；已完成/回收站/撤销/AI 活动统一收口为「历史」抽屉。
+- **精简提醒弹窗与单行建任务**：Windows 提醒卡片收紧为 `360×190` 紧凑布局；`TaskComposerCard` 与全局快添窗统一为极简单行 + 内联 NLP 芯片 + 折叠「＋ 细节」面板。
+- **全仓品牌统一与 Android APK 瘦身**：全仓 crate（`faro-core`、`faro-ffi`、`faro-cli`、`faro-app`）、共享库（`libfaro_app_lib.so`）、Android 包名（`com.faro.app`）、JNI 符号（`Java_com_faro_app_FaroNativeBridge_native*`）、数据目录（`Faro/faro.db`）、环境变量（`FARO_*`）、mDNS（`_faro._tcp.local.`）与配对协议（`faro://`）全面统一；通过图标转码 WebP、AGP `localeFilters` 与清理手写设置编辑器，在新增 AI 中枢与双形态主页的前提下仍将 Android APK 体积净压低 **149.7 KiB** 至 **12.85 MB**。
 
----
-
-## M5–M6 — 品牌定型、抗拖延心愿经济与 BYOA MCP 记忆灯塔（2026-12-30 · `7a27847`）
-
-### 新增与改进
-- **品牌定型与多平台图标**：正式定名 **Faro · 澄屿**，桌面发行程序命名为 `FaroApp.exe`，命令行工具命名为 `faro.exe`（同时兼容保留旧数据目录与 `com.didalike.app` 包名，升级零数据迁移风险）；重制 Windows `.ico` 与 Android 澎湃 OS 4 自适应图标。
-- **抗拖延破冰与双轨心愿经济（M5）**：新增 Migration `0005`，为任务引入 `L1 / L2 / L3` 抗拒度、跨日拖延悬赏、破冰第 0 步、预备草稿与 4 选 1 零愧疚诊断；新增「单步破冰隧道」与「心愿池」，基于只追加不可变账本实现自由消费池（`T1/T2`）与梦想镜像轨道（`T3`）分离，搭配温和的 WIP 暂存与递减软保底，并接入一次性 SVG/CSS 破盾与战利品微粒子动效。
-- **BYOA MCP 记忆灯塔与可选单点 AI（M6）**：新增 Migration `0006`（`agent_memories` 与 `brain_dump_queue`），内置零 Node 依赖的纯 Rust JSON-RPC MCP 服务（`faro mcp` 与宿主 `POST /mcp`），提供 ≤ 200 字蒸馏简报 `get_focus_brief` 与任务预备草稿注入；支持可选配置国内 OpenAI 兼容接口（DeepSeek / 硅基流动）或本地 Ollama，在任务卡原地执行「AI 侦察破盾」与倾倒盒整理（默认关闭，无聊天框）。
-- **静默托盘启动与每日自动备份**：桌面端支持 `FaroApp.exe --silent`（默认开机自启模式），启动时不创建 WebView2 进程，仅常驻数 MB Rust 宿主响应提醒、同步与 `POST /mcp`；启动时自动滚动落盘本地 JSON 备份并仅保留最近 7 份。
-
----
-
-## M4.5 — 桌面体验打磨与内存治理（2026-12-30 · `195ea32`）
-
-- **修复 Windows WebView2 窗口命令死锁**：在 Windows Tauri v2 下，同步命令在主 STA 线程内直接构建新 WebView 窗口会与 `CreateCoreWebView2Controller` 产生死锁，导致悬浮胶囊无响应及设置页卡在加载态。将全部窗口相关命令改为 `pub async fn`，并将托盘/快捷键/提醒回调中的窗口创建迁入 `tauri::async_runtime::spawn` 后彻底解决。
-- **工作台与外观重构**：任务页顶部集成清单彩色胶囊与 `#标签` 筛选，右侧增加独立「每日习惯」栏；引入三态侧边栏（展开 / 图标收缩 / 悬浮胶囊）；接入 Windows 原生 Mica / Acrylic 材质，推出 4 档纯 CSS 零离屏模糊氛围（丝绸流光 / 极光纱幕 / 静谧点阵 / 极简纯色）；锁定根字号 `16px` 仅缩放内容文本，消除调节字号时的控件抖动。
-- **后台与显存优化**：`ReminderWorker` 从轮询改为 `Condvar::wait_timeout` 事件驱动休眠；关闭主窗口时直接销毁 WebView2 进程并裁剪工作集；移除全屏高斯模糊层后，WebView2 `gpu-process` 私有提交下降 **38%**（606.5 MB → 373.7 MB）。
+### 修复
+- 加固泡泡板指针拖拽生命周期（异常取消与失焦释放）与驾驶舱任务区最小高度保底，避免高分辨率或窄窗口下任务区被过度压缩。
+- 清空 `TaskComposerCard` 输入框时同步重置由自然语言解析自动填入的日期、时间与优先级，防止残留脏状态。
+- 提案采纳阶段引入原子状态转移锁，校验目标任务、清单、文件夹与设置的预期快照，杜绝并发重复执行或过期覆写；本地 AI 中枢改动不再误触发跨端同步唤醒。
+- 通用设置目录修改 Android 系统日历相关配置时正确触发原生同步钩子，并拒绝包含重复分钟数的稍后预设列表。
+- 全链路拦截 Windows UNC（`\\host\share`）与 Win32 设备路径（`\\?\`、`\\.\`）导入；应用与 CLI 启动时自动将异常中断遗留的 `applying` 提案恢复为 `stale`；批量采纳提案容忍并发决策冲突且不漏发刷新信号；自定义 `source_agent` 规范化留存于 AI 活动流；Android 隐藏桌面专属问 AI 入口并仅查询本机 AI 活动，同时修复主页心愿池在数据变更后即时刷新。
 
 ---
 
-## M4 — 澎湃 OS 4 超轻量 Android 与 Cloudy 视觉（2026-12-29 · `1239ac9`）
+## [0.7.0] — 2026-12-31
 
-### 架构与体积控制
-- **单 `.so` 合并链接与纯原生小组件**：将 `dida-ffi` 作为 `rlib` 直接静态链接入 `libdida_app_lib.so`（严格单 `arm64-v8a`），避免重复打包 SQLite / `chrono-tz` / `tyme4rs`；桌面小组件采用纯原生 `AppWidgetProvider` + `RemoteViews` XML，零 Compose / Glance / FCM 依赖，配合 `opt-level = "z"` + `lto = "thin"` + R8 压缩，首版签名 APK 仅 **12.03 MB**，Windows 端体积较未裁切版本缩减约 75%。
-- **跨平台 TLS 与免 Android Studio 构建**：Windows 使用 `native-tls`（Schannel），Android 使用纯 Rust `rustls`，绕开 NDK 交叉编译 OpenSSL 的复杂度；提供 `scripts/build-android-apk.ps1` 直接在 Windows 命令行完成构建、v2 签名与验签。
-- **提醒联动与 Cloudy 界面**：新增 Migration `0004`，支持提醒弹窗直连番茄专注（Windows 弹出精简番茄胶囊）以及稍后提醒二次自动升级强提醒；引入液态玻璃材质与台历 3D 翻页动效。
+### 新增
+- **双层配置架构与提醒模板引擎**：新增 SQLite Migration `0007`（任务专属提醒语 `reminder_message`），区分跨端同步的 `AppPreferences` 与本机隔离的 `DeviceReminderSettings`；提醒标题与正文支持 `{{任务名}}`、`{{时间}}`、`{{日期}}`、`{{清单}}`、`{{优先级}}`、`{{抗拒度}}`、`{{第0步}}`、`{{自定义语}}` 变量替换。
+- **外部 AI 全量读写控制**：MCP 工具扩展至 39 个，覆盖全部非密钥设置以及任务、清单、习惯、心愿、日历、记忆、倾倒盒 CRUD，全部支持原子撤销与桌面热刷新；严格拦截明文密钥、`ai_provider` 写入与远端壁纸 URL。
+- **双形态主页日历与时间块确认浮层**：主页台历卡片支持「大数字（一页一天 3D 翻页）」与「小数字（一页一月迷你月历）」一键切换，点击月历日期直达日历日视图；日历拖拽新建时间块弹出锚定浮层确认。
+- **Windows 右下角无焦点提醒与自定义音效**：使用 Win32 `SPI_GETWORKAREA` 避让任务栏定位右下角并启用 `WS_EX_NOACTIVATE` 防抢焦点；右下角卡片与系统 Toast 独立开关；内置 5 套纯 Web Audio 合成提示音并支持导入 ≤ 5 MB 本地音频。
+- **Android 系统日历同步与动态强提醒**：新增 `CalendarSyncManager`（基于 `CUSTOM_APP_PACKAGE` 严格隔离托管事件），提供本地闹钟与系统日历独立开关；重构锁屏强提醒 `StrongAlarmActivity`，动态加载模板文案、稍后档位、专注时长与自定义本地铃声。
+- **三档 GPU 动效与渐进式建任务**：引入 `smooth / vivid / minimal` 三档纯 GPU 合成动效；推出 `TaskComposerCard` 与交互式全局快添芯片。
 
-### 关键工程问题记录
-- **MinGW 导出符号溢出**：为兼容 Android `cdylib` 目标时，Windows MinGW 链接器超出 PE/COFF 65,535 导出符号上限，在 `build.rs` 中仅对 `windows + gnu` 注入 `-Wl,--exclude-all-symbols` 解决。
-- **Android 共享数据库与 HLC 一致性**：统一 Kotlin 侧数据库路径至 `context.applicationContext.dataDir`（与 Tauri `app_data_dir()` 一致），并通过 `dida-ffi::open_shared_db` 让 Tauri 与 JNI 共享同一 `Arc<DidaDb>`，避免同进程双实例导致 HLC 混合逻辑时钟分裂。
-- **Android 12–15 后台合规**：消除通知栏跳板拦截（改为直接 `PendingIntent.getActivity`）、处理后台启动限制（保留通知响铃兜底直至强提醒页实际渲染）、适配 Android 15 `dataSync` 前台服务超时退出与 Edge-to-Edge 屏幕安全区避让。
-
----
-
-## M3 — 离线优先双向端到端加密同步（2026-12-29 · `d6f9388`）
-
-- 新增 Migration `0003`，建立基于混合逻辑时钟（HLC）的字段级 LWW 冲突解决引擎，离线多端并发修改不同字段互不覆盖。
-- 全链路采用 `ChaCha20-Poly1305` 端到端加密，支持恢复码导入导出与零明文配对（二维码 / 6 位配对码经 10 万轮 KDF 派生密钥做 AEAD 握手）。
-- 实现 **mDNS 局域网实时增量同步**（HTTP/WebSocket）与 **坚果云兼容 WebDAV 混合同步**，支持拓扑回放、跨模式中继游标与主题墓碑恢复。
+### 修复
+- 自定义音频导入与清除改为先提交 SQLite 再清理旧文件，避免数据库失败时误删磁盘音频。
+- 建任务创建初始子任务中途失败时记录已建父任务 ID，重试仅续建剩余子任务。
+- 关闭 Android 系统日历同步时 FFI 直接短路返回空列表，减少后台无效投影开销。
 
 ---
 
-## M2 — 桌面生产力与数据自由迁徙（2026-12-26 · `fc66cbe`）
+## [0.6.0] — 2026-12-30
 
-- 新增 Migration `0002` 与设备本地提醒表 `reminder_fires`，支持多节点提醒及轻提醒 / 强提醒 / 常驻提醒三种模式。
-- 实现中文自然语言解析器与 `Ctrl+Alt+Space` 全局快添窗口。
-- 补齐滴答清单 CSV 导入导出、标准 `.ics` 日历导入导出与全量 JSON 备份恢复；新增自定义重复规则、行内子任务与 3D 圆柱专注统计图。
+### 新增
+- **纯 Rust MCP 网关与记忆灯塔**：新增 Migration `0006`（`agent_memories` 与 `brain_dump_queue`），提供零 Node 依赖的 `faro mcp`（stdio，支持自动代理至运行中宿主）与宿主 `POST /mcp`（Streamable HTTP），配备 `read` / `read_write` 两档本地 Bearer 令牌。
+- **≤ 200 字蒸馏简报与预备草稿**：核心 `get_focus_brief` 聚合客观拖延事实与语义记忆，避免撑爆外部 Agent 上下文；支持通过 `attach_prep_draft` 提前写入任务第 0 步与前 30% 启动草稿。
+- **静默托盘启动与每日自动备份**：桌面端新增 `FaroApp.exe --silent` 启动模式（开机默认不拉起 WebView2 进程，仅常驻数 MB Rust 宿主响应提醒、同步与 MCP）；启动时自动落盘 JSON 备份并滚动保留最近 7 份。
+- **可选单点 AI 辅助（默认关闭）**：支持按需配置兼容 OpenAI 的国内接口或本地 Ollama，执行任务原地破盾或倾倒盒整理，未配置时使用本地启发式兜底。
 
 ---
 
-## M1 — 核心底座与桌面初版（2026-12-25 · `4a2b5d5`）
+## [0.5.0] — 2026-12-30
 
-- 确立离线优先、零海外云、SQLite WAL 单一事实源与 AI Agent 友好的核心架构。
-- 完成 `dida-core` 数据层（集成 `tyme4rs` 农历与中国法定节假日/调休表、RRULE 重复投影与本地撤销栈）、Tauri v2 + React 19 桌面主工作台（收件箱 / 今天 / 最近 7 天 / 日历 / 四象限 / 习惯 / 番茄钟 / 主题系统）以及结构化 JSON 输出的本地 CLI。
+### 新增
+- **品牌定型「Faro · 澄屿」**：确立「灯塔」视觉识别，重制 Windows 图标与 Android 澎湃 OS 4 自适应图标。
+- **抗拖延破冰引擎**：新增 Migration `0005`，引入 `L1 / L2 / L3` 抗拒度、跨日拖延悬赏、单任务一次性 5 分钟破冰锁、第 0 步微动作、单步破冰隧道与跨日延期 ≥ 2 天的 4 选 1 零愧疚诊断。
+- **双轨心愿经济（Looter-Lite）**：基于只追加账本（`reward_ledger`）实现自由消费池（`T1 / T2`）与不可撤销梦想值（`T3`，同步镜像 30%）分离；加入 WIP 开坑软暂存战利品袋、极短任务 50% 软保底递减、顺手连击与三档稀有度掉落及一次性 SVG/CSS 微粒子动效。
+
+---
+
+## [0.4.0] — 2026-12-29
+
+### 新增
+- **小米澎湃 OS 4 轻量 Android 端**：采用单 `arm64-v8a` 单 `.so` 静态合并链接架构、纯原生 `AppWidgetProvider` + `RemoteViews` 三款桌面小组件，零 Compose / Glance / FCM 依赖；Android 端使用纯 Rust `rustls`，Windows 端使用 `native-tls`，并提供本地免 Android Studio 一键构建签名脚本 `scripts/build-android-apk.ps1`。
+- **提醒直连专注与二次稍后升强**：新增 Migration `0004`，提醒弹窗支持直达番茄专注（Windows 弹出悬浮番茄胶囊）与二次稍后自动升级强提醒。
+- **Cloudy 液态玻璃与多形态外观**：接入 Windows 原生 Mica / Acrylic 材质，推出 4 档零离屏模糊纯 CSS 氛围背景（丝绸流光 / 极光纱幕 / 静谧点阵 / 极简纯色）与三态可折叠侧边栏。
+
+### 改进与修复
+- **修复 Windows WebView2 窗口命令死锁**：将全部创建/控制窗口的 Tauri 命令改为 `async fn`，并将托盘、快捷键与提醒回调中的窗口创建迁入异步运行时，消除 STA 线程死锁。
+- **显存与后台内存治理**：提醒调度改为 `Condvar::wait_timeout` 事件驱动休眠；关闭主窗进托盘时销毁 WebView2 进程并裁剪工作集；移除全屏高斯模糊后 GPU 进程私有提交降低约 38%；锁定根字号 `16px` 消除字号缩放时的控件抖动。
+- **构建与 Android 合规修复**：修复 Windows MinGW PE/COFF 导出符号超限问题；统一 Android 侧数据库目录并与 Tauri 共享同一 `Arc` 数据库句柄防止 HLC 时钟分裂；适配 Android 12–15 通知栏直接拉起、锁屏强提醒兜底、`dataSync` 前台服务超时与 Edge-to-Edge 安全区。
+
+---
+
+## [0.3.0] — 2026-12-29
+
+### 新增
+- **离线优先双向 E2EE 同步**：新增 Migration `0003`，实现基于混合逻辑时钟（HLC）的字段级 LWW 冲突合并与墓碑删除机制，多端离线并发修改不同字段无损收敛。
+- **端到端加密与零明文配对**：全链路采用 `ChaCha20-Poly1305` 加密，支持恢复码导入导出，以及二维码 / 6 位配对码经 10 万轮 KDF 派生密钥的 AEAD 配对握手。
+- **局域网 + WebDAV 混合通道**：支持同 Wi-Fi 下 mDNS 自动发现与 HTTP/WebSocket 实时增量同步，同时支持坚果云兼容 WebDAV 分片同步与跨模式游标中继。
+
+---
+
+## [0.2.0] — 2026-12-26
+
+### 新增
+- **本地提醒调度器**：新增 Migration `0002` 与设备本地 `reminder_fires` 记录表，支持单任务多节点提醒以及轻提醒 / 强提醒 / 常驻提醒三种模式。
+- **中文自然语言与全局快添**：内置中文时间/优先级/标签解析器，并支持 `Ctrl+Alt+Space` 全局快捷添加窗。
+- **数据自由迁徙与效率增强**：支持滴答清单 CSV 导入导出、标准 `.ics` 日历导入导出与全量版本化 JSON 备份恢复；补齐自定义重复规则、行内子任务与 3D 圆柱专注统计图。
+
+---
+
+## [0.1.0] — 2026-12-25
+
+### 新增
+- **离线 SQLite WAL 核心与桌面初版**：确立离线优先、零海外云、SQLite WAL 单一事实源架构，集成 `tyme4rs` 农历与中国法定节假日/调休表、RRULE 重复投影与本地撤销栈。
+- **桌面工作台与本地 CLI**：基于 Tauri v2 + React 19 构建任务、日历、四象限、习惯、番茄专注与毛玻璃主题工作台，并提供支持结构化 JSON 输出的原生命令行工具。

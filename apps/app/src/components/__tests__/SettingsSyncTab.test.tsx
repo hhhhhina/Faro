@@ -114,11 +114,11 @@ function makePairingSession(
     session_id: "pair-sess-1",
     code_6: "482913",
     host_device_id: "dev-win-host",
-    host_name: "DidaLike Desktop",
+    host_name: "Faro Desktop",
     host_addresses: ["192.168.1.24"],
     port: 19456,
     expires_at_ms: Date.now() + 180_000,
-    qr_payload: "didalike://pair?host=192.168.1.24:19456&code=482913",
+    qr_payload: "faro://pair?host=192.168.1.24:19456&code=482913",
     qr_svg: SAMPLE_SVG,
     qr_ascii: "###",
     ...overrides,
@@ -133,7 +133,7 @@ function makeWebDavConfig(
     base_url: "",
     username: "",
     has_password: false,
-    remote_root: "/DidaLike/sync",
+    remote_root: "/Faro/sync",
     auto_sync_interval_sec: 300,
     last_sync_at: null,
     last_error: null,
@@ -152,7 +152,7 @@ function makeSyncStatus(
       running: true,
       port: 19456,
       host_addresses: ["192.168.1.24"],
-      mdns_service: "_didalike._tcp.local.",
+      mdns_service: "_faro._tcp.local.",
       mdns_active: true,
       connected_ws_devices: ["dev-android-01"],
       active_pairing: null,
@@ -178,7 +178,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     mockApi.localAppearanceGet.mockResolvedValue({ ...DEFAULT_LOCAL_APPEARANCE });
     mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
     mockApi.syncStatus.mockResolvedValue(makeSyncStatus());
-    mockApi.syncRecoveryCodeExport.mockResolvedValue("DIDA1-AAAA-BBBB-CCCC-DDDD");
+    mockApi.syncRecoveryCodeExport.mockResolvedValue("FARO1-AAAA-BBBB-CCCC-DDDD");
     mockApi.syncRecoveryCodeImport.mockImplementation(async () =>
       makeSyncStatus({ vault_fingerprint: "WXYZ-9876-5432" }),
     );
@@ -230,7 +230,8 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayDate: "2026-12-25",
@@ -262,7 +263,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
 
     const lanSection = screen.getByTestId("lan-sync-section");
     expect(lanSection.textContent).toContain("运行中 · 端口 19456");
-    expect(lanSection.textContent).toContain("_didalike._tcp.local.");
+    expect(lanSection.textContent).toContain("_faro._tcp.local.");
     expect(lanSection.textContent).toContain("在线设备 1 台");
     expect(lanSection.textContent).toContain("192.168.1.24");
     expect(lanSection.textContent).toContain("dev-win-host-01");
@@ -303,7 +304,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
             running: true,
             port: 19456,
             host_addresses: ["192.168.1.24"],
-            mdns_service: "_didalike._tcp.local.",
+            mdns_service: "_faro._tcp.local.",
             mdns_active: true,
             connected_ws_devices: [],
             active_pairing: null,
@@ -340,36 +341,36 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     });
 
     // Recovery code is hidden by default
-    expect(recoverySection.textContent).not.toContain("DIDA1-AAAA-BBBB-CCCC-DDDD");
+    expect(recoverySection.textContent).not.toContain("FARO1-AAAA-BBBB-CCCC-DDDD");
 
     // Reveal recovery code
     fireEvent.click(within(recoverySection).getByRole("button", { name: "显示恢复码" }));
     await waitFor(() => {
       expect(mockApi.syncRecoveryCodeExport).toHaveBeenCalledTimes(1);
-      expect(recoverySection.textContent).toContain("DIDA1-AAAA-BBBB-CCCC-DDDD");
+      expect(recoverySection.textContent).toContain("FARO1-AAAA-BBBB-CCCC-DDDD");
     });
 
     // Open import panel & submit invalid code
     fireEvent.click(within(recoverySection).getByRole("button", { name: "导入恢复码" }));
     const input = within(recoverySection).getByLabelText("输入恢复码");
-    fireEvent.change(input, { target: { value: "DIDA1-BAD-CODE" } });
+    fireEvent.change(input, { target: { value: "FARO1-BAD-CODE" } });
     fireEvent.click(within(recoverySection).getByRole("button", { name: "确认导入" }));
 
     await waitFor(() => {
-      expect(mockApi.syncRecoveryCodeImport).toHaveBeenCalledWith("DIDA1-BAD-CODE");
+      expect(mockApi.syncRecoveryCodeImport).toHaveBeenCalledWith("FARO1-BAD-CODE");
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain("恢复码校验和无效");
     });
 
     // Submit valid code -> updates fingerprint & hides old revealed recovery code
-    fireEvent.change(input, { target: { value: "DIDA1-VALID-1111-2222-3333" } });
+    fireEvent.change(input, { target: { value: "FARO1-VALID-1111-2222-3333" } });
     fireEvent.click(within(recoverySection).getByRole("button", { name: "确认导入" }));
 
     await waitFor(() => {
-      expect(mockApi.syncRecoveryCodeImport).toHaveBeenCalledWith("DIDA1-VALID-1111-2222-3333");
+      expect(mockApi.syncRecoveryCodeImport).toHaveBeenCalledWith("FARO1-VALID-1111-2222-3333");
       expect(recoverySection.textContent).toContain("NEWF-9999-0000");
     });
-    expect(recoverySection.textContent).not.toContain("DIDA1-AAAA-BBBB-CCCC-DDDD");
+    expect(recoverySection.textContent).not.toContain("FARO1-AAAA-BBBB-CCCC-DDDD");
   });
 
   it("SettingsSyncTab applies Jianguoyun preset, saves WebDAV settings, tests connection, and runs Sync Now refreshing appStore", async () => {
@@ -403,7 +404,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
         base_url: "https://dav.jianguoyun.com/dav/",
         username: "user@example.com",
         password: "app-secret-token",
-        remote_root: "/DidaLike/sync",
+        remote_root: "/Faro/sync",
         auto_sync_interval_sec: 300,
       });
     });
@@ -421,7 +422,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
         enabled: true,
         base_url: "https://dav.jianguoyun.com/dav/",
         username: "user@example.com",
-        remote_root: "/DidaLike/sync",
+        remote_root: "/Faro/sync",
         auto_sync_interval_sec: 300,
       });
     });
@@ -479,7 +480,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
             running: true,
             port: 19456,
             host_addresses: ["192.168.1.24"],
-            mdns_service: "_didalike._tcp.local.",
+            mdns_service: "_faro._tcp.local.",
             mdns_active: true,
             connected_ws_devices: [],
             active_pairing: expiringPairing,
@@ -568,7 +569,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
             running: true,
             port: 19456,
             host_addresses: ["192.168.1.24"],
-            mdns_service: "_didalike._tcp.local.",
+            mdns_service: "_faro._tcp.local.",
             mdns_active: true,
             connected_ws_devices: [],
             active_pairing: null,
@@ -594,7 +595,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     const recoverySection = screen.getByTestId("vault-recovery-section");
     fireEvent.click(within(recoverySection).getByRole("button", { name: "导入恢复码" }));
     fireEvent.change(within(recoverySection).getByLabelText("输入恢复码"), {
-      target: { value: "DIDA1-NEW-VALID" },
+      target: { value: "FARO1-NEW-VALID" },
     });
     await act(async () => {
       fireEvent.click(within(recoverySection).getByRole("button", { name: "确认导入" }));
@@ -723,7 +724,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
             running: true,
             port: 19456,
             host_addresses: ["192.168.1.24"],
-            mdns_service: "_didalike._tcp.local.",
+            mdns_service: "_faro._tcp.local.",
             mdns_active: true,
             connected_ws_devices: [],
             active_pairing: activeSession,
@@ -738,7 +739,7 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
             running: true,
             port: 19456,
             host_addresses: ["192.168.1.24"],
-            mdns_service: "_didalike._tcp.local.",
+            mdns_service: "_faro._tcp.local.",
             mdns_active: true,
             connected_ws_devices: ["dev-android-new"],
             active_pairing: null,
@@ -856,9 +857,9 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
     });
   });
 
-  it("SettingsSyncTab Android pairing input accepts both faro://pair and legacy didalike://pair", async () => {
-    const originalBridge = window.DidaAndroidBridge;
-    window.DidaAndroidBridge = {
+  it("SettingsSyncTab Android pairing input accepts faro://pair and ignores non-faro schemes", async () => {
+    const originalBridge = window.FaroAndroidBridge;
+    window.FaroAndroidBridge = {
       getPermissionStatus: vi.fn(() => JSON.stringify({ platform: "android" })),
       openHyperOsSetting: vi.fn(() => true),
       rescheduleAlarms: vi.fn(() => true),
@@ -885,15 +886,16 @@ describe("Task 6: SettingsSyncTab & SettingsAppearanceModal Sync tab", () => {
       );
       expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("246810");
 
+      // Non-faro:// scheme must be ignored and leave parsed fields unchanged
       fireEvent.change(qrInput, {
-        target: { value: "didalike://pair?host=192.168.1.24:19456&code=482913" },
+        target: { value: "legacy://pair?host=192.168.1.24:19456&code=482913" },
       });
       expect((screen.getByLabelText("主机地址") as HTMLInputElement).value).toBe(
-        "192.168.1.24:19456",
+        "192.168.1.99:47821",
       );
-      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("482913");
+      expect((screen.getByLabelText("6 位配对码") as HTMLInputElement).value).toBe("246810");
     } finally {
-      window.DidaAndroidBridge = originalBridge;
+      window.FaroAndroidBridge = originalBridge;
       (mockApi as Record<string, unknown>).syncLanClientStatus = origClientStatus;
     }
   });

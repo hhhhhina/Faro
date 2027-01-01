@@ -6,16 +6,19 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   Bell,
   Calendar,
   ChevronDown,
   Clock,
+  Flag,
   Flame,
+  FolderOpen,
   Plus,
   Shield,
-  SlidersHorizontal,
+  Sparkles,
   Tag as TagIcon,
   X,
 } from "lucide-react";
@@ -31,11 +34,12 @@ import {
   type Task,
   type TaskReminderInput,
 } from "../lib/api";
-import type { ActiveView } from "../stores/appStore";
+import { useBackHandler } from "../hooks/useBackHandler";
+import { resolveTodayScope, type ActiveView } from "../stores/appStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { SmoothCollapse, SpringPopover } from "./MotionPrimitives";
-import { PRIORITY_LABEL, PriorityPicker } from "./PriorityPicker";
-import { CustomRecurrencePicker } from "./CustomRecurrencePicker";
+import { PRIORITY_COLOR, PRIORITY_LABEL, PRIORITY_OPTIONS } from "./PriorityPicker";
+import { CustomRecurrencePicker, formatRecurrenceSummary } from "./CustomRecurrencePicker";
 import {
   addDays,
   formatDateStr,
@@ -44,9 +48,10 @@ import {
 } from "./calendar/layout";
 
 const NLP_DEBOUNCE_MS = 150;
+const AI_TOAST_DISMISS_MS = 6000;
 
 type ManualField = "date" | "time" | "priority" | "tags" | "list";
-type ComposerPopover = "date" | "reminder" | "tag" | null;
+type ComposerPopover = "date" | "priority" | "list" | "reminder" | "tag" | null;
 
 interface DraftReminder extends TaskReminderInput {
   id: string;
@@ -71,12 +76,11 @@ const REMINDER_OFFSET_PRESETS: ReadonlyArray<{
   offset: number;
   label: string;
 }> = [
-  { offset: 0, label: "准时 (0m)" },
-  { offset: -5, label: "提前 5 分" },
-  { offset: -10, label: "提前 10 分" },
-  { offset: -15, label: "提前 15 分" },
-  { offset: -30, label: "提前 30 分" },
-  { offset: -60, label: "提前 60 分" },
+  { offset: 0, label: "准点" },
+  { offset: -5, label: "提前 5 分钟" },
+  { offset: -15, label: "提前 15 分钟" },
+  { offset: -30, label: "提前 30 分钟" },
+  { offset: -60, label: "提前 60 分钟" },
 ];
 
 const RESISTANCE_CYCLE: ReadonlyArray<ResistanceLevel> = ["l1", "l2", "l3"];
@@ -137,13 +141,14 @@ function extractInlineTags(raw: string): { cleanTitle: string; tags: string[] } 
 }
 
 function getNextMonday(todayDate: string): string {
-  const jsDay = parseDateStr(todayDate).getDay(); // 0=Sun..6=Sat
+  const jsDay = parseDateStr(todayDate).getDay();
   const delta = jsDay === 0 ? 1 : 8 - jsDay;
   return addDays(todayDate, delta);
 }
 
 function getDefaultDateForView(activeView: ActiveView, todayDate: string): string {
-  return activeView.key === "today" || activeView.key === "next7"
+  const scope = resolveTodayScope(activeView);
+  return activeView.key === "today" && (scope.kind === "today" || scope.kind === "next7")
     ? todayDate
     : "";
 }
@@ -162,7 +167,7 @@ function formatReminderPill(rem: DraftReminder): string {
     return `${rem.fixed_time} · ${modeTag}`;
   }
   const offset = rem.offset_minutes ?? 0;
-  if (offset === 0) return `准时 · ${modeTag}`;
+  if (offset === 0) return `准点 · ${modeTag}`;
   return `提前${Math.abs(offset)}分 · ${modeTag}`;
 }
 
@@ -173,16 +178,20 @@ export interface TaskComposerCardProps {
   tags: TagWithCount[];
   todayDate: string;
   timezone: string;
+  aiConnected?: boolean;
+  onAskAiRefine?: (task: Task) => void;
   onCreateTask: (input: CreateTaskInput) => Promise<Task>;
 }
 
 export function TaskComposerCard({
   activeView,
-  viewTitle,
+  viewTitle: _viewTitle,
   lists,
   tags,
   todayDate,
   timezone,
+  aiConnected = false,
+  onAskAiRefine,
   onCreateTask,
 }: TaskComposerCardProps) {
   const defaultTaskPriority = usePreferencesStore(
@@ -236,6 +245,9 @@ export function TaskComposerCard({
   const [openPopover, setOpenPopover] = useState<ComposerPopover>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [dateChipActive, setDateChipActive] = useState(false);
+  const [priorityNlpActive, setPriorityNlpActive] = useState(false);
+  const [aiToastTask, setAiToastTask] = useState<Task | null>(null);
 
   const manualDirtyRef = useRef<Set<ManualField>>(new Set());
   const nlpSeqRef = useRef(0);
@@ -244,28 +256,45 @@ export function TaskComposerCard({
   const nlpTagsRef = useRef<Set<string>>(new Set());
   const nlpAppliedRef = useRef({ date: false, time: false, priority: false });
   const submittingRef = useRef(false);
-  const createdParentRef = useRef<{ id: string; list_id: string | null } | null>(null);
+  const createdParentRef = useRef<Task | null>(null);
   const reminderIdSeqRef = useRef(0);
-
-  const dateAnchorRef = useRef<HTMLButtonElement>(null);
-  const reminderAnchorRef = useRef<HTMLButtonElement>(null);
-  const tagAnchorRef = useRef<HTMLButtonElement>(null);
+  const activeAnchorRef = useRef<HTMLElement | null>(null);
 
   const closePopover = useCallback(() => setOpenPopover(null), []);
+  useBackHandler(openPopover !== null, closePopover, "composer-popover");
+
+  function togglePopover(
+    kind: Exclude<ComposerPopover, null>,
+    e: MouseEvent<HTMLButtonElement>,
+  ) {
+    activeAnchorRef.current = e.currentTarget;
+    setOpenPopover((prev) => (prev === kind ? null : kind));
+  }
+
+  useEffect(() => {
+    if (!aiToastTask) return;
+    const timer = window.setTimeout(() => setAiToastTask(null), AI_TOAST_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [aiToastTask]);
 
   // Keep view-scoped default date synced when switching views if user hasn't manually changed date
-  const activeViewKey = activeView.key;
+  const scope = resolveTodayScope(activeView);
+  const scopeKind = scope.kind;
+  const scopeListId = scope.kind === "list" ? scope.listId : "";
+  const scopeTag = scope.kind === "tag" ? scope.tag : "";
   useEffect(() => {
     if (manualDirtyRef.current.has("date") || nlpAppliedRef.current.date) {
       return;
     }
     const nextDefault =
-      activeViewKey === "today" || activeViewKey === "next7" ? todayDate : "";
+      activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
+        ? todayDate
+        : "";
     setStartDate(nextDefault);
     setEndDate(nextDefault);
-  }, [activeViewKey, todayDate]);
+  }, [activeView.key, scopeKind, todayDate]);
 
-  // Sync preference defaults when input is empty and field is untouched (handles async hydration)
+  // Sync preference defaults when input is empty and field is untouched
   useEffect(() => {
     if (rawTitle.trim()) return;
     if (!manualDirtyRef.current.has("priority") && !nlpAppliedRef.current.priority) {
@@ -300,8 +329,32 @@ export function TaskComposerCard({
       nlpSeqRef.current += 1;
       nlpCleanTitleRef.current = null;
       nlpSourceRawRef.current = "";
+
+      const dirty = manualDirtyRef.current;
+      if (nlpAppliedRef.current.date && !dirty.has("date")) {
+        const nextDefault =
+          activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
+            ? todayDate
+            : "";
+        setStartDate(nextDefault);
+        setEndDate(nextDefault);
+      }
+      if (nlpAppliedRef.current.time && !dirty.has("time")) {
+        setIsAllDay(true);
+        setStartTime("");
+        setEndTime("");
+      }
+      if (nlpAppliedRef.current.priority && !dirty.has("priority")) {
+        setPriority(defaultTaskPriority);
+      }
       nlpAppliedRef.current = { date: false, time: false, priority: false };
-      if (nlpTagsRef.current.size > 0 && !manualDirtyRef.current.has("tags")) {
+      if (!dirty.has("date") && !dirty.has("time")) {
+        setDateChipActive(false);
+      }
+      if (!dirty.has("priority")) {
+        setPriorityNlpActive(false);
+      }
+      if (nlpTagsRef.current.size > 0 && !dirty.has("tags")) {
         const prevNlp = nlpTagsRef.current;
         setSelectedTags((prev) => prev.filter((t) => !prevNlp.has(t)));
       }
@@ -329,19 +382,22 @@ export function TaskComposerCard({
               setStartDate(parsed.start_date);
               setEndDate(parsed.end_date ?? parsed.start_date);
               nlpAppliedRef.current.date = true;
+              setDateChipActive(true);
             } else if (!parsed.is_all_day && parsed.start_at !== null) {
               const inferred = formatDateStr(new Date(parsed.start_at));
               setStartDate(inferred);
               setEndDate(inferred);
               nlpAppliedRef.current.date = true;
+              setDateChipActive(true);
             } else if (nlpAppliedRef.current.date) {
               const nextDefault =
-                activeViewKey === "today" || activeViewKey === "next7"
+                activeView.key === "today" && (scopeKind === "today" || scopeKind === "next7")
                   ? todayDate
                   : "";
               setStartDate(nextDefault);
               setEndDate(nextDefault);
               nlpAppliedRef.current.date = false;
+              setDateChipActive(dirty.has("time"));
             }
           }
 
@@ -355,11 +411,15 @@ export function TaskComposerCard({
                   : "",
               );
               nlpAppliedRef.current.time = true;
+              setDateChipActive(true);
             } else if (nlpAppliedRef.current.time) {
               setIsAllDay(true);
               setStartTime("");
               setEndTime("");
               nlpAppliedRef.current.time = false;
+              if (!nlpAppliedRef.current.date && !dirty.has("date")) {
+                setDateChipActive(false);
+              }
             }
           }
 
@@ -367,9 +427,11 @@ export function TaskComposerCard({
             if (parsed.priority && parsed.priority !== "none") {
               setPriority(parsed.priority);
               nlpAppliedRef.current.priority = true;
+              setPriorityNlpActive(true);
             } else if (nlpAppliedRef.current.priority) {
               setPriority(defaultTaskPriority);
               nlpAppliedRef.current.priority = false;
+              setPriorityNlpActive(false);
             }
           }
 
@@ -389,12 +451,13 @@ export function TaskComposerCard({
     }, NLP_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [rawTitle, timezone, activeViewKey, todayDate, defaultTaskPriority]);
+  }, [rawTitle, timezone, activeView.key, scopeKind, todayDate, defaultTaskPriority]);
 
   function setManualDate(nextDate: string) {
     manualDirtyRef.current.add("date");
     setStartDate(nextDate);
     setEndDate(nextDate);
+    setDateChipActive(Boolean(nextDate));
   }
 
   function clearManualDate() {
@@ -405,6 +468,7 @@ export function TaskComposerCard({
     setIsAllDay(true);
     setStartTime("");
     setEndTime("");
+    setDateChipActive(false);
   }
 
   function addReminderEntry(entry: Omit<DraftReminder, "id">) {
@@ -493,6 +557,8 @@ export function TaskComposerCard({
     setDetailsOpen(false);
     setOpenPopover(null);
     setSubmitError(null);
+    setDateChipActive(false);
+    setPriorityNlpActive(false);
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -505,14 +571,15 @@ export function TaskComposerCard({
     setSubmitError(null);
 
     const inlineParsed = extractInlineTags(raw);
-    const hasFreshNlp = nlpSourceRawRef.current === raw && Boolean(nlpCleanTitleRef.current);
+    const hasFreshNlp =
+      nlpSourceRawRef.current === raw && Boolean(nlpCleanTitleRef.current);
     const finalTitle = hasFreshNlp
       ? nlpCleanTitleRef.current!
       : inlineParsed.cleanTitle;
 
     const mergedTags = Array.from(
       new Set([
-        ...(activeView.key === "tag" ? [activeView.tag] : []),
+        ...(scopeTag ? [scopeTag] : []),
         ...selectedTags,
         ...(!manualDirtyRef.current.has("tags") && !hasFreshNlp
           ? inlineParsed.tags
@@ -520,10 +587,7 @@ export function TaskComposerCard({
       ]),
     );
 
-    const resolvedListId =
-      activeView.key === "list"
-        ? activeView.listId
-        : listId.trim() || null;
+    const resolvedListId = scopeListId || listId.trim() || null;
 
     const hasDate = startDate.trim().length > 0;
     const effectiveEndDate = hasDate ? endDate.trim() || startDate.trim() : null;
@@ -571,8 +635,7 @@ export function TaskComposerCard({
     try {
       let parent = createdParentRef.current;
       if (!parent) {
-        const created = await onCreateTask(payload);
-        parent = { id: created.id, list_id: created.list_id };
+        parent = await onCreateTask(payload);
         if (draftSubtasks.length > 0) {
           createdParentRef.current = parent;
         }
@@ -596,8 +659,12 @@ export function TaskComposerCard({
         }
       }
 
+      const createdTask = parent;
       createdParentRef.current = null;
       resetComposer();
+      if (aiConnected && onAskAiRefine) {
+        setAiToastTask(createdTask);
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -626,10 +693,30 @@ export function TaskComposerCard({
     return base;
   }, [startDate, todayDate, isAllDay, startTime, endTime]);
 
-  const reminderChipLabel = useMemo(() => {
-    if (reminders.length === 0) return "提醒";
-    return `提醒 ${reminders.length}`;
-  }, [reminders.length]);
+  const showDateChip =
+    Boolean(startDate) &&
+    (dateChipActive ||
+      startDate !== defaultDate ||
+      (!isAllDay && Boolean(startTime)));
+  const showPriorityChip =
+    priority !== defaultTaskPriority ||
+    (priority !== "none" && priorityNlpActive);
+  const showListChip = !scopeListId && listId !== defaultListId && listId !== "";
+  const selectedListName = useMemo(
+    () => lists.find((l) => l.id === listId)?.name ?? "清单",
+    [lists, listId],
+  );
+  const showReminderChip = reminders.length > 0;
+  const showRecurrenceChip = recurrenceRule !== null;
+  const showResistanceChip = resistance !== defaultTaskResistance;
+  const hasAnyInlineChip =
+    showDateChip ||
+    showPriorityChip ||
+    showListChip ||
+    showReminderChip ||
+    showRecurrenceChip ||
+    showResistanceChip ||
+    selectedTags.length > 0;
 
   const resistanceMeta = RESISTANCE_META[resistance];
 
@@ -640,13 +727,13 @@ export function TaskComposerCard({
       className="relative z-20 mb-3"
     >
       <div
-        className="glass-card liquid-glass relative flex flex-col gap-2 px-3 py-2.5"
+        className="glass-card liquid-glass relative flex flex-col gap-2 px-3 py-2"
         style={{ borderRadius: "var(--radius-card)" }}
       >
-        {/* Row 1 — Compact input bar */}
+        {/* Row 1 — Single slim NLP input + submit + quiet ＋ 细节 toggle */}
         <div className="flex items-center gap-2">
-          <Plus size={16} className="shrink-0" style={{ color: "var(--text-tertiary)" }} />
-          {activeView.key === "tag" && (
+          <Plus size={15} className="shrink-0" style={{ color: "var(--text-tertiary)" }} />
+          {scopeTag && (
             <span
               className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
               style={{
@@ -654,7 +741,7 @@ export function TaskComposerCard({
                 color: "var(--accent)",
               }}
             >
-              #{activeView.tag}
+              #{scopeTag}
             </span>
           )}
           <input
@@ -669,535 +756,304 @@ export function TaskComposerCard({
               setRawTitle(e.target.value);
             }}
             onKeyDown={handleTitleKeyDown}
-            placeholder={`添加任务到「${viewTitle}」，支持自然语言与 #标签，按 Enter 保存...`}
+            placeholder="添加任务，支持自然语言与 #标签，按 Enter 保存…"
             className="min-w-[140px] flex-1 bg-transparent text-sm outline-none"
             style={{ color: "var(--text-primary)" }}
           />
           <button
+            type="button"
+            data-testid="composer-more-toggle"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((prev) => !prev)}
+            className="faro-transition inline-flex shrink-0 items-center gap-0.5 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+            style={{
+              backgroundColor: detailsOpen ? "var(--accent-soft)" : "transparent",
+              color: detailsOpen ? "var(--accent)" : "var(--text-secondary)",
+            }}
+          >
+            <span>＋ 细节</span>
+            <ChevronDown
+              size={11}
+              className="transition-transform duration-150"
+              style={{ transform: detailsOpen ? "rotate(180deg)" : "rotate(0deg)" }}
+            />
+          </button>
+          <button
             type="submit"
             disabled={submitting || !rawTitle.trim()}
-            className="dida-transition cloudy-press shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+            className="faro-transition cloudy-press shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
             style={{ backgroundColor: "var(--accent)" }}
           >
             添加
           </button>
         </div>
 
-        {/* Row 2 — Compact quick-detail chip bar */}
-        <div
-          className="flex flex-wrap items-center gap-1.5 pt-1.5"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}
-        >
-          {/* 1. Date & time */}
-          <button
-            ref={dateAnchorRef}
-            type="button"
-            data-testid="composer-date-trigger"
-            aria-expanded={openPopover === "date"}
-            aria-haspopup="dialog"
-            onClick={() =>
-              setOpenPopover((prev) => (prev === "date" ? null : "date"))
-            }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-            style={{
-              backgroundColor: startDate ? "var(--accent-soft)" : "var(--bg-hover)",
-              color: startDate ? "var(--accent)" : "var(--text-secondary)",
-            }}
+        {/* Dynamic inline clickable chips — ONLY shown for parsed / non-default / customized fields */}
+        {hasAnyInlineChip && (
+          <div
+            data-testid="composer-inline-chips"
+            className="flex flex-wrap items-center gap-1.5 pt-1"
+            style={{ borderTop: "1px solid var(--border-subtle)" }}
           >
-            <Calendar size={11} />
-            <span className="tabular-nums">{dateChipLabel}</span>
-          </button>
-
-          <SpringPopover
-            open={openPopover === "date"}
-            onClose={closePopover}
-            anchorRef={dateAnchorRef}
-            align="start"
-            side="bottom"
-            role="dialog"
-            ariaLabel="日期与时间"
-            className="w-[268px] p-3"
-          >
-            <div className="space-y-2.5 text-xs">
-              <div className="flex flex-wrap gap-1">
-                {[
-                  { label: "今天", value: todayDate },
-                  { label: "明天", value: addDays(todayDate, 1) },
-                  { label: "后天", value: addDays(todayDate, 2) },
-                  { label: "下周一", value: getNextMonday(todayDate) },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setManualDate(preset.value)}
-                    className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-                    style={{
-                      backgroundColor:
-                        startDate === preset.value
-                          ? "var(--accent)"
-                          : "var(--bg-hover)",
-                      color:
-                        startDate === preset.value
-                          ? "#fff"
-                          : "var(--text-secondary)",
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={clearManualDate}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-rose-500/10 hover:text-rose-500"
-                  style={{ color: "var(--text-tertiary)" }}
-                >
-                  清除日期
-                </button>
-              </div>
-
-              <label className="block space-y-1">
-                <span
-                  className="text-[0.6875rem]"
-                  style={{ color: "var(--text-tertiary)" }}
-                >
-                  日期
-                </span>
-                <input
-                  type="date"
-                  aria-label="任务日期"
-                  value={startDate}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setManualDate(e.target.value);
-                    } else {
-                      clearManualDate();
-                    }
-                  }}
-                  className="control-surface w-full px-2 py-1 text-xs"
-                />
-              </label>
-
-              <label className="flex cursor-pointer items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={isAllDay}
-                  onChange={(e) => {
-                    manualDirtyRef.current.add("time");
-                    const nextAllDay = e.target.checked;
-                    setIsAllDay(nextAllDay);
-                    if (nextAllDay) {
-                      setStartTime("");
-                      setEndTime("");
-                    } else if (!startDate) {
-                      setManualDate(todayDate);
-                    }
-                  }}
-                />
-                <span>全天</span>
-              </label>
-
-              {!isAllDay && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-1">
-                    <span
-                      className="flex items-center gap-1 text-[0.6875rem]"
-                      style={{ color: "var(--text-tertiary)" }}
-                    >
-                      <Clock size={10} />
-                      开始
-                    </span>
-                    <input
-                      type="time"
-                      aria-label="开始时间"
-                      value={startTime}
-                      onChange={(e) => {
-                        manualDirtyRef.current.add("time");
-                        setStartTime(e.target.value);
-                        if (e.target.value && !startDate) {
-                          setManualDate(todayDate);
-                        }
-                      }}
-                      className="control-surface w-full px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span
-                      className="flex items-center gap-1 text-[0.6875rem]"
-                      style={{ color: "var(--text-tertiary)" }}
-                    >
-                      <Clock size={10} />
-                      结束
-                    </span>
-                    <input
-                      type="time"
-                      aria-label="结束时间"
-                      value={endTime}
-                      onChange={(e) => {
-                        manualDirtyRef.current.add("time");
-                        setEndTime(e.target.value);
-                        if (e.target.value && !startDate) {
-                          setManualDate(todayDate);
-                        }
-                      }}
-                      className="control-surface w-full px-2 py-1 text-xs"
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-          </SpringPopover>
-
-          {/* 2. Reminders */}
-          <button
-            ref={reminderAnchorRef}
-            type="button"
-            data-testid="composer-reminder-trigger"
-            aria-expanded={openPopover === "reminder"}
-            aria-haspopup="dialog"
-            onClick={() =>
-              setOpenPopover((prev) => (prev === "reminder" ? null : "reminder"))
-            }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-            style={{
-              backgroundColor:
-                reminders.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
-              color:
-                reminders.length > 0 ? "var(--accent)" : "var(--text-secondary)",
-            }}
-          >
-            <Bell size={11} />
-            <span className="tabular-nums">{reminderChipLabel}</span>
-          </button>
-
-          <SpringPopover
-            open={openPopover === "reminder"}
-            onClose={closePopover}
-            anchorRef={reminderAnchorRef}
-            align="start"
-            side="bottom"
-            role="dialog"
-            ariaLabel="提醒设置"
-            className="w-[292px] p-3"
-          >
-            <div className="space-y-2.5 text-xs">
-              <div
-                className="flex items-center gap-1"
-                role="group"
-                aria-label="提醒强度"
-              >
-                {REMINDER_MODE_OPTIONS.map((opt) => {
-                  const active = reminderMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setReminderMode(opt.value)}
-                      className="dida-transition flex-1 rounded-lg py-1 text-[0.6875rem] font-medium"
-                      style={{
-                        backgroundColor: active
-                          ? opt.value === "strong"
-                            ? "rgba(239, 68, 68, 0.14)"
-                            : "var(--accent-soft)"
-                          : "var(--bg-hover)",
-                        color: active
-                          ? opt.value === "strong"
-                            ? "#ef4444"
-                            : "var(--accent)"
-                          : "var(--text-secondary)",
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap gap-1">
-                <button
-                  type="button"
-                  onClick={() => setReminders([])}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
-                  style={{
-                    backgroundColor: "var(--bg-hover)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  无提醒
-                </button>
-                {REMINDER_OFFSET_PRESETS.map((preset) => (
-                  <button
-                    key={preset.offset}
-                    type="button"
-                    onClick={() =>
-                      addReminderEntry({
-                        offset_minutes: preset.offset,
-                        fixed_time: null,
-                        mode: reminderMode,
-                      })
-                    }
-                    className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-                    style={{
-                      backgroundColor: "var(--bg-hover)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="time"
-                  aria-label="固定提醒时间"
-                  value={customFixedTime}
-                  onChange={(e) => setCustomFixedTime(e.target.value)}
-                  className="control-surface flex-1 px-2 py-1 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!customFixedTime) return;
-                    addReminderEntry({
-                      offset_minutes: 0,
-                      fixed_time: customFixedTime,
-                      mode: reminderMode,
-                    });
-                  }}
-                  className="dida-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  添加时刻
-                </button>
-              </div>
-
-              {reminders.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {reminders.map((rem) => (
-                    <span
-                      key={rem.id}
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
-                      style={{
-                        backgroundColor:
-                          rem.mode === "strong"
-                            ? "rgba(239, 68, 68, 0.14)"
-                            : "var(--accent-soft)",
-                        color:
-                          rem.mode === "strong" ? "#ef4444" : "var(--accent)",
-                      }}
-                    >
-                      {formatReminderPill(rem)}
-                      <button
-                        type="button"
-                        aria-label={`移除提醒 ${formatReminderPill(rem)}`}
-                        onClick={() => removeReminderEntry(rem.id)}
-                        className="hover:opacity-70"
-                      >
-                        <X size={10} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </SpringPopover>
-
-          {/* 3. Recurrence */}
-          <CustomRecurrencePicker
-            rule={recurrenceRule}
-            anchorDate={startDate || todayDate}
-            triggerTestId="composer-recurrence-trigger"
-            onChange={setRecurrenceRule}
-          />
-
-          {/* 4. List selector */}
-          {activeView.key !== "list" && lists.length > 0 && (
-            <select
-              aria-label="选择任务所属清单"
-              value={listId}
-              onChange={(e) => {
-                manualDirtyRef.current.add("list");
-                setListId(e.target.value);
-              }}
-              className="control-surface max-w-[120px] truncate px-2 py-1 text-[0.6875rem]"
-            >
-              <option value="">无清单</option>
-              {lists.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* 5. Priority */}
-          <PriorityPicker
-            value={priority}
-            onChange={(p) => {
-              manualDirtyRef.current.add("priority");
-              setPriority(p);
-            }}
-            triggerLabel={`新建任务优先级：${PRIORITY_LABEL[priority]}`}
-          />
-
-          {/* 6. Resistance */}
-          <button
-            type="button"
-            data-testid="composer-resistance-btn"
-            aria-label={`抗拒度：${resistanceMeta.label}`}
-            onClick={cycleResistance}
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-semibold hover:brightness-95"
-            style={{
-              backgroundColor: resistanceMeta.bg,
-              color: resistanceMeta.color,
-            }}
-          >
-            {resistance === "l2" ? (
-              <Flame size={11} />
-            ) : (
-              <Shield size={11} />
-            )}
-            <span>{resistanceMeta.label}</span>
-          </button>
-
-          {/* 7. Tags */}
-          <button
-            ref={tagAnchorRef}
-            type="button"
-            data-testid="composer-tag-trigger"
-            aria-expanded={openPopover === "tag"}
-            aria-haspopup="dialog"
-            onClick={() =>
-              setOpenPopover((prev) => (prev === "tag" ? null : "tag"))
-            }
-            className="dida-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-            style={{
-              backgroundColor:
-                selectedTags.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
-              color:
-                selectedTags.length > 0 ? "var(--accent)" : "var(--text-secondary)",
-            }}
-          >
-            <TagIcon size={11} />
-            <span>
-              {selectedTags.length > 0 ? `标签 ${selectedTags.length}` : "标签"}
-            </span>
-          </button>
-
-          <SpringPopover
-            open={openPopover === "tag"}
-            onClose={closePopover}
-            anchorRef={tagAnchorRef}
-            align="start"
-            side="bottom"
-            role="dialog"
-            ariaLabel="选择标签"
-            className="w-[248px] p-3"
-          >
-            <div className="space-y-2 text-xs">
-              {tags.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {tags.map((tagItem) => {
-                    const active = selectedTags.includes(tagItem.name);
-                    return (
-                      <button
-                        key={tagItem.name}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => toggleTag(tagItem.name)}
-                        className="dida-transition rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
-                        style={{
-                          backgroundColor: active
-                            ? "var(--accent)"
-                            : "var(--accent-soft)",
-                          color: active ? "#fff" : "var(--accent)",
-                        }}
-                      >
-                        #{tagItem.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={newTagDraft}
-                  onChange={(e) => setNewTagDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleAddTagDraft();
-                    }
-                  }}
-                  placeholder="输入新标签后回车..."
-                  className="control-surface min-w-0 flex-1 px-2 py-1 text-xs"
-                />
-                <button
-                  type="button"
-                  disabled={!newTagDraft.trim()}
-                  onClick={handleAddTagDraft}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium text-white disabled:opacity-40"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  添加
-                </button>
-              </div>
-            </div>
-          </SpringPopover>
-
-          {selectedTags.map((tag) => (
-            <span
-              key={tag}
-              className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent)",
-              }}
-            >
-              #{tag}
+            {showDateChip && (
               <button
                 type="button"
-                aria-label={`移除标签 ${tag}`}
-                onClick={() => toggleTag(tag)}
-                className="hover:opacity-70"
+                aria-expanded={openPopover === "date"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("date", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
               >
-                <X size={9} />
+                <Calendar size={10} />
+                <span className="tabular-nums">{dateChipLabel}</span>
               </button>
-            </span>
-          ))}
+            )}
 
-          {/* 8. More details toggle */}
-          <button
-            type="button"
-            data-testid="composer-more-toggle"
-            aria-expanded={detailsOpen}
-            onClick={() => setDetailsOpen((prev) => !prev)}
-            className="dida-transition ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
-            style={{
-              backgroundColor: detailsOpen ? "var(--accent-soft)" : "var(--bg-hover)",
-              color: detailsOpen ? "var(--accent)" : "var(--text-secondary)",
-            }}
-          >
-            <SlidersHorizontal size={11} />
-            <span>更多细节</span>
-            <ChevronDown
-              size={11}
-              className={`dida-transition ${detailsOpen ? "rotate-180" : ""}`}
-            />
-          </button>
-        </div>
+            {showPriorityChip && (
+              <button
+                type="button"
+                aria-expanded={openPopover === "priority"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("priority", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  color: PRIORITY_COLOR[priority],
+                }}
+              >
+                <Flag
+                  size={10}
+                  fill={priority === "none" ? "none" : "currentColor"}
+                />
+                <span>
+                  {priority === "none"
+                    ? "无优先级"
+                    : `${PRIORITY_LABEL[priority]}优先级`}
+                </span>
+              </button>
+            )}
 
-        {/* Row 3 — Collapsible full-detail panel */}
+            {showListChip && (
+              <button
+                type="button"
+                aria-expanded={openPopover === "list"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("list", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                <FolderOpen size={10} />
+                <span>{selectedListName}</span>
+              </button>
+            )}
+
+            {showReminderChip && (
+              <button
+                type="button"
+                aria-expanded={openPopover === "reminder"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("reminder", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <Bell size={10} />
+                <span className="tabular-nums">提醒 {reminders.length}</span>
+              </button>
+            )}
+
+            {showRecurrenceChip && (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(true)}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <span>{formatRecurrenceSummary(recurrenceRule)}</span>
+              </button>
+            )}
+
+            {showResistanceChip && (
+              <button
+                type="button"
+                onClick={cycleResistance}
+                className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold hover:brightness-95"
+                style={{
+                  backgroundColor: resistanceMeta.bg,
+                  color: resistanceMeta.color,
+                }}
+              >
+                {resistance === "l2" ? <Flame size={10} /> : <Shield size={10} />}
+                <span>{resistanceMeta.label}</span>
+              </button>
+            )}
+
+            {selectedTags.map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => togglePopover("tag", e)}
+                  className="hover:opacity-80"
+                >
+                  #{tag}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`移除标签 ${tag}`}
+                  onClick={() => toggleTag(tag)}
+                  className="hover:opacity-70"
+                >
+                  <X size={9} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Collapsible full-detail panel (starts collapsed) */}
         <SmoothCollapse open={detailsOpen}>
           <div
             data-testid="composer-details-panel"
             className="space-y-2.5 pt-2.5"
             style={{ borderTop: "1px solid var(--border-subtle)" }}
           >
+            {/* Compact quick-field triggers inside ＋ 细节 */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="composer-date-trigger"
+                aria-expanded={openPopover === "date"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("date", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: startDate ? "var(--accent-soft)" : "var(--bg-hover)",
+                  color: startDate ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                <Calendar size={11} />
+                <span className="tabular-nums">{dateChipLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="composer-reminder-trigger"
+                aria-expanded={openPopover === "reminder"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("reminder", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor:
+                    reminders.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
+                  color:
+                    reminders.length > 0 ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                <Bell size={11} />
+                <span className="tabular-nums">
+                  {reminders.length > 0 ? `提醒 ${reminders.length}` : "提醒"}
+                </span>
+              </button>
+
+              <CustomRecurrencePicker
+                rule={recurrenceRule}
+                anchorDate={startDate || todayDate}
+                triggerTestId="composer-recurrence-trigger"
+                onChange={setRecurrenceRule}
+              />
+
+              {!scopeListId && lists.length > 0 && (
+                <select
+                  aria-label="选择任务所属清单"
+                  value={listId}
+                  onChange={(e) => {
+                    manualDirtyRef.current.add("list");
+                    setListId(e.target.value);
+                  }}
+                  className="control-surface max-w-[120px] truncate px-2 py-1 text-[0.6875rem]"
+                >
+                  <option value="">无清单</option>
+                  {lists.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                aria-label={`新建任务优先级：${PRIORITY_LABEL[priority]}`}
+                aria-expanded={openPopover === "priority"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("priority", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  color: PRIORITY_COLOR[priority],
+                }}
+              >
+                <Flag
+                  size={11}
+                  fill={priority === "none" ? "none" : "currentColor"}
+                />
+                <span>{PRIORITY_LABEL[priority]}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="composer-resistance-btn"
+                aria-label={`抗拒度：${resistanceMeta.label}`}
+                onClick={cycleResistance}
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-semibold hover:brightness-95"
+                style={{
+                  backgroundColor: resistanceMeta.bg,
+                  color: resistanceMeta.color,
+                }}
+              >
+                {resistance === "l2" ? <Flame size={11} /> : <Shield size={11} />}
+                <span>{resistanceMeta.label}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="composer-tag-trigger"
+                aria-expanded={openPopover === "tag"}
+                aria-haspopup="dialog"
+                onClick={(e) => togglePopover("tag", e)}
+                className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor:
+                    selectedTags.length > 0 ? "var(--accent-soft)" : "var(--bg-hover)",
+                  color:
+                    selectedTags.length > 0 ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                <TagIcon size={11} />
+                <span>
+                  {selectedTags.length > 0 ? `标签 ${selectedTags.length}` : "标签"}
+                </span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="space-y-1">
                 <span
@@ -1279,7 +1135,7 @@ export function TaskComposerCard({
                   type="button"
                   disabled={!subtaskDraft.trim()}
                   onClick={handleAddSubtaskDraft}
-                  className="dida-transition shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:brightness-95 disabled:opacity-40"
+                  className="faro-transition shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:brightness-95 disabled:opacity-40"
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     color: "var(--accent)",
@@ -1310,7 +1166,7 @@ export function TaskComposerCard({
                         type="button"
                         aria-label={`移除子任务 ${sub}`}
                         onClick={() => handleRemoveSubtaskDraft(idx)}
-                        className="dida-transition flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
+                        className="faro-transition flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-rose-500/10 hover:text-rose-500"
                         style={{ color: "var(--text-tertiary)" }}
                       >
                         <X size={11} />
@@ -1323,6 +1179,472 @@ export function TaskComposerCard({
           </div>
         </SmoothCollapse>
       </div>
+
+      {/* Focused single-field popovers (registered with useBackHandler) */}
+      <SpringPopover
+        open={openPopover === "date"}
+        onClose={closePopover}
+        anchorRef={activeAnchorRef}
+        align="start"
+        side="bottom"
+        role="dialog"
+        ariaLabel="日期与时间"
+        className="w-[260px] p-3"
+      >
+        <div className="space-y-2.5 text-xs">
+          <div className="flex flex-wrap gap-1">
+            {[
+              { label: "今天", value: todayDate },
+              { label: "明天", value: addDays(todayDate, 1) },
+              { label: "下周一", value: getNextMonday(todayDate) },
+            ].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => setManualDate(preset.value)}
+                className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor:
+                    startDate === preset.value
+                      ? "var(--accent)"
+                      : "var(--bg-hover)",
+                  color:
+                    startDate === preset.value
+                      ? "#fff"
+                      : "var(--text-secondary)",
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={clearManualDate}
+              className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-rose-500/10 hover:text-rose-500"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              清除日期
+            </button>
+          </div>
+
+          <label className="block space-y-1">
+            <span
+              className="text-[0.6875rem]"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              选日期
+            </span>
+            <input
+              type="date"
+              aria-label="任务日期"
+              value={startDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setManualDate(e.target.value);
+                } else {
+                  clearManualDate();
+                }
+              }}
+              className="control-surface w-full px-2 py-1 text-xs"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={isAllDay}
+              onChange={(e) => {
+                manualDirtyRef.current.add("time");
+                const nextAllDay = e.target.checked;
+                setIsAllDay(nextAllDay);
+                if (nextAllDay) {
+                  setStartTime("");
+                  setEndTime("");
+                } else {
+                  if (!startDate) {
+                    setManualDate(todayDate);
+                  } else {
+                    setDateChipActive(true);
+                  }
+                }
+              }}
+            />
+            <span>全天</span>
+          </label>
+
+          {!isAllDay && (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span
+                  className="flex items-center gap-1 text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  <Clock size={10} />
+                  开始
+                </span>
+                <input
+                  type="time"
+                  aria-label="开始时间"
+                  value={startTime}
+                  onChange={(e) => {
+                    manualDirtyRef.current.add("time");
+                    setStartTime(e.target.value);
+                    if (e.target.value) {
+                      if (!startDate) setManualDate(todayDate);
+                      else setDateChipActive(true);
+                    }
+                  }}
+                  className="control-surface w-full px-2 py-1 text-xs"
+                />
+              </label>
+              <label className="space-y-1">
+                <span
+                  className="flex items-center gap-1 text-[0.6875rem]"
+                  style={{ color: "var(--text-tertiary)" }}
+                >
+                  <Clock size={10} />
+                  结束
+                </span>
+                <input
+                  type="time"
+                  aria-label="结束时间"
+                  value={endTime}
+                  onChange={(e) => {
+                    manualDirtyRef.current.add("time");
+                    setEndTime(e.target.value);
+                    if (e.target.value) {
+                      if (!startDate) setManualDate(todayDate);
+                      else setDateChipActive(true);
+                    }
+                  }}
+                  className="control-surface w-full px-2 py-1 text-xs"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+      </SpringPopover>
+
+      <SpringPopover
+        open={openPopover === "priority"}
+        onClose={closePopover}
+        anchorRef={activeAnchorRef}
+        align="start"
+        side="bottom"
+        role="group"
+        ariaLabel="选择优先级"
+        className="p-1"
+      >
+        <div className="flex items-center gap-0.5 whitespace-nowrap">
+          {PRIORITY_OPTIONS.map((opt) => {
+            const selected = opt.value === priority;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  manualDirtyRef.current.add("priority");
+                  setPriority(opt.value);
+                  setPriorityNlpActive(false);
+                  closePopover();
+                }}
+                className="faro-transition inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                style={{
+                  color: opt.color,
+                  backgroundColor: selected ? opt.softBg : "transparent",
+                }}
+              >
+                <Flag
+                  size={11}
+                  fill={opt.value === "none" ? "none" : "currentColor"}
+                />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </SpringPopover>
+
+      <SpringPopover
+        open={openPopover === "list"}
+        onClose={closePopover}
+        anchorRef={activeAnchorRef}
+        align="start"
+        side="bottom"
+        role="dialog"
+        ariaLabel="选择清单"
+        className="w-[180px] p-1.5"
+      >
+        <div className="space-y-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              manualDirtyRef.current.add("list");
+              setListId("");
+              closePopover();
+            }}
+            className="faro-transition flex w-full items-center rounded-lg px-2 py-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+            style={{
+              backgroundColor: listId === "" ? "var(--accent-soft)" : "transparent",
+              color: listId === "" ? "var(--accent)" : "var(--text-secondary)",
+            }}
+          >
+            无清单
+          </button>
+          {lists.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                manualDirtyRef.current.add("list");
+                setListId(item.id);
+                closePopover();
+              }}
+              className="faro-transition flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+              style={{
+                backgroundColor:
+                  listId === item.id ? "var(--accent-soft)" : "transparent",
+                color:
+                  listId === item.id ? "var(--accent)" : "var(--text-primary)",
+              }}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: item.color ?? "var(--accent)" }}
+              />
+              <span className="truncate">{item.name}</span>
+            </button>
+          ))}
+        </div>
+      </SpringPopover>
+
+      <SpringPopover
+        open={openPopover === "reminder"}
+        onClose={closePopover}
+        anchorRef={activeAnchorRef}
+        align="start"
+        side="bottom"
+        role="dialog"
+        ariaLabel="提醒设置"
+        className="w-[280px] p-3"
+      >
+        <div className="space-y-2.5 text-xs">
+          <div
+            className="flex items-center gap-1"
+            role="group"
+            aria-label="提醒强度"
+          >
+            {REMINDER_MODE_OPTIONS.map((opt) => {
+              const active = reminderMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setReminderMode(opt.value)}
+                  className="faro-transition flex-1 rounded-lg py-1 text-[0.6875rem] font-medium"
+                  style={{
+                    backgroundColor: active
+                      ? opt.value === "strong"
+                        ? "rgba(239, 68, 68, 0.14)"
+                        : "var(--accent-soft)"
+                      : "var(--bg-hover)",
+                    color: active
+                      ? opt.value === "strong"
+                        ? "#ef4444"
+                        : "var(--accent)"
+                      : "var(--text-secondary)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            {REMINDER_OFFSET_PRESETS.map((preset) => (
+              <button
+                key={preset.offset}
+                type="button"
+                onClick={() =>
+                  addReminderEntry({
+                    offset_minutes: preset.offset,
+                    fixed_time: null,
+                    mode: reminderMode,
+                  })
+                }
+                className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:brightness-95"
+                style={{
+                  backgroundColor: "var(--bg-hover)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="time"
+              aria-label="固定提醒时间"
+              value={customFixedTime}
+              onChange={(e) => setCustomFixedTime(e.target.value)}
+              className="control-surface flex-1 px-2 py-1 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!customFixedTime) return;
+                addReminderEntry({
+                  offset_minutes: 0,
+                  fixed_time: customFixedTime,
+                  mode: reminderMode,
+                });
+              }}
+              className="faro-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              添加时刻
+            </button>
+          </div>
+
+          {reminders.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-1">
+              {reminders.map((rem) => (
+                <span
+                  key={rem.id}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                  style={{
+                    backgroundColor:
+                      rem.mode === "strong"
+                        ? "rgba(239, 68, 68, 0.14)"
+                        : "var(--accent-soft)",
+                    color: rem.mode === "strong" ? "#ef4444" : "var(--accent)",
+                  }}
+                >
+                  {formatReminderPill(rem)}
+                  <button
+                    type="button"
+                    aria-label={`移除提醒 ${formatReminderPill(rem)}`}
+                    onClick={() => removeReminderEntry(rem.id)}
+                    className="hover:opacity-70"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </SpringPopover>
+
+      <SpringPopover
+        open={openPopover === "tag"}
+        onClose={closePopover}
+        anchorRef={activeAnchorRef}
+        align="start"
+        side="bottom"
+        role="dialog"
+        ariaLabel="选择标签"
+        className="w-[248px] p-3"
+      >
+        <div className="space-y-2 text-xs">
+          {tags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {tags.map((tagItem) => {
+                const active = selectedTags.includes(tagItem.name);
+                return (
+                  <button
+                    key={tagItem.name}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleTag(tagItem.name)}
+                    className="faro-transition rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                    style={{
+                      backgroundColor: active
+                        ? "var(--accent)"
+                        : "var(--accent-soft)",
+                      color: active ? "#fff" : "var(--accent)",
+                    }}
+                  >
+                    #{tagItem.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newTagDraft}
+              onChange={(e) => setNewTagDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleAddTagDraft();
+                }
+              }}
+              placeholder="输入新标签后回车..."
+              className="control-surface min-w-0 flex-1 px-2 py-1 text-xs"
+            />
+            <button
+              type="button"
+              disabled={!newTagDraft.trim()}
+              onClick={handleAddTagDraft}
+              className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium text-white disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              添加
+            </button>
+          </div>
+        </div>
+      </SpringPopover>
+
+      {aiToastTask && aiConnected && onAskAiRefine && (
+        <div
+          role="status"
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <span className="truncate">已创建「{aiToastTask.title}」</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const target = aiToastTask;
+                setAiToastTask(null);
+                onAskAiRefine(target);
+              }}
+              className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[0.6875rem] font-semibold hover:brightness-95"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent)",
+              }}
+            >
+              <Sparkles size={11} />
+              让 AI 整理
+            </button>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setAiToastTask(null)}
+              className="flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {submitError && (
         <p role="alert" className="mt-1 px-1 text-xs text-rose-500">

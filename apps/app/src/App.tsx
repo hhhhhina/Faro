@@ -3,26 +3,39 @@ import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/
 import {
   Calendar,
   CheckSquare,
-  Gift,
+  History,
   Menu,
   SlidersHorizontal,
+  Sparkles,
   Timer,
   X,
 } from "lucide-react";
-import faroIcon from "./assets/faro-icon.png";
-import { api, hasTauriRuntime, onDataChanged, onWidgetStyleChanged } from "./lib/api";
+import faroIcon from "./assets/faro-icon.webp";
+import {
+  api,
+  hasTauriRuntime,
+  onDataChanged,
+  onNavBack,
+  onNavForward,
+  onWidgetStyleChanged,
+} from "./lib/api";
 import {
   consumeAndroidPendingView,
   isAndroidNative,
   rescheduleAndroidAlarms,
   triggerAndroidCalendarSync,
 } from "./lib/androidBridge";
-import { useAppStore } from "./stores/appStore";
+import { resolveFocusTab, useAppStore, type ActiveView } from "./stores/appStore";
+import { useAiHubStore } from "./stores/aiHubStore";
 import { useEconomyStore } from "./stores/economyStore";
 import { initFocusSync, useFocusStore } from "./stores/focusStore";
+import { useNavigationStore } from "./stores/navigationStore";
 import { usePreferencesStore } from "./stores/preferencesStore";
 import { useThemeStore } from "./stores/themeStore";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
+import { AiHubView } from "./components/AiHubView";
+import { FocusHubView } from "./components/FocusHubView";
+import { HistoryDrawer } from "./components/HistoryDrawer";
 import { LootFeedbackOverlay } from "./components/LootFeedbackOverlay";
 import {
   createPageTransitionVariants,
@@ -30,15 +43,19 @@ import {
   resolveMotionProfile,
   SPRING_SNAPPY,
 } from "./components/MotionPrimitives";
-import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
-import { TaskListView } from "./components/TaskListView";
-import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
-import { EisenhowerView } from "./components/EisenhowerView";
-import { UndoHistoryDrawer } from "./components/UndoHistoryDrawer";
-import { CalendarView } from "./components/calendar/CalendarView";
-import { PomodoroView } from "./components/PomodoroView";
-import { WishPoolView } from "./components/WishPoolView";
 import { SettingsAppearanceModal } from "./components/SettingsAppearanceModal";
+import { DesktopWindowTitleBar, Sidebar } from "./components/Sidebar";
+import { TaskDetailDrawer } from "./components/TaskDetailDrawer";
+import { TodayHomeView } from "./components/home/TodayHomeView";
+import { CalendarView } from "./components/calendar/CalendarView";
+
+declare global {
+  interface Window {
+    __faroBack?: () => boolean;
+  }
+}
+
+const NAV_EVENT_DEDUPE_MS = 120;
 
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
@@ -46,9 +63,9 @@ export function App() {
   const clearError = useAppStore((s) => s.clearError);
   const dataVersion = useAppStore((s) => s.dataVersion);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const openHistoryDrawer = useAppStore((s) => s.openHistoryDrawer);
   const setSettingsDrawerOpen = useAppStore((s) => s.setSettingsDrawerOpen);
   const colorMode = useThemeStore((s) => s.theme.color_mode);
-  const visibleModules = useThemeStore((s) => s.theme.visible_modules);
   const hasWallpaper = useThemeStore(
     (s) => Boolean(s.localAppearance.background_image_path),
   );
@@ -73,11 +90,129 @@ export function App() {
     ],
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const lastNavEventRef = useRef<{ dir: "back" | "forward"; at: number }>({
+    dir: "back",
+    at: -Infinity,
+  });
+
+  useEffect(() => {
+    let active = true;
+    let unlistenNavBack: (() => void) | undefined;
+    let unlistenNavForward: (() => void) | undefined;
+
+    const applyHistoryView = (target: ActiveView) => {
+      void useAppStore
+        .getState()
+        .setActiveView(target, { recordHistory: false });
+    };
+    const triggerBack = (): boolean =>
+      useNavigationStore
+        .getState()
+        .goBack(useAppStore.getState().activeView, applyHistoryView);
+    const triggerForward = (): boolean =>
+      useNavigationStore
+        .getState()
+        .goForward(useAppStore.getState().activeView, applyHistoryView);
+
+    const shouldAcceptSideButtonNav = (dir: "back" | "forward"): boolean => {
+      const now = Date.now();
+      const last = lastNavEventRef.current;
+      if (last.dir === dir && now - last.at < NAV_EVENT_DEDUPE_MS) {
+        return false;
+      }
+      lastNavEventRef.current = { dir, at: now };
+      return true;
+    };
+
+    const faroBackHandler = (): boolean => triggerBack();
+    window.__faroBack = faroBackHandler;
+
+    const handleMousePrevent = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+    const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        if (shouldAcceptSideButtonNav("back")) {
+          triggerBack();
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        if (shouldAcceptSideButtonNav("forward")) {
+          triggerForward();
+        }
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        triggerBack();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        triggerForward();
+      }
+    };
+
+    window.addEventListener("mousedown", handleMousePrevent);
+    window.addEventListener("auxclick", handleMousePrevent);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("keydown", handleKeyDown);
+
+    if (hasTauriRuntime()) {
+      void onNavBack(() => {
+        if (!active || !shouldAcceptSideButtonNav("back")) return;
+        triggerBack();
+      })
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlistenNavBack = fn;
+          }
+        })
+        .catch(() => {});
+
+      void onNavForward(() => {
+        if (!active || !shouldAcceptSideButtonNav("forward")) return;
+        triggerForward();
+      })
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlistenNavForward = fn;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener("mousedown", handleMousePrevent);
+      window.removeEventListener("auxclick", handleMousePrevent);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("keydown", handleKeyDown);
+      unlistenNavBack?.();
+      unlistenNavForward?.();
+      if (window.__faroBack === faroBackHandler) {
+        delete window.__faroBack;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void useThemeStore.getState().loadAppearance();
     void usePreferencesStore.getState().loadAll();
     void useAppStore.getState().refreshAll();
+    if (isAndroidNative()) {
+      void useAiHubStore.getState().refreshActivity();
+    } else {
+      void useAiHubStore.getState().loadAll();
+    }
     void useEconomyStore
       .getState()
       .refreshSummary(useAppStore.getState().todayDate);
@@ -105,7 +240,7 @@ export function App() {
       if (!view) return;
       switch (view) {
         case "pomodoro":
-          void useAppStore.getState().setActiveView({ key: "pomodoro" });
+          void useAppStore.getState().setActiveView({ key: "focus", tab: "timer" });
           useAppStore.getState().bumpDataVersion();
           if (hasTauriRuntime()) {
             void api
@@ -122,7 +257,7 @@ export function App() {
           void useAppStore.getState().setActiveView({ key: "calendar" });
           break;
         case "habits":
-          void useAppStore.getState().setActiveView({ key: "habits" });
+          void useAppStore.getState().setActiveView({ key: "focus", tab: "habits" });
           break;
         case "quick_add":
           void useAppStore.getState().setActiveView({ key: "today" });
@@ -149,10 +284,13 @@ export function App() {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
+      void useAiHubStore.getState().refreshActivity();
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
+      const current = useAppStore.getState().activeView;
       if (
-        useAppStore.getState().activeView.key === "pomodoro" &&
+        current.key === "focus" &&
+        resolveFocusTab(current) === "timer" &&
         hasTauriRuntime()
       ) {
         void api
@@ -165,13 +303,18 @@ export function App() {
           .catch(() => {});
       }
     };
-    window.addEventListener("dida:open-view", handleOpenViewEvent);
-    window.addEventListener("dida:android-resume", handleAndroidResume);
+    window.addEventListener("faro:open-view", handleOpenViewEvent);
+    window.addEventListener("faro:android-resume", handleAndroidResume);
 
     void onDataChanged(() => {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
+      if (isAndroidNative()) {
+        void useAiHubStore.getState().refreshActivity();
+      } else {
+        void useAiHubStore.getState().loadAll();
+      }
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
       void useEconomyStore
@@ -204,8 +347,8 @@ export function App() {
 
     return () => {
       active = false;
-      window.removeEventListener("dida:open-view", handleOpenViewEvent);
-      window.removeEventListener("dida:android-resume", handleAndroidResume);
+      window.removeEventListener("faro:open-view", handleOpenViewEvent);
+      window.removeEventListener("faro:android-resume", handleAndroidResume);
       if (rescheduleTimer !== undefined) {
         window.clearTimeout(rescheduleTimer);
       }
@@ -241,34 +384,21 @@ export function App() {
             initialMode={activeView.initialMode}
           />
         );
-      case "eisenhower":
-        return <EisenhowerView />;
-      case "habits":
-        return <TaskListView />;
-      case "pomodoro":
+      case "focus":
         return (
-          <PomodoroView
+          <FocusHubView
             refreshSignal={dataVersion}
             onSessionLogged={() => useAppStore.getState().bumpDataVersion()}
           />
         );
-      case "wishes":
-        return <WishPoolView />;
+      case "ai":
+        return <AiHubView />;
       default:
-        return <TaskListView />;
+        return <TodayHomeView />;
     }
   }
 
-  const viewTransitionKey =
-    activeView.key === "inbox" ||
-    activeView.key === "today" ||
-    activeView.key === "next7"
-      ? "task-scope"
-      : activeView.key === "list"
-        ? `list:${activeView.listId}`
-        : activeView.key === "tag"
-          ? `tag:${activeView.tag}`
-          : activeView.key;
+  const viewTransitionKey = activeView.key;
 
   const navOrderRef = useRef<{ key: string; order: number; dir: -1 | 1 }>({
     key: viewTransitionKey,
@@ -286,69 +416,44 @@ export function App() {
   }
   const navDirection = navOrderRef.current.dir;
 
-  const isTaskActive =
-    activeView.key === "inbox" ||
-    activeView.key === "today" ||
-    activeView.key === "next7" ||
-    activeView.key === "list" ||
-    activeView.key === "tag" ||
-    activeView.key === "habits" ||
-    activeView.key === "completed" ||
-    activeView.key === "trash";
-
   const mobileTabs = [
     {
-      id: "tasks",
-      label: "任务",
+      id: "today",
+      label: "今天",
       icon: CheckSquare,
-      active: isTaskActive,
-      visible: true,
-      onClick: () =>
-        void setActiveView({ key: visibleModules.today ? "today" : "inbox" }),
+      active: activeView.key === "today",
+      onClick: () => void setActiveView({ key: "today" }),
     },
     {
       id: "calendar",
       label: "日历",
       icon: Calendar,
       active: activeView.key === "calendar",
-      visible: visibleModules.calendar,
       onClick: () => void setActiveView({ key: "calendar" }),
     },
     {
-      id: "pomodoro",
+      id: "focus",
       label: "专注",
       icon: Timer,
-      active: activeView.key === "pomodoro",
-      visible: visibleModules.pomodoro,
-      onClick: () => void setActiveView({ key: "pomodoro" }),
+      active: activeView.key === "focus",
+      onClick: () => void setActiveView({ key: "focus" }),
     },
     {
-      id: "wishes",
-      label: "心愿",
-      icon: Gift,
-      active: activeView.key === "wishes",
-      visible: true,
-      onClick: () => void setActiveView({ key: "wishes" }),
+      id: "ai",
+      label: "AI",
+      icon: Sparkles,
+      active: activeView.key === "ai",
+      onClick: () => void setActiveView({ key: "ai" }),
     },
-    {
-      id: "settings",
-      label: "设置",
-      icon: SlidersHorizontal,
-      active: false,
-      visible: true,
-      onClick: () => setSettingsDrawerOpen(true),
-    },
-  ].filter((tab) => tab.visible);
+  ];
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell-root flex h-screen w-screen">
-        {/* Device-local wallpaper, dim (mounted only when active) & pure-GPU Cloudy ambient layers */}
         {hasWallpaper && <div className="app-wallpaper-layer" aria-hidden="true" />}
         {hasDimLayer && <div className="app-dim-layer" aria-hidden="true" />}
         <AmbientBackdrop />
 
-        {/* Main translucent shell */}
         <div
           data-testid="app-main-shell"
           className="relative z-10 flex h-full w-full min-w-0"
@@ -360,7 +465,6 @@ export function App() {
 
           <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden pb-20 md:pb-0">
             <DesktopWindowTitleBar />
-            {/* Compact HyperOS 4 mobile top bar */}
             <header
               className="glass-surface flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 md:hidden"
               style={{ borderBottomColor: "var(--border-subtle)" }}
@@ -369,7 +473,7 @@ export function App() {
                 type="button"
                 aria-label="打开导航抽屉"
                 onClick={() => setMobileDrawerOpen(true)}
-                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-primary)" }}
               >
                 <Menu size={18} />
@@ -388,15 +492,26 @@ export function App() {
                   Faro · 澄屿
                 </span>
               </div>
-              <button
-                type="button"
-                aria-label="打开设置"
-                onClick={() => setSettingsDrawerOpen(true)}
-                className="dida-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <SlidersHorizontal size={16} />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="打开历史"
+                  onClick={() => openHistoryDrawer()}
+                  className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <History size={16} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="打开设置"
+                  onClick={() => setSettingsDrawerOpen(true)}
+                  className="faro-transition flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <SlidersHorizontal size={16} />
+                </button>
+              </div>
             </header>
 
             {error && (
@@ -439,7 +554,6 @@ export function App() {
             </AnimatePresence>
           </main>
 
-          {/* Floating Liquid Glass bottom navigation pill (HyperOS 4 phone portrait) */}
           <div className="safe-bottom-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 md:hidden">
             <nav
               data-testid="mobile-bottom-nav"
@@ -454,7 +568,7 @@ export function App() {
                     type="button"
                     aria-label={tab.label}
                     onClick={tab.onClick}
-                    className="dida-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
+                    className="faro-transition relative z-0 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[0.6875rem] font-medium"
                     style={{
                       color: tab.active ? "var(--accent)" : "var(--text-secondary)",
                     }}
@@ -482,8 +596,24 @@ export function App() {
           <TaskDetailDrawer />
         </div>
 
-        <UndoHistoryDrawer />
-        <SettingsAppearanceModal />
+        <HistoryDrawer />
+        <SettingsAppearanceModal
+          onAskAiSetting={(group) => {
+            if (isAndroidNative()) return;
+            const text =
+              group === "appearance"
+                ? "帮我调整外观设置"
+                : group === "reminders"
+                  ? "帮我调整提醒与偏好设置"
+                  : `帮我调整 ${group} 设置`;
+            setSettingsDrawerOpen(false);
+            void useAiHubStore
+              .getState()
+              .createRequest(text, "request", { settings_group: group })
+              .catch(() => {});
+            void setActiveView({ key: "ai" });
+          }}
+        />
         <LootFeedbackOverlay />
       </div>
     </MotionConfig>

@@ -44,6 +44,12 @@ const mockApi = vi.hoisted(() => ({
   autostartSet: vi.fn(),
   deviceReminderPolicyGet: vi.fn(),
   deviceReminderPolicySet: vi.fn(),
+  deviceReminderSettingsGet: vi.fn(),
+  deviceReminderSettingsSave: vi.fn(),
+  deviceReminderSettingsReset: vi.fn(),
+  appPreferencesGet: vi.fn(),
+  appPreferencesSave: vi.fn(),
+  appPreferencesReset: vi.fn(),
   reminderTest: vi.fn(),
   importTicktickCsvPreview: vi.fn(),
   importTicktickCsv: vi.fn(),
@@ -84,6 +90,7 @@ import type {
 } from "../../lib/api";
 import { useAppStore } from "../../stores/appStore";
 import { useFocusStore } from "../../stores/focusStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   DEFAULT_LOCAL_APPEARANCE,
   DEFAULT_THEME_CONFIG,
@@ -274,6 +281,51 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     mockApi.autostartSet.mockImplementation(async (enabled: boolean) => enabled);
     mockApi.deviceReminderPolicyGet.mockResolvedValue("all");
     mockApi.deviceReminderPolicySet.mockImplementation(async (policy) => policy);
+    mockApi.deviceReminderSettingsGet.mockResolvedValue({
+      policy: "all",
+      windows_popup_enabled: true,
+      windows_popup_for_soft: true,
+      windows_popup_for_strong: true,
+      windows_system_toast_enabled: true,
+      windows_system_toast_for_soft: true,
+      windows_system_toast_for_strong: false,
+      windows_popup_steal_focus: false,
+      windows_soft_popup_auto_close_sec: null,
+      sound_preset: "chime_soft",
+      strong_sound_preset: "alarm_pulse",
+      sound_volume: 0.8,
+      custom_sound_file: null,
+      custom_sound_name: null,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: false,
+      android_calendar_id: null,
+      android_calendar_reminder_minutes: 10,
+      android_calendar_sync_all_day: true,
+      android_calendar_sync_horizon_days: 30,
+    });
+    mockApi.deviceReminderSettingsSave.mockImplementation(async (s) => s);
+    mockApi.deviceReminderSettingsReset.mockImplementation(async () => ({
+      policy: "all",
+      windows_popup_enabled: true,
+      windows_popup_for_soft: true,
+      windows_popup_for_strong: true,
+      windows_system_toast_enabled: true,
+      windows_system_toast_for_soft: true,
+      windows_system_toast_for_strong: false,
+      windows_popup_steal_focus: false,
+      windows_soft_popup_auto_close_sec: null,
+      sound_preset: "chime_soft",
+      strong_sound_preset: "alarm_pulse",
+      sound_volume: 0.8,
+      custom_sound_file: null,
+      custom_sound_name: null,
+      android_local_alarm_enabled: true,
+      android_calendar_sync_enabled: false,
+      android_calendar_id: null,
+      android_calendar_reminder_minutes: 10,
+      android_calendar_sync_all_day: true,
+      android_calendar_sync_horizon_days: 30,
+    }));
     mockApi.reminderTest.mockResolvedValue(undefined);
 
     useThemeStore.setState({
@@ -299,7 +351,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       selectedTaskId: null,
       selectedTaskFallback: null,
       selectedTaskSubtasks: [],
-      undoDrawerOpen: false,
+      historyDrawerOpen: false,
+      historyTab: "completed",
       settingsDrawerOpen: false,
       dataVersion: 0,
       todayDate: "2026-12-25",
@@ -586,7 +639,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
 
     useAppStore.setState({
-      activeView: { key: "habits" },
+      activeView: { key: "focus", tab: "habits" },
       settingsDrawerOpen: true,
     });
 
@@ -602,9 +655,10 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       );
     });
 
-    // Update device-local wallpaper -> calls localAppearanceSave, NOT themeSave
+    // Update device-local wallpaper inside collapsed Advanced -> calls localAppearanceSave, NOT themeSave
     mockApi.themeSave.mockClear();
-    const bgInput = screen.getByLabelText("背景图片路径");
+    fireEvent.click(screen.getByRole("button", { name: /高级外观设置/ }));
+    const bgInput = await screen.findByLabelText("本机壁纸路径");
     fireEvent.change(bgInput, { target: { value: "C:\\wallpapers\\forest.png" } });
     fireEvent.blur(bgInput);
     await waitFor(() => {
@@ -616,16 +670,13 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
     expect(mockApi.themeSave).not.toHaveBeenCalled();
 
-    // Hide currently active view ("habits") -> switches activeView cleanly back to "today"
-    fireEvent.click(screen.getByRole("switch", { name: "显示习惯打卡" }));
-    await waitFor(() => {
-      expect(useThemeStore.getState().theme.visible_modules.habits).toBe(false);
-      expect(useAppStore.getState().activeView).toEqual({ key: "today" });
-    });
+    // No visible_modules UI remains anywhere in Settings
+    expect(screen.queryByRole("switch", { name: "显示习惯打卡" })).toBeNull();
 
-    // Export & import theme.json in unified 数据与同步 tab
+    // Export & import theme.json in unified 数据与同步 tab (collapsible section)
     fireEvent.click(screen.getByRole("tab", { name: /数据与同步/ }));
-    fireEvent.click(screen.getByRole("button", { name: /导出 theme\.json/ }));
+    fireEvent.click(screen.getByRole("button", { name: /theme\.json 主题配置导入 \/ 导出/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /导出 theme\.json/ }));
     await waitFor(() => {
       expect(mockApi.themeExportJson).toHaveBeenCalled();
       expect((screen.getByLabelText("theme.json 内容") as HTMLTextAreaElement).value).toBe(
@@ -651,7 +702,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
   });
 
-  it("App wires dida://data-changed live refresh and switches between all main views cleanly", async () => {
+  it("App wires faro://data-changed live refresh and switches between all main views cleanly", async () => {
     mockApi.habitsStatus.mockResolvedValue([makeHabitStatus("h-1", "晨跑", "morning")]);
     mockApi.tasksList.mockResolvedValue([makeTask("t-1", "周报复盘")]);
 
@@ -663,34 +714,34 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       expect(dataChangedListeners.length).toBeGreaterThanOrEqual(1);
     });
 
-    // Habits column renders inside the unified Task page without mixing into task rows
     const sidebar = within(screen.getByTestId("app-sidebar"));
-    await waitFor(() => {
-      const habitPanel = screen.getByTestId("task-habit-panel");
-      expect(within(habitPanel).getByText("晨跑")).toBeTruthy();
-    });
-
-    const beforeCalls = mockApi.habitsStatus.mock.calls.length;
     const beforeTasksCalls = mockApi.tasksList.mock.calls.length;
 
-    // Emit dida://data-changed -> refreshes both appStore and mounted HabitPanel
+    // Emit faro://data-changed -> refreshes appStore
     act(() => {
       for (const cb of dataChangedListeners) cb();
     });
 
     await waitFor(() => {
-      expect(mockApi.habitsStatus.mock.calls.length).toBeGreaterThan(beforeCalls);
       expect(mockApi.tasksList.mock.calls.length).toBeGreaterThan(beforeTasksCalls);
     });
 
-    // Navigate to Pomodoro
-    fireEvent.click(sidebar.getByRole("button", { name: "番茄专注" }));
+    // Navigate to Focus Hub (Timer + Habits)
+    fireEvent.click(sidebar.getByRole("button", { name: "专注" }));
     await waitFor(
       () => {
         expect(screen.getByTestId("pomodoro-view")).toBeTruthy();
       },
       { timeout: 3000 },
     );
+
+    const beforeHabitsCalls = mockApi.habitsStatus.mock.calls.length;
+    fireEvent.click(screen.getByRole("tab", { name: "每日习惯" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("habits-view")).toBeTruthy();
+      expect(mockApi.habitsStatus.mock.calls.length).toBeGreaterThan(beforeHabitsCalls);
+      expect(screen.getByText("晨跑")).toBeTruthy();
+    });
 
     // Navigate to Calendar
     fireEvent.click(sidebar.getByRole("button", { name: "日历" }));
@@ -726,8 +777,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       await Promise.resolve();
     });
 
-    // Open Pomodoro and start a focus session
-    fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
+    // Open Focus Hub timer and start a focus session
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "专注" }));
     await waitForViewTransition(() => {
       expect(screen.getByRole("button", { name: "开始专注" })).toBeTruthy();
     });
@@ -745,7 +796,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     });
     expect(screen.getByTestId("pomodoro-elapsed").textContent).toContain("00:30");
 
-    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "任务" }));
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "今天" }));
     await waitForViewTransition(() => {
       expect(screen.getByTestId("task-list-view")).toBeTruthy();
     });
@@ -754,8 +805,8 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       vi.advanceTimersByTime(45_000);
     });
 
-    // Return to Pomodoro -> exact wall-clock elapsed time (01:15) and session intact
-    fireEvent.click(screen.getByRole("button", { name: "番茄专注" }));
+    // Return to Focus Hub timer -> exact wall-clock elapsed time (01:15) and session intact
+    fireEvent.click(within(screen.getByTestId("app-sidebar")).getByRole("button", { name: "专注" }));
     await waitForViewTransition(() => {
       expect(screen.getByTestId("pomodoro-elapsed")).toBeTruthy();
     });
@@ -799,21 +850,23 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
 
     fireEvent.click(screen.getByRole("button", { name: "深色" }));
     await waitFor(() => {
-      const alert = screen.getByTestId("appearance-error-banner");
+      const alert = screen.getByTestId("settings-error-banner");
       expect(alert.getAttribute("role")).toBe("alert");
       expect(alert.textContent).toContain("磁盘写入拒绝");
     });
 
     // Dismiss alert
-    fireEvent.click(screen.getByRole("button", { name: "关闭外观错误提示" }));
-    expect(screen.queryByTestId("appearance-error-banner")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭错误提示" }));
+    expect(screen.queryByTestId("settings-error-banner")).toBeNull();
 
-    // 2. Debounced slider applies CSS tokens immediately while batching IPC write
+    // 2. Debounced slider inside Advanced applies CSS tokens immediately while batching IPC write
+    fireEvent.click(screen.getByRole("button", { name: /高级外观设置/ }));
+    const blurSlider = await screen.findByLabelText("背景模糊半径");
+
     vi.useFakeTimers({ shouldAdvanceTime: false, toFake: [...DEBOUNCE_TO_FAKE] });
     mockApi.localAppearanceSave.mockClear();
     mockApi.localAppearanceSave.mockImplementation(async (cfg) => cfg);
 
-    const blurSlider = screen.getByLabelText(/背景模糊/);
     fireEvent.change(blurSlider, { target: { value: "20" } });
     fireEvent.change(blurSlider, { target: { value: "30" } });
     expect(document.documentElement.style.getPropertyValue("--bg-blur-px")).toBe("30px");
@@ -1053,7 +1106,7 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
     expect(readout.textContent).toContain("20 分钟");
   });
 
-  it("SettingsAppearanceModal switches to 提醒与个性化 tab showing Pomodoro capsule, reminder policy, autostart, and reminder tests", async () => {
+  it("SettingsAppearanceModal switches to 提醒 tab showing Pomodoro capsule, channel choice, autostart, and reminder test", async () => {
     mockApi.widgetListState.mockResolvedValue([
       {
         kind: "capsule",
@@ -1070,95 +1123,54 @@ describe("Task 11: HabitsView, PomodoroView, SettingsAppearanceModal & App wirin
       },
     ]);
     mockApi.autostartGet.mockResolvedValue(false);
-    mockApi.deviceReminderPolicyGet.mockResolvedValue("all");
 
     useAppStore.setState({ settingsDrawerOpen: true });
     render(<SettingsAppearanceModal />);
 
-    // Default tab remains 外观 (without 精选预设)
     expect(screen.getByText("明暗模式")).toBeTruthy();
     expect(screen.queryByText("精选预设")).toBeNull();
 
-    // Switch to 提醒与个性化 tab
-    fireEvent.click(screen.getByRole("tab", { name: /提醒与个性化/ }));
+    // Switch to 提醒 tab
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
 
     await waitFor(() => {
       expect(mockApi.widgetListState).toHaveBeenCalledTimes(1);
       expect(mockApi.autostartGet).toHaveBeenCalledTimes(1);
-      expect(mockApi.deviceReminderPolicyGet).toHaveBeenCalledTimes(1);
     });
 
-    // Only Pomodoro capsule widget card exists (today/calendar/habits removed on Windows)
-    expect(screen.getByTestId("widget-card-capsule")).toBeTruthy();
-    expect(screen.getByText("番茄悬浮胶囊")).toBeTruthy();
-    expect(screen.queryByTestId("widget-card-today")).toBeNull();
-    expect(screen.queryByTestId("widget-card-calendar")).toBeNull();
-    expect(screen.queryByTestId("widget-card-habits")).toBeNull();
-    expect(screen.queryByText("今日待办小部件")).toBeNull();
-    expect(screen.queryByText("日历小部件")).toBeNull();
-    expect(screen.queryByText("习惯打卡小部件")).toBeNull();
-
-    // Toggle capsule open & lock
-    fireEvent.click(screen.getByRole("switch", { name: "开关番茄悬浮胶囊" }));
+    // Toggle Pomodoro capsule
+    fireEvent.click(screen.getByRole("switch", { name: "番茄悬浮胶囊" }));
     await waitFor(() => {
       expect(mockApi.widgetToggle).toHaveBeenCalledWith("capsule", true);
     });
 
-    fireEvent.click(screen.getByRole("switch", { name: "锁定番茄悬浮胶囊位置" }));
-    await waitFor(() => {
-      expect(mockApi.widgetSetLocked).toHaveBeenCalledWith("capsule", true);
-    });
-
-    // Quick capture toggle
-    fireEvent.click(screen.getByRole("button", { name: /全局快添 \(Ctrl\+Alt\+Space\)/ }));
-    await waitFor(() => {
-      expect(mockApi.quickCaptureToggle).toHaveBeenCalledTimes(1);
-    });
-
     // Autostart toggle
-    fireEvent.click(screen.getByRole("switch", { name: "开机自动启动" }));
+    fireEvent.click(screen.getByRole("switch", { name: "开机静默自启" }));
     await waitFor(() => {
       expect(mockApi.autostartSet).toHaveBeenCalledWith(true);
     });
 
-    // Device reminder policy selector
-    const policyGroup = screen.getByRole("radiogroup", { name: "本机提醒策略" });
-    expect(within(policyGroup).getByRole("radio", { name: /全部提醒/ }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(within(policyGroup).getByRole("radio", { name: /仅轻提醒/ }));
+    // 4-way channel choice -> 静音 skips test reminder
+    const channelGroup = screen.getByRole("radiogroup", { name: "提醒方式" });
+    fireEvent.click(within(channelGroup).getByRole("radio", { name: "静音" }));
     await waitFor(() => {
-      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("soft_only");
+      expect(usePreferencesStore.getState().reminderSettings.policy).toBe("silent");
     });
-    fireEvent.click(within(policyGroup).getByRole("radio", { name: /仅同步不响铃/ }));
+    fireEvent.click(screen.getByRole("button", { name: "测试提醒" }));
     await waitFor(() => {
-      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("silent");
-    });
-
-    // Under silent policy, reminder test is cleanly skipped without claiming it rang
-    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
-    await waitFor(() => {
-      expect(
-        screen.getByText(/当前策略为「仅同步不响铃」，提醒测试已静默跳过/),
-      ).toBeTruthy();
+      expect(screen.getByText(/当前为静音模式，已跳过测试提醒/)).toBeTruthy();
     });
     expect(mockApi.reminderTest).not.toHaveBeenCalled();
 
-    // Switch back to all reminders to verify soft & strong test triggers
-    fireEvent.click(within(policyGroup).getByRole("radio", { name: /全部提醒/ }));
+    // Switch to 两者 -> triggers soft reminder test
+    fireEvent.click(within(channelGroup).getByRole("radio", { name: "两者" }));
     await waitFor(() => {
-      expect(mockApi.deviceReminderPolicySet).toHaveBeenCalledWith("all");
+      expect(usePreferencesStore.getState().reminderSettings.policy).toBe("all");
     });
-
-    // Soft & strong reminder tests
-    fireEvent.click(screen.getByRole("button", { name: "测试轻提醒" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试提醒" }));
     await waitFor(() => {
       expect(mockApi.reminderTest).toHaveBeenCalledWith("soft");
-      expect(screen.getByText(/已触发轻提醒测试/)).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "测试强提醒" }));
-    await waitFor(() => {
-      expect(mockApi.reminderTest).toHaveBeenCalledWith("strong");
-      expect(screen.getByText(/已触发强提醒测试/)).toBeTruthy();
+      expect(screen.getByText(/已发送测试提醒/)).toBeTruthy();
     });
   });
 

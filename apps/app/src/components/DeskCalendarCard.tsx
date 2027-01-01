@@ -28,6 +28,7 @@ export interface DeskCalendarCardProps {
   todayDate: string;
   completedCount: number;
   totalCount: number;
+  compact?: boolean;
   onOpenCalendar?: (dateStr: string, mode?: CalendarMode) => void;
 }
 
@@ -102,6 +103,7 @@ export function DeskCalendarCard({
   todayDate,
   completedCount,
   totalCount,
+  compact = false,
   onOpenCalendar,
 }: DeskCalendarCardProps) {
   const calendarMode = usePreferencesStore(
@@ -197,6 +199,7 @@ export function DeskCalendarCard({
   const ringRadius = 15;
   const ringCirc = 2 * Math.PI * ringRadius;
   const ringOffset = ringCirc * (1 - progressRatio);
+  const ringDim = compact ? 30 : 36;
 
   function handleModeSwitch(nextMode: CalendarMode) {
     if (nextMode !== "day" && nextMode !== "month") return;
@@ -278,11 +281,11 @@ export function DeskCalendarCard({
       onKeyDown={handleKeyDown}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className="desk-calendar-sheet mb-3 shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+      className={`desk-calendar-sheet ${compact ? "mb-0" : "mb-3"} shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]`}
     >
       {/* Top desk-calendar binding bar, mode toggle & day controls */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5"
+        className={`flex flex-wrap items-center justify-between gap-2 ${compact ? "px-3 py-1" : "px-4 py-1.5"}`}
         style={{
           background:
             "linear-gradient(90deg, rgba(var(--accent-rgb), 0.14) 0%, rgba(var(--accent-rgb), 0.04) 60%, transparent 100%)",
@@ -344,7 +347,7 @@ export function DeskCalendarCard({
                   aria-selected={active}
                   data-testid={opt.testId}
                   onClick={() => handleModeSwitch(opt.mode)}
-                  className="dida-transition relative z-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="faro-transition relative z-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
                   style={{
                     color: active ? "#fff" : "var(--text-secondary)",
                   }}
@@ -371,7 +374,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="回今天"
                   onClick={handleResetToday}
-                  className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                  className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
                   style={{
                     backgroundColor: "var(--accent-soft)",
                     color: "var(--accent)",
@@ -385,7 +388,7 @@ export function DeskCalendarCard({
                 type="button"
                 aria-label="翻到前一天"
                 onClick={() => handleFlip(-1)}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ChevronLeft size={13} />
@@ -394,7 +397,7 @@ export function DeskCalendarCard({
                 type="button"
                 aria-label="翻到后一天"
                 onClick={() => handleFlip(1)}
-                className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ChevronRight size={13} />
@@ -413,7 +416,7 @@ export function DeskCalendarCard({
             animate={{ opacity: 1, y: 0 }}
             exit={isMinimal ? { opacity: 0 } : { opacity: 0, y: -6 }}
             transition={morphTransition}
-            className="flex items-center justify-between gap-3 px-4 py-2.5"
+            className={`flex items-center justify-between ${compact ? "gap-2 px-3 py-2" : "gap-3 px-4 py-2.5"}`}
           >
             <DeskCalendarFlip
               flipKey={viewDate}
@@ -422,43 +425,74 @@ export function DeskCalendarCard({
               animationLevel={animationLevel}
               className="min-w-0 flex-1"
             >
-              <div className="flex items-center gap-3.5">
-                <div
-                  className="text-3xl leading-none font-bold tracking-tight tabular-nums sm:text-4xl"
-                  style={{ color: "var(--text-primary)" }}
+              {compact && onOpenCalendar ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenCalendar(viewDate, "day")}
+                  className="flex w-full items-center gap-2.5 rounded-lg text-left hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 >
-                  {dayNumber}
-                </div>
-                <div className="min-w-0">
-                  <p
-                    className="text-xs font-semibold sm:text-sm"
+                  <div
+                    className="text-2xl leading-none font-bold tracking-tight tabular-nums sm:text-3xl"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    {monthLabel} · {weekdayLabel}
-                  </p>
-                  {showLunar && lunarCaption && (
+                    {dayNumber}
+                  </div>
+                  <div className="min-w-0">
                     <p
-                      className="mt-0.5 truncate text-[0.6875rem]"
-                      style={{ color: "var(--text-secondary)" }}
+                      className="text-xs font-semibold"
+                      style={{ color: "var(--text-primary)" }}
                     >
-                      农历 {lunarCaption}
+                      {monthLabel} · {weekdayLabel}
                     </p>
-                  )}
+                    {showLunar && lunarCaption && (
+                      <p
+                        className="mt-0.5 truncate text-[0.625rem]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        农历 {lunarCaption}
+                      </p>
+                    )}
+                  </div>
+                </button>
+              ) : (
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className="text-3xl leading-none font-bold tracking-tight tabular-nums sm:text-4xl"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {dayNumber}
+                  </div>
+                  <div className="min-w-0">
+                    <p
+                      className="text-xs font-semibold sm:text-sm"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {monthLabel} · {weekdayLabel}
+                    </p>
+                    {showLunar && lunarCaption && (
+                      <p
+                        className="mt-0.5 truncate text-[0.6875rem]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        农历 {lunarCaption}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </DeskCalendarFlip>
 
             {/* Completion ring + direct day-view jump */}
-            <div className="flex shrink-0 items-center gap-3">
+            <div className={`flex shrink-0 items-center ${compact ? "gap-2" : "gap-3"}`}>
               <div
-                className="flex items-center gap-2 rounded-full px-2.5 py-1"
+                className={`flex items-center rounded-full ${compact ? "gap-1.5 px-2 py-0.5" : "gap-2 px-2.5 py-1"}`}
                 style={{
                   backgroundColor: "var(--bg-hover)",
                   border: "1px solid var(--border-subtle)",
                 }}
                 aria-label={`${progressLabel} ${safeDone} / ${safeTotal}`}
               >
-                <svg width="36" height="36" viewBox="0 0 36 36" className="-rotate-90">
+                <svg width={ringDim} height={ringDim} viewBox="0 0 36 36" className="-rotate-90">
                   <circle
                     cx="18"
                     cy="18"
@@ -502,7 +536,9 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="查看日程"
                   onClick={() => onOpenCalendar(viewDate, "day")}
-                  className="dida-transition hidden items-center gap-1 rounded-full border px-2.5 py-1.5 text-[0.6875rem] font-medium hover:brightness-95 sm:inline-flex"
+                  className={`faro-transition items-center gap-1 rounded-full border text-[0.6875rem] font-medium hover:brightness-95 ${
+                    compact ? "inline-flex px-2 py-1" : "hidden px-2.5 py-1.5 sm:inline-flex"
+                  }`}
                   style={{
                     borderColor: "var(--border-subtle)",
                     backgroundColor: "var(--bg-elevated)",
@@ -522,7 +558,7 @@ export function DeskCalendarCard({
             animate={{ opacity: 1, y: 0 }}
             exit={isMinimal ? { opacity: 0 } : { opacity: 0, y: -6 }}
             transition={morphTransition}
-            className="px-3.5 py-2.5"
+            className={compact ? "px-2.5 py-2" : "px-3.5 py-2.5"}
           >
             {/* Month mode header controls */}
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-0.5">
@@ -547,7 +583,7 @@ export function DeskCalendarCard({
                     type="button"
                     aria-label="回今天"
                     onClick={handleMonthResetToday}
-                    className="dida-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
+                    className="faro-transition inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium hover:brightness-95"
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       color: "var(--accent)",
@@ -561,7 +597,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="上个月"
                   onClick={() => handleMonthFlip(-1)}
-                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <ChevronLeft size={13} />
@@ -570,7 +606,7 @@ export function DeskCalendarCard({
                   type="button"
                   aria-label="下个月"
                   onClick={() => handleMonthFlip(1)}
-                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <ChevronRight size={13} />
@@ -614,7 +650,7 @@ export function DeskCalendarCard({
                       data-testid={`desk-month-cell-${dateStr}`}
                       aria-label={`${dateStr} 查看当天任务`}
                       onClick={() => onOpenCalendar?.(dateStr, "day")}
-                      className={`dida-transition flex min-h-[2.35rem] flex-col items-center justify-start gap-0.5 rounded-xl px-0.5 py-1 hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10 ${
+                      className={`faro-transition flex min-h-[2.35rem] flex-col items-center justify-start gap-0.5 rounded-xl px-0.5 py-1 hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10 ${
                         isInMonth ? "" : "opacity-45"
                       }`}
                     >

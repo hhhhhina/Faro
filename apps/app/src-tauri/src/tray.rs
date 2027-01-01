@@ -5,7 +5,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
-use dida_core::DidaDb;
+use faro_core::FaroDb;
 
 use crate::windows::{self, TrayLifecycle};
 use crate::desktop_win;
@@ -62,7 +62,7 @@ pub fn update_ongoing_tooltip(app: &AppHandle, titles: &[String]) {
     }
 }
 
-pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn setup_tray(app: &AppHandle, db: Arc<FaroDb>) -> Result<(), Box<dyn std::error::Error>> {
     let open_main = MenuItem::with_id(app, "open-main", "打开主窗口", true, None::<&str>)?;
     let quick_capture = MenuItem::with_id(
         app,
@@ -136,7 +136,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
                 tauri::async_runtime::spawn(async move {
                     let res = windows::open_or_toggle_widget(&app_clone, &db_clone, kind, None);
                     if let Err(ref err) = res {
-                        eprintln!("[dida-app] warning: failed to toggle widget '{kind}': {err}");
+                        eprintln!("[faro-app] warning: failed to toggle widget '{kind}': {err}");
                     }
                     let fallback = windows::is_widget_open(&app_clone, kind);
                     let checked = resolve_check_state_after_toggle(
@@ -153,7 +153,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Err(err) = windows::ensure_main_window(&app_clone) {
-                            eprintln!("[dida-app] warning: failed to open main window: {err}");
+                            eprintln!("[faro-app] warning: failed to open main window: {err}");
                         }
                     });
                 }
@@ -162,7 +162,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
                     let db_clone = Arc::clone(&db);
                     tauri::async_runtime::spawn(async move {
                         if let Err(err) = windows::toggle_quick_capture(&app_clone, &db_clone) {
-                            eprintln!("[dida-app] warning: failed to toggle quick capture: {err}");
+                            eprintln!("[faro-app] warning: failed to toggle quick capture: {err}");
                         }
                     });
                 }
@@ -170,7 +170,7 @@ pub fn setup_tray(app: &AppHandle, db: Arc<DidaDb>) -> Result<(), Box<dyn std::e
                     let current = desktop_win::autostart_is_enabled().unwrap_or(false);
                     let res = desktop_win::set_autostart(!current);
                     if let Err(ref err) = res {
-                        eprintln!("[dida-app] warning: failed to update autostart: {err}");
+                        eprintln!("[faro-app] warning: failed to update autostart: {err}");
                     }
                     let actual = resolve_check_state_after_toggle(
                         res.as_ref().copied().map_err(String::as_str),

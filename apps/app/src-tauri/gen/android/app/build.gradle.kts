@@ -28,18 +28,18 @@ fun resolveSigningValue(envKey: String, propKey: String): String? {
     return if (fromProp.isNullOrEmpty()) null else fromProp
 }
 
-val releaseKeystorePath = resolveSigningValue("DIDA_KEYSTORE_PATH", "storeFile")
-val releaseKeystorePass = resolveSigningValue("DIDA_KEYSTORE_PASS", "storePassword")
-val releaseKeyAlias = resolveSigningValue("DIDA_KEY_ALIAS", "keyAlias")
-val releaseKeyPass = resolveSigningValue("DIDA_KEY_PASS", "keyPassword")
+val releaseKeystorePath = resolveSigningValue("FARO_KEYSTORE_PATH", "storeFile")
+val releaseKeystorePass = resolveSigningValue("FARO_KEYSTORE_PASS", "storePassword")
+val releaseKeyAlias = resolveSigningValue("FARO_KEY_ALIAS", "keyAlias")
+val releaseKeyPass = resolveSigningValue("FARO_KEY_PASS", "keyPassword")
 val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }?.takeIf { it.exists() }
 
 android {
     compileSdk = 36
-    namespace = "com.didalike.app"
+    namespace = "com.faro.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.didalike.app"
+        applicationId = "com.faro.app"
         minSdk = 26
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -47,6 +47,9 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+    }
+    androidResources {
+        localeFilters += listOf("zh", "zh-rCN", "en")
     }
     signingConfigs {
         if (

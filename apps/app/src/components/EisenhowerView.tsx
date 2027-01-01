@@ -155,7 +155,7 @@ export function EisenhowerView() {
               onDragOver={(e) => handleDragOver(e, q.key)}
               onDragLeave={() => handleDragLeave(q.key)}
               onDrop={(e) => handleDrop(e, q.key)}
-              className="glass-card dida-transition flex min-h-0 flex-col overflow-hidden p-3.5"
+              className="glass-card faro-transition flex min-h-0 flex-col overflow-hidden p-3.5"
               style={{
                 backgroundColor: isOver ? q.tint : "var(--bg-glass)",
                 borderColor: isOver ? q.text : q.border,
@@ -204,7 +204,7 @@ export function EisenhowerView() {
                           draggingIdRef.current = null;
                           setDragOverQuadrant(null);
                         }}
-                        className="dida-transition group flex cursor-grab items-start gap-2.5 rounded-xl px-3 py-2 active:cursor-grabbing"
+                        className="faro-transition group flex cursor-grab items-start gap-2.5 rounded-xl px-3 py-2 active:cursor-grabbing"
                         style={{
                           backgroundColor: "var(--bg-elevated)",
                           border: "1px solid var(--border-subtle)",
@@ -272,7 +272,7 @@ export function EisenhowerView() {
                               onClick={() =>
                                 void moveTaskQuadrant(task.id, null).catch(() => {})
                               }
-                              className="dida-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
+                              className="faro-transition flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 group-hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10"
                               style={{ color: "var(--text-tertiary)" }}
                             >
                               <RotateCcw size={12} />

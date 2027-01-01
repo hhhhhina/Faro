@@ -3,8 +3,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dida_core::{
-    DeviceRegistry, DidaDb, DidaError, LanSyncServer, LanSyncServerConfig, LanSyncStatus,
+use faro_core::{
+    DeviceRegistry, FaroDb, FaroError, LanSyncServer, LanSyncServerConfig, LanSyncStatus,
     PairedDevice, PairingSessionPublic, SyncEngine, VaultCrypto, WebDavConfig, WebDavConfigRepo,
     WebDavPublicConfig, WebDavSyncAdapter, WebDavSyncSummary, MDNS_SERVICE_TYPE,
 };
@@ -109,7 +109,7 @@ struct WebDavWorker {
 
 impl WebDavWorker {
     fn start(
-        db: Arc<DidaDb>,
+        db: Arc<FaroDb>,
         lan: Arc<Mutex<Option<LanSyncServer>>>,
         webdav_sync_lock: Arc<Mutex<()>>,
         on_remote_applied: Arc<dyn Fn() + Send + Sync>,
@@ -117,7 +117,7 @@ impl WebDavWorker {
         let stop_state = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_worker = Arc::clone(&stop_state);
         let handle = thread::Builder::new()
-            .name("dida-webdav-sync".into())
+            .name("faro-webdav-sync".into())
             .spawn(move || {
                 let mut last_attempt = Instant::now();
                 loop {
@@ -140,7 +140,7 @@ impl WebDavWorker {
                     let cfg = match WebDavConfigRepo::load(&db) {
                         Ok(cfg) => cfg,
                         Err(err) => {
-                            eprintln!("[dida-app] warning: failed to load WebDAV config: {err}");
+                            eprintln!("[faro-app] warning: failed to load WebDAV config: {err}");
                             continue;
                         }
                     };
@@ -167,13 +167,13 @@ impl WebDavWorker {
                             }
                         }
                         Err(err) => {
-                            eprintln!("[dida-app] warning: periodic WebDAV sync failed: {err}");
+                            eprintln!("[faro-app] warning: periodic WebDAV sync failed: {err}");
                         }
                     }
                 }
             })
             .map_err(|err| {
-                eprintln!("[dida-app] warning: failed to spawn WebDAV sync worker: {err}");
+                eprintln!("[faro-app] warning: failed to spawn WebDAV sync worker: {err}");
             })
             .ok()?;
 
@@ -204,7 +204,7 @@ pub struct SyncService {
 
 impl SyncService {
     pub fn start(
-        db: Arc<DidaDb>,
+        db: Arc<FaroDb>,
         on_remote_applied: Arc<dyn Fn() + Send + Sync>,
         enable_daemons: bool,
     ) -> Self {
@@ -226,7 +226,7 @@ impl SyncService {
     }
 
     pub fn start_with_bind_addr(
-        db: Arc<DidaDb>,
+        db: Arc<FaroDb>,
         bind_addr: &str,
         enable_mdns: bool,
         enable_webdav_loop: bool,
@@ -265,7 +265,7 @@ impl SyncService {
         Arc::clone(&self.webdav_sync_lock)
     }
 
-    pub fn webdav_sync_now(&self, db: &DidaDb) -> Result<WebDavSyncSummary, String> {
+    pub fn webdav_sync_now(&self, db: &FaroDb) -> Result<WebDavSyncSummary, String> {
         run_webdav_serialized(&self.webdav_sync_lock, || {
             let cfg = WebDavConfigRepo::load(db).map_err(err_to_string)?;
             WebDavSyncAdapter::sync_now(db, &cfg).map_err(err_to_string)
@@ -279,7 +279,7 @@ impl SyncService {
             .and_then(|guard| guard.as_ref().map(LanSyncServer::port))
     }
 
-    pub fn status(&self, db: &DidaDb) -> Result<DesktopSyncStatus, String> {
+    pub fn status(&self, db: &FaroDb) -> Result<DesktopSyncStatus, String> {
         let vault_key = VaultCrypto::ensure_vault_key(db).map_err(err_to_string)?;
         let latest_seq = SyncEngine::latest_seq(db).map_err(err_to_string)?;
         let paired_devices = DeviceRegistry::list_devices(db, false).map_err(err_to_string)?;
@@ -323,7 +323,7 @@ impl SyncService {
         Ok(())
     }
 
-    pub fn revoke_device(&self, db: &DidaDb, device_id: &str) -> Result<bool, String> {
+    pub fn revoke_device(&self, db: &FaroDb, device_id: &str) -> Result<bool, String> {
         let trimmed = device_id.trim();
         if trimmed.is_empty() {
             return Err("device_id cannot be empty".into());
@@ -377,7 +377,7 @@ impl Drop for SyncService {
     }
 }
 
-fn err_to_string(err: DidaError) -> String {
+fn err_to_string(err: FaroError) -> String {
     err.to_string()
 }
 
@@ -390,7 +390,7 @@ fn notify_lan_handle(lan: &Mutex<Option<LanSyncServer>>) {
 }
 
 fn preferred_lan_sync_port() -> u16 {
-    match std::env::var("DIDA_LAN_SYNC_PORT") {
+    match std::env::var("FARO_LAN_SYNC_PORT") {
         Ok(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -400,7 +400,7 @@ fn preferred_lan_sync_port() -> u16 {
                 Ok(port) => port,
                 Err(_) => {
                     eprintln!(
-                        "[dida-app] warning: invalid DIDA_LAN_SYNC_PORT '{trimmed}', using {DEFAULT_LAN_SYNC_PORT}"
+                        "[faro-app] warning: invalid FARO_LAN_SYNC_PORT '{trimmed}', using {DEFAULT_LAN_SYNC_PORT}"
                     );
                     DEFAULT_LAN_SYNC_PORT
                 }
@@ -411,7 +411,7 @@ fn preferred_lan_sync_port() -> u16 {
 }
 
 fn mdns_disabled_by_env() -> bool {
-    std::env::var("DIDA_DISABLE_MDNS")
+    std::env::var("FARO_DISABLE_MDNS")
         .ok()
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
         .unwrap_or(false)
@@ -446,7 +446,7 @@ fn fallback_bind_addr(bind_addr: &str) -> Option<String> {
 }
 
 fn try_start_lan(
-    db: Arc<DidaDb>,
+    db: Arc<FaroDb>,
     bind_addr: &str,
     host_name: &str,
     enable_mdns: bool,
@@ -461,7 +461,7 @@ fn try_start_lan(
         Ok(server) => Some(server),
         Err(err) => {
             eprintln!(
-                "[dida-app] warning: failed to bind LAN sync server on {bind_addr}: {err}"
+                "[faro-app] warning: failed to bind LAN sync server on {bind_addr}: {err}"
             );
             let fallback = fallback_bind_addr(bind_addr)?;
             let fallback_config = LanSyncServerConfig {
@@ -473,7 +473,7 @@ fn try_start_lan(
                 Ok(server) => Some(server),
                 Err(fallback_err) => {
                     eprintln!(
-                        "[dida-app] warning: failed to bind LAN sync server fallback {fallback}: {fallback_err}"
+                        "[faro-app] warning: failed to bind LAN sync server fallback {fallback}: {fallback_err}"
                     );
                     None
                 }
@@ -499,16 +499,16 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use dida_core::{
-        CreateTaskInput, DidaError, LanSyncClient, TaskFilter, TaskRepo, WebDavConfigRepo,
+    use faro_core::{
+        CreateTaskInput, FaroError, LanSyncClient, TaskFilter, TaskRepo, WebDavConfigRepo,
     };
 
     use super::*;
 
     #[test]
     fn sync_service_starts_lan_server_broadcasts_local_changes_and_shuts_down_cleanly() {
-        let host_db = Arc::new(DidaDb::open_in_memory().unwrap());
-        let client_db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let host_db = Arc::new(FaroDb::open_in_memory().unwrap());
+        let client_db = Arc::new(FaroDb::open_in_memory().unwrap());
         let remote_applied_count = Arc::new(AtomicUsize::new(0));
         let host_cb = Arc::clone(&remote_applied_count);
 
@@ -604,7 +604,7 @@ mod tests {
         let sync_err = LanSyncClient::sync_once(&client_db, &host_addr, &paired.device_token)
             .expect_err("revoked device HTTP sync must fail");
         assert!(
-            matches!(sync_err, DidaError::Unauthorized(_)),
+            matches!(sync_err, FaroError::Unauthorized(_)),
             "expected Unauthorized error after revoke, got {sync_err:?}"
         );
 
@@ -616,13 +616,13 @@ mod tests {
 
     #[test]
     fn webdav_config_input_preserves_existing_password_when_omitted_on_update() {
-        let db = DidaDb::open_in_memory().unwrap();
+        let db = FaroDb::open_in_memory().unwrap();
         let initial = WebDavConfig {
             enabled: true,
             base_url: "https://dav.jianguoyun.com/dav".into(),
             username: "user@example.com".into(),
             password: "initial-secret".into(),
-            remote_root: "/DidaLike/sync".into(),
+            remote_root: "/Faro/sync".into(),
             auto_sync_interval_sec: 300,
         };
         WebDavConfigRepo::save(&db, &initial).unwrap();
@@ -636,7 +636,7 @@ mod tests {
                 username: "updated@example.com".into(),
                 password: None,
                 clear_password: false,
-                remote_root: "/DidaLike/v2".into(),
+                remote_root: "/Faro/v2".into(),
                 auto_sync_interval_sec: 120,
             },
         )
@@ -652,7 +652,7 @@ mod tests {
                 username: "user@example.com".into(),
                 password: Some(String::new()),
                 clear_password: false,
-                remote_root: "/DidaLike/sync".into(),
+                remote_root: "/Faro/sync".into(),
                 auto_sync_interval_sec: 300,
             },
         )
@@ -667,7 +667,7 @@ mod tests {
                 username: "user@example.com".into(),
                 password: Some("new-secret".into()),
                 clear_password: false,
-                remote_root: "/DidaLike/sync".into(),
+                remote_root: "/Faro/sync".into(),
                 auto_sync_interval_sec: 300,
             },
         )
@@ -682,7 +682,7 @@ mod tests {
                 username: "user@example.com".into(),
                 password: None,
                 clear_password: true,
-                remote_root: "/DidaLike/sync".into(),
+                remote_root: "/Faro/sync".into(),
                 auto_sync_interval_sec: 300,
             },
         )
@@ -697,7 +697,7 @@ mod tests {
                 username: "user@example.com".into(),
                 password: Some("abc".into()),
                 clear_password: true,
-                remote_root: "/DidaLike/sync".into(),
+                remote_root: "/Faro/sync".into(),
                 auto_sync_interval_sec: 300,
             },
         );
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn sync_service_disabled_daemons_mode_stays_idle_and_reports_status_safely() {
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let service = SyncService::start(Arc::clone(&db), Arc::new(|| {}), false);
 
         assert_eq!(service.lan_port(), None);
@@ -731,7 +731,7 @@ mod tests {
         let busy_port = blocker.local_addr().unwrap().port();
         let busy_addr = format!("127.0.0.1:{busy_port}");
 
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let service = SyncService::start_with_bind_addr(
             Arc::clone(&db),
             &busy_addr,
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn webdav_sync_lock_serializes_concurrent_runs_and_skips_worker_tick_when_held() {
-        let db = Arc::new(DidaDb::open_in_memory().unwrap());
+        let db = Arc::new(FaroDb::open_in_memory().unwrap());
         let service = SyncService::start_with_bind_addr(
             Arc::clone(&db),
             "127.0.0.1:0",

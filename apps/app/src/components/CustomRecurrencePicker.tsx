@@ -236,7 +236,7 @@ export function CustomRecurrencePicker({
         aria-expanded={open}
         aria-label={rule ? `重复规则：${summary}` : "设置重复规则"}
         onClick={handleToggleOpen}
-        className="dida-transition inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-40 hover:brightness-95"
+        className="faro-transition inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-40 hover:brightness-95"
         style={{
           backgroundColor: rule ? "var(--accent-soft)" : "var(--bg-hover)",
           color: rule ? "var(--accent)" : "var(--text-secondary)",
@@ -253,7 +253,7 @@ export function CustomRecurrencePicker({
           aria-label="清除重复规则"
           title="清除重复规则"
           onClick={handleClear}
-          className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+          className="faro-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: "var(--text-tertiary)" }}
         >
           <X size={12} />
@@ -283,7 +283,7 @@ export function CustomRecurrencePicker({
               type="button"
               aria-label="关闭重复设置"
               onClick={closePopover}
-              className="dida-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition flex h-5 w-5 items-center justify-center rounded hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-tertiary)" }}
             >
               <X size={12} />
@@ -304,7 +304,7 @@ export function CustomRecurrencePicker({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => handleSelectUnit(unit.type)}
-                  className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium"
+                  className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium"
                   style={{
                     backgroundColor: selected
                       ? "var(--accent)"
@@ -384,7 +384,7 @@ export function CustomRecurrencePicker({
                           if (nextDays.length === 0) return;
                           setDraft({ ...draft, weekdays: nextDays });
                         }}
-                        className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg text-[0.6875rem] font-medium"
+                        className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg text-[0.6875rem] font-medium"
                         style={{
                           backgroundColor: selected
                             ? "var(--accent)"
@@ -430,7 +430,7 @@ export function CustomRecurrencePicker({
                         mode: { day_of_month: parseAnchorDate(anchorDate).day },
                       })
                     }
-                    className="dida-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                    className="faro-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                     style={{
                       backgroundColor:
                         "day_of_month" in draft.mode
@@ -458,7 +458,7 @@ export function CustomRecurrencePicker({
                         },
                       })
                     }
-                    className="dida-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
+                    className="faro-transition rounded-md px-2 py-0.5 text-[0.6875rem] font-medium"
                     style={{
                       backgroundColor:
                         "nth_weekday" in draft.mode
@@ -751,7 +751,7 @@ export function CustomRecurrencePicker({
               <button
                 type="button"
                 onClick={handleClear}
-                className="dida-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                className="faro-transition rounded-lg px-2 py-1 text-[0.6875rem] font-medium hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: "var(--text-secondary)" }}
               >
                 不重复
@@ -759,7 +759,7 @@ export function CustomRecurrencePicker({
               <button
                 type="button"
                 onClick={handleApply}
-                className="dida-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
+                className="faro-transition rounded-lg px-2.5 py-1 text-[0.6875rem] font-medium text-white hover:brightness-105"
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 应用

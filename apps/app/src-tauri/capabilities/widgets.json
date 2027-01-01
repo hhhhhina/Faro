@@ -1,6 +1,6 @@
 {
   "identifier": "widgets",
-  "description": "Capability for secondary DidaLike widget, quick-capture, and alert windows",
+  "description": "Capability for secondary Faro widget, quick-capture, and alert windows",
   "windows": [
     "widget-capsule",
     "quick-capture",

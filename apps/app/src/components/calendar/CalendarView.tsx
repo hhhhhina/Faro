@@ -18,6 +18,7 @@ import {
   type ReminderMode,
   type Task,
 } from "../../lib/api";
+import { useBackHandler } from "../../hooks/useBackHandler";
 import { useAppStore, type CalendarMode } from "../../stores/appStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
@@ -137,6 +138,12 @@ export function CalendarView({
   );
   const [timeblockDraft, setTimeblockDraft] = useState<TimeblockDraft | null>(null);
   const timeblockInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackHandler(
+    timeblockDraft !== null,
+    () => setTimeblockDraft(null),
+    "calendar-timeblock",
+  );
 
   useEffect(() => {
     if (!timeblockDraft) return;
@@ -500,7 +507,7 @@ export function CalendarView({
               type="button"
               aria-label="上一个周期"
               onClick={() => handleNavigate(-1)}
-              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-secondary)" }}
             >
               <ChevronLeft size={15} />
@@ -508,7 +515,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={handleJumpToday}
-              className="dida-transition rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition rounded-lg px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-primary)" }}
             >
               今天
@@ -517,7 +524,7 @@ export function CalendarView({
               type="button"
               aria-label="下一个周期"
               onClick={() => handleNavigate(1)}
-              className="dida-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-secondary)" }}
             >
               <ChevronRight size={15} />
@@ -532,7 +539,7 @@ export function CalendarView({
               type="button"
               aria-pressed={showActual}
               onClick={() => setShowActual((v) => !v)}
-              className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+              className="faro-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: showActual
@@ -555,7 +562,7 @@ export function CalendarView({
               type="button"
               aria-pressed={showLunar}
               onClick={() => setShowLunar((v) => !v)}
-              className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+              className="faro-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
               style={{
                 borderRadius: "var(--radius-control)",
                 borderColor: showLunar ? "var(--accent)" : "var(--border-subtle)",
@@ -573,7 +580,7 @@ export function CalendarView({
             type="button"
             aria-pressed={showHabitStrip}
             onClick={() => setShowHabitStrip((v) => !v)}
-            className="dida-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
+            className="faro-transition inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium"
             style={{
               borderRadius: "var(--radius-control)",
               borderColor: showHabitStrip ? "var(--accent)" : "var(--border-subtle)",
@@ -601,7 +608,7 @@ export function CalendarView({
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleModeChange(opt.key)}
-                  className="dida-transition relative z-0 rounded-lg px-3 py-1 text-xs font-medium"
+                  className="faro-transition relative z-0 rounded-lg px-3 py-1 text-xs font-medium"
                   style={{
                     color: active ? "#fff" : "var(--text-secondary)",
                   }}
@@ -740,7 +747,7 @@ export function CalendarView({
                   type="button"
                   aria-label="关闭新建时间块弹窗"
                   onClick={() => setTimeblockDraft(null)}
-                  className="dida-transition flex h-6 w-6 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition flex h-6 w-6 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-tertiary)" }}
                 >
                   <X size={13} />
@@ -817,7 +824,7 @@ export function CalendarView({
                             prev ? { ...prev, reminder: opt.value } : prev,
                           )
                         }
-                        className="dida-transition rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                        className="faro-transition rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
                         style={{
                           backgroundColor: active
                             ? "var(--accent)"
@@ -836,7 +843,7 @@ export function CalendarView({
                 <button
                   type="button"
                   onClick={() => setTimeblockDraft(null)}
-                  className="dida-transition rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                  className="faro-transition rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   取消
@@ -844,7 +851,7 @@ export function CalendarView({
                 <button
                   type="submit"
                   disabled={!timeblockDraft.title.trim() || timeblockDraft.submitting}
-                  className="dida-transition rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
+                  className="faro-transition rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   创建

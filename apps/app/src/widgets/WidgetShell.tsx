@@ -201,7 +201,7 @@ export function WidgetShell({
             aria-label={locked ? "解锁桌面组件" : "锁定到桌面"}
             title={locked ? "解锁桌面组件" : "锁定到桌面"}
             onClick={() => void handleToggleLock()}
-            className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
+            className="faro-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 disabled:opacity-40 dark:hover:bg-white/10"
             style={{ color: locked ? "var(--accent)" : "var(--text-secondary)" }}
           >
             {locked ? <Lock size={12} /> : <Unlock size={12} />}
@@ -212,7 +212,7 @@ export function WidgetShell({
               aria-label="刷新"
               title="刷新"
               onClick={onRefresh}
-              className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-secondary)" }}
             >
               <RefreshCw size={12} className={refreshing ? "animate-spin" : ""} />
@@ -223,7 +223,7 @@ export function WidgetShell({
             aria-label="关闭"
             title="关闭"
             onClick={() => void handleClose()}
-            className="dida-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+            className="faro-transition flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: "var(--text-secondary)" }}
           >
             <X size={13} />

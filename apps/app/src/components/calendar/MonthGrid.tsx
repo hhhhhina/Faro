@@ -184,7 +184,7 @@ export function MonthGrid({
                     onSelectDate(dateStr);
                   }
                 }}
-                className="dida-transition flex min-h-0 cursor-pointer flex-col overflow-hidden border-b border-r p-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                className="faro-transition flex min-h-0 cursor-pointer flex-col overflow-hidden border-b border-r p-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 style={{
                   borderColor: "var(--border-subtle)",
                   borderRightWidth: (idx + 1) % 7 === 0 ? 0 : 1,
@@ -307,7 +307,7 @@ export function MonthGrid({
               type="button"
               aria-label="关闭日期详情"
               onClick={() => onSelectDate(null)}
-              className="dida-transition flex h-6 w-6 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              className="faro-transition flex h-6 w-6 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
               style={{ color: "var(--text-tertiary)" }}
             >
               <X size={14} />
@@ -328,7 +328,7 @@ export function MonthGrid({
                   key={item.key}
                   type="button"
                   onClick={() => onSelectTask(item.taskId)}
-                  className="dida-transition flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left hover:border-[var(--accent)]"
+                  className="faro-transition flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left hover:border-[var(--accent)]"
                   style={{
                     backgroundColor: "var(--bg-elevated)",
                     borderColor: "var(--border-subtle)",
