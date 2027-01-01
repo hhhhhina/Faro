@@ -33,6 +33,7 @@ const mockWindow = vi.hoisted(() => ({
   outerPosition: vi.fn(async () => ({ x: 400, y: 200 })),
   innerSize: vi.fn(async () => ({ width: 680, height: 960 })),
   scaleFactor: vi.fn(async () => 2),
+  setPosition: vi.fn(async () => {}),
   onMoved: vi.fn(async () => () => {}),
   onResized: vi.fn(async () => () => {}),
 }));
@@ -44,8 +45,11 @@ const listeners = vi.hoisted(() => ({
   widgetStyleChanged: [] as Array<(kind: string) => void>,
 }));
 
+const mockCurrentMonitor = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => mockWindow,
+  currentMonitor: mockCurrentMonitor,
 }));
 
 vi.mock("../../lib/api", async () => {
@@ -394,7 +398,9 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
 
     render(<PomodoroCapsule />);
 
-    expect(await screen.findByText("深度写作")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("pomodoro-capsule").getAttribute("aria-label")).toContain("深度写作");
+    });
     // Receiving initial remote snapshot must NOT echo back focusRuntimeSync
     expect(mockApi.focusRuntimeSync).not.toHaveBeenCalled();
 
@@ -423,7 +429,9 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
         });
       }
     });
-    expect(await screen.findByText("远端同步任务")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("pomodoro-capsule").getAttribute("aria-label")).toContain("远端同步任务");
+    });
     expect(mockApi.focusRuntimeSync).not.toHaveBeenCalled();
 
     // Finish session
@@ -673,7 +681,9 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
 
     render(<PomodoroCapsule />);
 
-    expect(await screen.findByText("休息中")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("pomodoro-capsule").getAttribute("aria-label")).toContain("长休中");
+    });
     expect(useFocusStore.getState().activeBreakKind).toBe("long");
     expect(useFocusStore.getState().breakTargetMinutes).toBe(15);
     const clockText = screen.getByTestId("capsule-clock").textContent ?? "";
@@ -695,5 +705,59 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
     expect(mockApi.taskComplete).not.toHaveBeenCalled();
     expect(mockApi.occurrenceComplete).not.toHaveBeenCalled();
     expect(mockWindow.close).not.toHaveBeenCalled();
+  });
+
+  it("PomodoroCapsule snaps to screen edge, auto-collapses to handle, and expands on hover/click", async () => {
+    vi.useFakeTimers();
+    try {
+      mockCurrentMonitor.mockResolvedValue({
+        position: { x: 0, y: 0 },
+        size: { width: 1920, height: 1080 },
+        scaleFactor: 1,
+      });
+      mockWindow.outerPosition.mockResolvedValue({ x: 1706, y: 120 });
+      mockWindow.innerSize.mockResolvedValue({ width: 204, height: 48 });
+      mockWindow.scaleFactor.mockResolvedValue(1);
+      mockApi.focusRuntimeGet.mockResolvedValueOnce(null);
+
+      render(<PomodoroCapsule />);
+
+      // Flush initial monitor/edge check promises
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const root = screen.getByTestId("pomodoro-capsule");
+      expect(root.getAttribute("data-dock-side")).toBe("right");
+      expect(mockWindow.setPosition).toHaveBeenCalled();
+
+      // Advance past idle delay -> auto-collapses to slim edge handle
+      await act(async () => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(root.getAttribute("data-collapsed")).toBe("true");
+      expect(screen.getByTestId("capsule-edge-handle")).toBeTruthy();
+
+      // Hover expands immediately
+      fireEvent.mouseEnter(root);
+      expect(root.getAttribute("data-collapsed")).toBe("false");
+      expect(screen.getByTestId("capsule-clock")).toBeTruthy();
+
+      // Mouse leave delays collapse back to edge handle
+      fireEvent.mouseLeave(root);
+      await act(async () => {
+        vi.advanceTimersByTime(1700);
+      });
+      expect(root.getAttribute("data-collapsed")).toBe("true");
+
+      // Click on edge handle expands immediately
+      fireEvent.click(screen.getByTestId("capsule-edge-handle"));
+      expect(root.getAttribute("data-collapsed")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+      mockCurrentMonitor.mockResolvedValue(null);
+    }
   });
 });
