@@ -644,11 +644,16 @@ fn apply_single_op_with_savepoint(tx: &Transaction<'_>, op: &SyncOpRecord) -> Re
     }
 }
 
+/// Max tolerated forward clock skew for incoming remote HLC timestamps (24h).
+pub const MAX_HLC_FUTURE_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
+
 fn apply_single_op(tx: &Transaction<'_>, op: &SyncOpRecord) -> Result<OpOutcome> {
+    let max_allowed_hlc = chrono::Utc::now().timestamp_millis().saturating_add(MAX_HLC_FUTURE_SKEW_MS);
     if op.op_id.trim().is_empty()
         || op.device_id.trim().is_empty()
         || op.entity_id.is_empty()
         || op.hlc_ts == i64::MAX
+        || op.hlc_ts > max_allowed_hlc
     {
         return Ok(OpOutcome::Rejected);
     }
@@ -3019,23 +3024,36 @@ mod tests {
             json!({
                 "key": APP_PREFERENCES_META_KEY,
                 "value": serde_json::to_string(&valid_prefs).unwrap(),
-                "updated_at": i64::MAX - 10,
+                "updated_at": chrono::Utc::now().timestamp_millis() + 10_000,
                 "deleted_at": null
             }),
-            i64::MAX - 10,
+            chrono::Utc::now().timestamp_millis() + 10_000,
         );
         let good_rep = SyncEngine::apply_remote_ops(&db, &[valid_op]).unwrap();
         assert_eq!(good_rep.applied, 1);
         assert_eq!(good_rep.rejected_ops, 0);
         assert_eq!(SettingsRepo::load_preferences(&db).unwrap(), valid_prefs);
 
-        let tombstone_op = mk_op(
-            "op-prefs-clean-tombstone",
+        let far_future_op = mk_op(
+            "op-prefs-far-future",
             "dev-peer",
             "app_meta",
             APP_PREFERENCES_META_KEY,
             json!({ "deleted_at": i64::MAX - 5 }),
             i64::MAX - 5,
+        );
+        let ff_rep = SyncEngine::apply_remote_ops(&db, &[far_future_op]).unwrap();
+        assert_eq!(ff_rep.applied, 0);
+        assert_eq!(ff_rep.rejected_ops, 1);
+
+        let tombstone_ts = chrono::Utc::now().timestamp_millis() + 20_000;
+        let tombstone_op = mk_op(
+            "op-prefs-clean-tombstone",
+            "dev-peer",
+            "app_meta",
+            APP_PREFERENCES_META_KEY,
+            json!({ "deleted_at": tombstone_ts }),
+            tombstone_ts,
         );
         let tomb_rep = SyncEngine::apply_remote_ops(&db, &[tombstone_op]).unwrap();
         assert_eq!(tomb_rep.applied, 1);

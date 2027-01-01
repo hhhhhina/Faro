@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ pub struct FaroDb {
     conn: Mutex<Connection>,
     device_id: String,
     hlc_clock: AtomicI64,
+    db_path: Option<PathBuf>,
 }
 
 impl FaroDb {
@@ -43,7 +44,13 @@ impl FaroDb {
             }
         }
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        let mut db = Self::init(conn)?;
+        db.db_path = Some(path.to_path_buf());
+        Ok(db)
+    }
+
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -151,6 +158,7 @@ impl FaroDb {
             conn: Mutex::new(conn),
             device_id,
             hlc_clock: AtomicI64::new(max_hlc),
+            db_path: None,
         })
     }
 

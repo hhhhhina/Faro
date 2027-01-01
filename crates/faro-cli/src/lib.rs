@@ -77,6 +77,8 @@ fn normalize_settings_set_args(raw_args: &[String]) -> Vec<String> {
     out
 }
 
+const MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
+
 fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
     let mut lazy_local: Option<(FaroDb, CliMcpHostOps)> = None;
 
@@ -89,7 +91,7 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
 
     loop {
         line.clear();
-        let n = match reader.read_line(&mut line) {
+        let n = match io::Read::take(&mut reader, (MAX_MCP_LINE_BYTES + 1) as u64).read_line(&mut line) {
             Ok(n) => n,
             Err(err) => {
                 let _ = writeln!(io::stderr(), "faro mcp stdin read error: {err}");
@@ -98,6 +100,12 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
         };
         if n == 0 {
             break;
+        }
+        if n > MAX_MCP_LINE_BYTES {
+            let e = serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request line exceeds 16 MiB limit"}});
+            let _ = writeln!(writer, "{e}");
+            let _ = writer.flush();
+            return 1;
         }
         let cleaned = if first_line {
             first_line = false;
@@ -288,7 +296,21 @@ pub fn run_cli() {
                     }
                 }
             }
-            if let Err(err) = std::fs::write(&out_path, json_text.as_bytes()) {
+            let tmp_name = format!(
+                ".{}.{}.tmp",
+                out_path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json"),
+                format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
+            );
+            let tmp_path = out_path.with_file_name(tmp_name);
+            let write_res = (|| -> std::io::Result<()> {
+                let mut f = std::fs::File::create(&tmp_path)?;
+                f.write_all(json_text.as_bytes())?;
+                f.sync_all()?;
+                drop(f);
+                std::fs::rename(&tmp_path, &out_path)
+            })();
+            if let Err(err) = write_res {
+                let _ = std::fs::remove_file(&tmp_path);
                 write_error(
                     &format!("failed to write backup file '{}': {err}", out_path.display()),
                     cli.json,

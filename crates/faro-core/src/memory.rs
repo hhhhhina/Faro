@@ -1186,10 +1186,13 @@ fn mask_token(token: &str) -> String {
     if token.is_empty() {
         return String::new();
     }
-    if token.len() <= 10 {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= 10 {
         return "****".to_string();
     }
-    format!("{}…{}", &token[..6], &token[token.len() - 4..])
+    let prefix: String = chars[..6].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}…{suffix}")
 }
 
 fn map_memory_row(row: &Row<'_>) -> rusqlite::Result<AgentMemory> {

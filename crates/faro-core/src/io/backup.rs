@@ -568,6 +568,20 @@ pub fn import_full_backup_json(
         .map(AppPreferences::normalized)
         .transpose()?;
 
+    if mode == BackupRestoreMode::Replace {
+        if let Some(db_path) = db.db_path() {
+            let backup_dir = db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.join("backups"))
+                .unwrap_or_else(|| PathBuf::from("backups"));
+            std::fs::create_dir_all(&backup_dir)?;
+            let name = format!("faro-pre-replace-{}-{}.json", Utc::now().format("%Y%m%dT%H%M%SZ"), uuid::Uuid::now_v7());
+            let snap = export_full_backup_json(db)?;
+            write_atomic_synced(&backup_dir.join(name), snap.as_bytes())?;
+        }
+    }
+
     let now = Utc::now().timestamp_millis();
     let device_id = db.device_id().to_string();
 
@@ -1887,6 +1901,21 @@ const AUTO_BACKUP_SUFFIX: &str = ".json";
 
 /// Writes at most one full JSON snapshot per calendar day (`faro-auto-YYYY-MM-DD.json`) atomically
 /// into `backup_dir` and retains only the newest `max_keep` auto-backups (default 7).
+fn write_atomic_synced(target_path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = target_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let fname = target_path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json");
+    let tmp_path = parent.join(format!(".{fname}.{}.tmp", uuid::Uuid::now_v7()));
+    let wr = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = wr { let _ = std::fs::remove_file(&tmp_path); return Err(e.into()); }
+    if let Err(e) = std::fs::rename(&tmp_path, target_path) { let _ = std::fs::remove_file(&tmp_path); return Err(e.into()); }
+    Ok(())
+}
+
 /// Never mutates the database or emits `sync_ops`.
 pub fn run_auto_rolling_backup(
     db: &FaroDb,
@@ -1903,12 +1932,7 @@ pub fn run_auto_rolling_backup(
 
     if !target_path.exists() {
         let payload = export_full_backup_json(db)?;
-        let tmp_path = backup_dir.join(format!(".{target_name}.{}.tmp", uuid::Uuid::now_v7()));
-        std::fs::write(&tmp_path, payload.as_bytes())?;
-        if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err.into());
-        }
+        write_atomic_synced(&target_path, payload.as_bytes())?;
         written = true;
     }
 

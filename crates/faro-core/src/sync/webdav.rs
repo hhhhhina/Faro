@@ -1040,10 +1040,17 @@ fn validate_base_url(raw: &str, required: bool) -> Result<String> {
             "WebDAV base_url must use http:// or https://".into(),
         ));
     }
-    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
-        return Err(FaroError::Validation(
-            "WebDAV base_url must include a valid host".into(),
-        ));
+    let host = match parsed.host_str() {
+        Some(h) if !h.is_empty() => h,
+        _ => return Err(FaroError::Validation("WebDAV base_url must include a valid host".into())),
+    };
+    if parsed.scheme() == "http" {
+        let hl = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+        if hl != "localhost" && hl != "127.0.0.1" && hl != "::1" {
+            return Err(FaroError::Validation(
+                "WebDAV base_url must use https:// for non-local hosts (http:// is only allowed for localhost/127.0.0.1/::1)".into(),
+            ));
+        }
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(FaroError::Validation(

@@ -149,7 +149,8 @@ Conflict entries inside `conflicts` contain `existing_task_id`, `existing_title`
 ### Write Commands (Undoable)
 - `faro add <TITLE> [--start <DT>] [--end <DT>] [--all-day] [--list <NAME_OR_ID>] [--parent <TASK_ID>] [--notes <TEXT>] [--priority none|low|medium|high] [--tag <TAG>...] [--remind <SPEC>...] [--reminder-message <TEXT>] [--repeat <RULE>] [--dry-run] [--strict] --json`
 - `faro update <ID> [--title <T>] [--notes <TEXT>] [--list <NAME_OR_ID>|--clear-list] [--priority P] [--start <DT>] [--end <DT>] [--all-day|--no-all-day] [--tag <TAG>...] [--remind <SPEC>...] [--reminder-message <TEXT>|--clear-reminder-message] [--repeat <RULE>|--clear-repeat] [--dry-run] [--strict] --json`
-- `faro done <ID> [--occurrence YYYY-MM-DD] [--dry-run] [--strict] --json`
+- `faro done <ID> [--occurrence YYYY-MM-DD] [--dry-run] [--strict] --json`  
+  **Warning (recurring tasks)**: Always pass `--occurrence YYYY-MM-DD` (or `"occurrence_key": "<DATE>"` in `batch`) when completing a single instance of a recurring task/class; omit it only after explicit user confirmation to avoid completing the entire series.
 - `faro reschedule <ID> [--start <DT>] [--end <DT>] [--date <DATE>] [--dry-run] [--strict] --json`
 - `faro delete <ID> [--dry-run] [--strict] --json`
 - `faro task restore <ID> --json` — Restore a soft-deleted task from Trash.

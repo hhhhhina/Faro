@@ -282,10 +282,9 @@ fn collect_reminders_in_window(
                 let time_label = Utc
                     .timestamp_millis_opt(display_ts)
                     .single()
-                    .unwrap_or_else(Utc::now)
-                    .with_timezone(&task_zone)
-                    .format("%H:%M")
-                    .to_string();
+                    .or_else(|| Utc.timestamp_millis_opt(scheduled_fire_at_ms).single())
+                    .map(|dt| dt.with_timezone(&task_zone).format("%H:%M").to_string())
+                    .unwrap_or_else(|| "--:--".to_string());
                 let (rendered_title, rendered_body) = render_reminder_text(
                     &prefs,
                     &ReminderTemplateContext {
@@ -349,8 +348,9 @@ impl ReminderScheduler {
         }
         let zone = parse_tz(tz)?;
         let window_start = now_ms.saturating_sub(lookback_ms);
+        let start_date = ms_to_local_date(window_start, zone);
         let today = ms_to_local_date(now_ms, zone);
-        let from_date = today.pred_opt().unwrap_or(today);
+        let from_date = start_date.pred_opt().unwrap_or(start_date);
         let to_date = today.succ_opt().unwrap_or(today);
         collect_reminders_in_window(db, cal, window_start, now_ms, from_date, to_date, zone, false)
     }

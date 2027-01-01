@@ -1161,7 +1161,7 @@ fn timestamp_to_local_date(timestamp_ms: i64, task_tz: Option<&str>) -> NaiveDat
     let dt_utc = Utc
         .timestamp_millis_opt(timestamp_ms)
         .single()
-        .unwrap_or_else(Utc::now);
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH);
     let tz = task_tz
         .and_then(|s| s.parse::<Tz>().ok())
         .unwrap_or(chrono_tz::UTC);
