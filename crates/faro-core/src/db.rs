@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::error::Result;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const INIT_SQL: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_SQL: &str = include_str!("migrations/0002_indexes_and_reminders.sql");
 const MIGRATION_0003_SQL: &str = include_str!("migrations/0003_sync_engine.sql");
@@ -20,6 +20,7 @@ const MIGRATION_0005_SQL: &str = include_str!("migrations/0005_icebreaker_and_ec
 const MIGRATION_0006_SQL: &str = include_str!("migrations/0006_memory_and_brain_dump.sql");
 const MIGRATION_0007_SQL: &str = include_str!("migrations/0007_task_reminder_message.sql");
 const MIGRATION_0008_SQL: &str = include_str!("migrations/0008_ai_hub.sql");
+const MIGRATION_0009_SQL: &str = include_str!("migrations/0009_economy_scoring_and_penalty.sql");
 const BOOTSTRAP_META_SQL: &str = "
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
@@ -121,6 +122,9 @@ impl FaroDb {
             }
             if current_version < 8 {
                 tx.execute_batch(MIGRATION_0008_SQL)?;
+            }
+            if current_version < 9 {
+                tx.execute_batch(MIGRATION_0009_SQL)?;
             }
             if current_version < SCHEMA_VERSION {
                 tx.execute(
@@ -402,7 +406,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(schema_version, "8");
+        assert_eq!(schema_version, "9");
         // Re-opening runs migrations idempotently and preserves device_id
         let dev1 = db.device_id().to_string();
         assert!(uuid::Uuid::parse_str(&dev1).is_ok());
@@ -628,7 +632,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "8");
+        assert_eq!(ver, "9");
         for table in [
             "sync_field_clocks",
             "sync_paired_devices",
@@ -715,7 +719,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "8");
+        assert_eq!(ver, "9");
 
         let read_clock = |field: &str| -> (i64, String) {
             db.conn()
@@ -781,7 +785,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "8");
+        assert_eq!(ver, "9");
         let snooze_count: i64 = db
             .conn()
             .query_row(
@@ -850,7 +854,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "8");
+        assert_eq!(ver, "9");
 
         for table in ["wishes", "reward_ledger", "agent_memories", "brain_dump_queue"] {
             assert!(db.table_exists(table).unwrap(), "missing table {table}");
@@ -968,7 +972,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, "8");
+        assert_eq!(ver, "9");
         assert!(db.table_exists("ai_proposals").unwrap());
 
         let preserved: Vec<(String, String, String)> = {

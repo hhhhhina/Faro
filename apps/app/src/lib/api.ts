@@ -142,6 +142,10 @@ export interface Task {
   prep_draft_md?: string | null;
   waiting_reason?: string | null;
   reminder_message?: string | null;
+  reward_points?: number | null;
+  estimated_minutes?: number | null;
+  failed_at?: number | null;
+  completion_outcome?: string | null;
   tags: string[];
   reminders: TaskReminder[];
 }
@@ -543,6 +547,7 @@ export interface AppPreferences {
   sound_effects_enabled: boolean;
   calendar_default_mode: CalendarDefaultMode;
   calendar_show_lunar: boolean;
+  penalty_enabled?: boolean;
 }
 
 export interface DeviceReminderSettings {
@@ -1396,6 +1401,8 @@ export interface LootDropResult {
   released_from_bag: number;
   combo_count: number;
   wip_overloaded: boolean;
+  is_late?: boolean;
+  penalty_applied?: boolean;
   summary: EconomySummary;
 }
 

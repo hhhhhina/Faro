@@ -112,6 +112,7 @@ impl ResistanceLevel {
 pub enum DiagnoseAction {
     SplitSmaller,
     MoveWaiting,
+    #[serde(alias = "swap_2min")]
     SwapTwoMin,
     SendToCold,
 }
@@ -130,7 +131,7 @@ impl DiagnoseAction {
         match value.trim().to_ascii_lowercase().as_str() {
             "split_smaller" => Ok(Self::SplitSmaller),
             "move_waiting" => Ok(Self::MoveWaiting),
-            "swap_two_min" => Ok(Self::SwapTwoMin),
+            "swap_two_min" | "swap_2min" => Ok(Self::SwapTwoMin),
             "send_to_cold" => Ok(Self::SendToCold),
             _ => Err(FaroError::Validation(format!(
                 "invalid diagnose action: {value}"
@@ -350,6 +351,14 @@ pub struct Task {
     pub waiting_reason: Option<String>,
     #[serde(default)]
     pub reminder_message: Option<String>,
+    #[serde(default)]
+    pub reward_points: Option<i64>,
+    #[serde(default)]
+    pub estimated_minutes: Option<i64>,
+    #[serde(default)]
+    pub failed_at: Option<i64>,
+    #[serde(default)]
+    pub completion_outcome: Option<String>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminder>,
 }
@@ -386,6 +395,10 @@ pub struct CreateTaskInput {
     pub waiting_reason: Option<String>,
     #[serde(default)]
     pub reminder_message: Option<String>,
+    #[serde(default)]
+    pub reward_points: Option<i64>,
+    #[serde(default)]
+    pub estimated_minutes: Option<i64>,
     pub tags: Vec<String>,
     pub reminders: Vec<TaskReminderInput>,
 }
@@ -496,6 +509,30 @@ pub struct UpdateTaskInput {
         deserialize_with = "deserialize_double_option"
     )]
     pub reminder_message: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub reward_points: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub estimated_minutes: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub failed_at: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub completion_outcome: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     pub reminders: Option<Vec<TaskReminderInput>>,
 }

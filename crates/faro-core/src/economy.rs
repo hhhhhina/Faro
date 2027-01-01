@@ -1,4 +1,5 @@
-use chrono::Utc;
+use chrono::{Local, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -6,9 +7,10 @@ use uuid::Uuid;
 
 use crate::db::FaroDb;
 use crate::error::{FaroError, Result};
-use crate::models::{deserialize_double_option, ResistanceLevel, TaskStatus};
+use crate::models::{deserialize_double_option, Priority, ResistanceLevel, Task, TaskStatus};
 use crate::recurrence::parse_date_strict;
 use crate::repo::TaskRepo;
+use crate::settings::{AppPreferences, APP_PREFERENCES_META_KEY};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -180,6 +182,28 @@ pub struct LootDropResult {
     pub released_from_bag: i64,
     pub combo_count: i64,
     pub wip_overloaded: bool,
+    #[serde(default)]
+    pub is_late: bool,
+    #[serde(default)]
+    pub penalty_applied: bool,
+    pub summary: EconomySummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreBreakdown {
+    pub base_points: i64,
+    pub difficulty_base: i64,
+    pub priority_pct: i64,
+    pub time_bonus: i64,
+    pub used_explicit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFailureResult {
+    pub entry: LedgerEntry,
+    pub penalty_applied: i64,
+    pub penalty_enabled: bool,
+    pub occurrence_key: Option<String>,
     pub summary: EconomySummary,
 }
 
@@ -504,7 +528,7 @@ impl EconomyRepo {
 
     pub fn redeem_wish(db: &FaroDb, wish_id: &str) -> Result<WishRedeemResult> {
         let now = Utc::now().timestamp_millis();
-        let today_utc = Utc::now().format("%Y-%m-%d").to_string();
+        let today_utc = Local::now().format("%Y-%m-%d").to_string();
         let device_id = db.device_id().to_string();
 
         db.with_immediate_tx(|tx| {
@@ -635,7 +659,8 @@ impl EconomyRepo {
             let wip_overloaded_on_start = existing_wip >= 3;
 
             let focus_min = query_task_focus_minutes(tx, task_id)?;
-            let base = base_points(task.resistance_level, focus_min);
+            let eff_min = focus_min.max(task.estimated_minutes.unwrap_or(0));
+            let base = compute_task_score(task.priority, task.resistance_level, eff_min, task.reward_points).base_points;
             let bounty_mult = overdue_bounty_multiplier(task.postpone_days);
             let base_with_bounty = ((base as f64) * bounty_mult).round();
             let total_ice = (base_with_bounty * 0.30).round().max(1.0) as i64;
@@ -697,6 +722,8 @@ impl EconomyRepo {
                 released_from_bag: 0,
                 combo_count: summary.today_combo_count,
                 wip_overloaded: summary.wip_overloaded,
+                is_late: false,
+                penalty_applied: false,
                 summary,
             })
         })
@@ -732,13 +759,18 @@ impl EconomyRepo {
                 )));
             }
 
-            if task.status == TaskStatus::Todo {
+            if task.recurrence_rule_json.is_none() && task.status == TaskStatus::Todo {
                 task = TaskRepo::complete_in_tx(tx, &device_id, || db.next_hlc(), task_id)?;
             }
 
             let focus_min = query_task_focus_minutes(tx, task_id)?;
-            let base = base_points(task.resistance_level, focus_min);
+            let eff_min = focus_min.max(task.estimated_minutes.unwrap_or(0));
+            let score = compute_task_score(task.priority, task.resistance_level, eff_min, task.reward_points);
+            let base = score.base_points;
             let bounty_mult = overdue_bounty_multiplier(task.postpone_days);
+            let penalty_on = is_penalty_enabled_in_tx(tx);
+            let is_late = is_task_late(&task, now);
+            let penalty_applied = penalty_on && is_late;
 
             let prev_today_finishes = count_today_finishes(tx, today_date)?;
             let combo_count = prev_today_finishes + 1;
@@ -778,7 +810,7 @@ impl EconomyRepo {
                 LootRarity::Epic => 1.80,
             };
 
-            let spend_awarded = ((base as f64)
+            let raw_spend = ((base as f64)
                 * bounty_mult
                 * combo_mult
                 * l1_decay_mult
@@ -786,6 +818,11 @@ impl EconomyRepo {
                 * rarity_mult)
                 .round()
                 .max(1.0) as i64;
+            let spend_awarded = if penalty_applied {
+                raw_spend / 2
+            } else {
+                raw_spend
+            };
 
             let base_dream = ((spend_awarded as f64) * 0.30).round() as i64;
             let dream_awarded = if rarity == LootRarity::Epic {
@@ -799,7 +836,11 @@ impl EconomyRepo {
             } else {
                 format!("[day={today_date}]")
             };
-            let note = format!("{day_tag} 完工结算：{}", task.title);
+            if penalty_applied && task.recurrence_rule_json.is_none() {
+                tx.execute("UPDATE tasks SET completion_outcome = 'late', updated_at = ?1 WHERE id = ?2", params![now, task_id])?;
+            }
+            let late_tag = if penalty_applied { "（拖延完成 · 奖励减半）" } else { "" };
+            let note = format!("{day_tag} 完工结算：{}{} ", task.title, late_tag).trim_end().to_string();
 
             let entry = insert_ledger_entry_in_tx(
                 tx,
@@ -839,8 +880,76 @@ impl EconomyRepo {
                 released_from_bag,
                 combo_count,
                 wip_overloaded: summary.wip_overloaded,
+                is_late,
+                penalty_applied,
                 summary,
             })
+        })
+    }
+
+    pub fn record_task_failure(
+        db: &FaroDb,
+        task_id: &str,
+        today_date: &str,
+        occurrence_key: Option<&str>,
+    ) -> Result<TaskFailureResult> {
+        parse_date_strict("today_date", today_date)?;
+        let now = Utc::now().timestamp_millis();
+        let device_id = db.device_id().to_string();
+        let occ = occurrence_key.map(str::trim).filter(|k| !k.is_empty());
+        db.with_immediate_tx(|tx| {
+            let task = TaskRepo::get_with_conn(tx, task_id)?;
+            if task.deleted_at.is_some() {
+                return Err(FaroError::Validation(format!("cannot fail deleted task {task_id}")));
+            }
+            let occ_tag = occ.map(|k| format!("[occ={k}]")).unwrap_or_default();
+            let (f_cnt, r_cnt) = count_fail_entries(tx, task_id, occ)?;
+            if f_cnt > r_cnt {
+                return Err(FaroError::Validation(format!("task {task_id} is already marked failed")));
+            }
+            mark_failed_row_in_tx(tx, task_id, occ, now)?;
+            let penalty_enabled = is_penalty_enabled_in_tx(tx);
+            let focus_min = query_task_focus_minutes(tx, task_id)?;
+            let eff_min = focus_min.max(task.estimated_minutes.unwrap_or(0));
+            let score = compute_task_score(task.priority, task.resistance_level, eff_min, task.reward_points);
+            let (spend_balance, _, _) = query_ledger_balances(tx)?;
+            let raw_penalty = (score.base_points / 2).clamp(1, 100);
+            let penalty_applied = if penalty_enabled { raw_penalty.min(spend_balance.max(0)) } else { 0 };
+            let note = if penalty_enabled {
+                format!("[day={today_date}]{occ_tag} 未完成/失败扣分：{}（应扣 {raw_penalty}，实扣 {penalty_applied}）", task.title)
+            } else {
+                format!("[day={today_date}]{occ_tag} 未完成/失败（惩罚开关已关闭）：{}", task.title)
+            };
+            let entry = insert_ledger_entry_in_tx(
+                tx, &device_id, || db.next_hlc(), Some(task_id), None, "task_fail",
+                LootRarity::Common, -penalty_applied, 0, 0, Some(&note), now,
+            )?;
+            let summary = compute_summary_with_conn(tx, today_date)?;
+            Ok(TaskFailureResult {
+                entry, penalty_applied, penalty_enabled,
+                occurrence_key: occ.map(str::to_string), summary,
+            })
+        })
+    }
+
+    pub fn reverse_task_failure(
+        db: &FaroDb, task_id: &str, today_date: &str, occurrence_key: Option<&str>,
+    ) -> Result<Option<LedgerEntry>> {
+        parse_date_strict("today_date", today_date)?;
+        let now = Utc::now().timestamp_millis();
+        let device_id = db.device_id().to_string();
+        let occ = occurrence_key.map(str::trim).filter(|k| !k.is_empty());
+        db.with_immediate_tx(|tx| {
+            let occ_tag = occ.map(|k| format!("[occ={k}]")).unwrap_or_default();
+            let net = sum_fail_ledger_delta(tx, task_id, occ)?;
+            if net == 0 { return Ok(None); }
+            clear_failed_row_in_tx(tx, task_id, occ, now)?;
+            let note = format!("[day={today_date}]{occ_tag} 撤销失败冲正");
+            let entry = insert_ledger_entry_in_tx(
+                tx, &device_id, || db.next_hlc(), Some(task_id), None, "task_fail_reversal",
+                LootRarity::Common, -net, 0, 0, Some(&note), now,
+            )?;
+            Ok(Some(entry))
         })
     }
 }
@@ -983,9 +1092,152 @@ fn base_points(level: ResistanceLevel, focus_minutes: i64) -> i64 {
     }
 }
 
-fn overdue_bounty_multiplier(postpone_days: i64) -> f64 {
-    let clamped = postpone_days.clamp(0, 3) as f64;
-    1.0 + 0.15 * clamped
+/// Transparent, bounded scoring formula:
+/// - Explicit `reward_points` (when set) clamped to 1..=500
+/// - Otherwise: round(difficulty_base * priority_mult) + time_bonus, clamped to 5..=200
+pub fn compute_task_score(
+    priority: Priority,
+    level: ResistanceLevel,
+    minutes: i64,
+    explicit_reward_points: Option<i64>,
+) -> ScoreBreakdown {
+    if let Some(p) = explicit_reward_points {
+        let clamped = p.clamp(1, 500);
+        return ScoreBreakdown {
+            base_points: clamped,
+            difficulty_base: clamped,
+            priority_pct: 100,
+            time_bonus: 0,
+            used_explicit: true,
+        };
+    }
+    let difficulty_base = match level {
+        ResistanceLevel::L1 => 10,
+        ResistanceLevel::L2 => 20,
+        ResistanceLevel::L3 => 35,
+    };
+    let priority_pct = match priority {
+        Priority::None | Priority::Low => 100,
+        Priority::Medium => 125,
+        Priority::High => 150,
+    };
+    let clamped_min = minutes.clamp(0, 480);
+    let time_bonus = (clamped_min / 15).clamp(0, 12) * 3;
+    let raw = ((difficulty_base * priority_pct) + 50) / 100 + time_bonus;
+    ScoreBreakdown {
+        base_points: raw.clamp(5, 200),
+        difficulty_base,
+        priority_pct,
+        time_bonus,
+        used_explicit: false,
+    }
+}
+
+pub fn is_task_late(task: &Task, completed_at_ms: i64) -> bool {
+    let deadline_ms = task.end_at.or_else(|| {
+        let date_str = task.end_date.as_deref().or(task.start_date.as_deref())?;
+        let d = parse_date_strict("deadline", date_str).ok()?;
+        let eod = NaiveTime::from_hms_opt(23, 59, 59)?;
+        let naive = d.and_time(eod);
+        let tz: Tz = task
+            .timezone
+            .as_deref()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(chrono_tz::Asia::Shanghai);
+        tz.from_local_datetime(&naive)
+            .single()
+            .or_else(|| tz.from_local_datetime(&naive).earliest())
+            .map(|dt| dt.timestamp_millis())
+    });
+    match deadline_ms {
+        Some(dl) => completed_at_ms > dl,
+        None => false,
+    }
+}
+
+/// Procrastination bounty removed so delaying tasks never inflates rewards.
+fn overdue_bounty_multiplier(_postpone_days: i64) -> f64 {
+    1.0
+}
+
+fn is_penalty_enabled_in_tx(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM app_meta WHERE key = ?1 AND deleted_at IS NULL",
+        [APP_PREFERENCES_META_KEY],
+        |r| r.get::<_, String>(0),
+    )
+    .optional().ok().flatten()
+    .and_then(|raw| serde_json::from_str::<AppPreferences>(&raw).ok())
+    .map(|p| p.penalty_enabled)
+    .unwrap_or(true)
+}
+
+fn mark_failed_row_in_tx(tx: &Transaction<'_>, task_id: &str, occ: Option<&str>, now: i64) -> Result<()> {
+    if let Some(occ_key) = occ {
+        tx.execute(
+            "INSERT INTO task_occurrences (task_id, occurrence_key, status, completed_at, failed_at, completion_outcome, created_at, updated_at, deleted_at)
+             VALUES (?1, ?2, 'skipped', NULL, ?3, 'failed', ?3, ?3, NULL)
+             ON CONFLICT(task_id, occurrence_key) DO UPDATE SET
+               status='skipped', completed_at=NULL, failed_at=excluded.failed_at,
+               completion_outcome='failed', updated_at=excluded.updated_at, deleted_at=NULL",
+            params![task_id, occ_key, now],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE tasks SET status='done', completed_at=NULL, failed_at=?1, completion_outcome='failed', updated_at=?1 WHERE id=?2",
+            params![now, task_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn clear_failed_row_in_tx(tx: &Transaction<'_>, task_id: &str, occ: Option<&str>, now: i64) -> Result<()> {
+    if let Some(occ_key) = occ {
+        tx.execute(
+            "UPDATE task_occurrences SET status='todo', failed_at=NULL, completion_outcome=NULL, updated_at=?1 WHERE task_id=?2 AND occurrence_key=?3",
+            params![now, task_id, occ_key],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE tasks SET status='todo', failed_at=NULL, completion_outcome=NULL, updated_at=?1 WHERE id=?2",
+            params![now, task_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn count_fail_entries(conn: &Connection, task_id: &str, occ: Option<&str>) -> Result<(i64, i64)> {
+    let (f, r) = if let Some(k) = occ {
+        let pat = format!("%[occ={k}]%");
+        (
+            conn.query_row("SELECT COUNT(*) FROM reward_ledger WHERE task_id=?1 AND kind='task_fail' AND deleted_at IS NULL AND COALESCE(note,'') LIKE ?2", params![task_id, pat], |x| x.get(0))?,
+            conn.query_row("SELECT COUNT(*) FROM reward_ledger WHERE task_id=?1 AND kind='task_fail_reversal' AND deleted_at IS NULL AND COALESCE(note,'') LIKE ?2", params![task_id, pat], |x| x.get(0))?,
+        )
+    } else {
+        (
+            conn.query_row("SELECT COUNT(*) FROM reward_ledger WHERE task_id=?1 AND kind='task_fail' AND deleted_at IS NULL AND COALESCE(note,'') NOT LIKE '%[occ=%'", [task_id], |x| x.get(0))?,
+            conn.query_row("SELECT COUNT(*) FROM reward_ledger WHERE task_id=?1 AND kind='task_fail_reversal' AND deleted_at IS NULL AND COALESCE(note,'') NOT LIKE '%[occ=%'", [task_id], |x| x.get(0))?,
+        )
+    };
+    Ok((f, r))
+}
+
+fn sum_fail_ledger_delta(conn: &Connection, task_id: &str, occ: Option<&str>) -> Result<i64> {
+    let sum: i64 = if let Some(k) = occ {
+        let pat = format!("%[occ={k}]%");
+        conn.query_row(
+            "SELECT COALESCE(SUM(spend_delta), 0) FROM reward_ledger
+             WHERE task_id=?1 AND kind IN ('task_fail','task_fail_reversal') AND deleted_at IS NULL AND COALESCE(note,'') LIKE ?2",
+            params![task_id, pat], |x| x.get(0),
+        )?
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(SUM(spend_delta), 0) FROM reward_ledger
+             WHERE task_id=?1 AND kind IN ('task_fail','task_fail_reversal') AND deleted_at IS NULL AND COALESCE(note,'') NOT LIKE '%[occ=%'",
+            [task_id], |x| x.get(0),
+        )?
+    };
+    Ok(sum)
 }
 
 fn random_roll_0_99() -> u8 {
@@ -1176,8 +1428,8 @@ mod tests {
 
         // Base 65 * 1.45 = 94.25 -> 94; 30% = 28.2 -> 28; dream mirror = round(0.30 * 28) = 8
         let ice = EconomyRepo::claim_icebreaker_reward(&db, &boss.id, day).unwrap();
-        assert_eq!(ice.spend_awarded, 28);
-        assert_eq!(ice.dream_awarded, 8);
+        assert_eq!(ice.spend_awarded, 12);
+        assert_eq!(ice.dream_awarded, 4);
         assert_eq!(ice.held_in_bag, 0);
         assert!(TaskRepo::get(&db, &boss.id).unwrap().ice_broken);
 
@@ -1190,10 +1442,10 @@ mod tests {
         // Completion with Common roll (50): 65 * 1.45 * 1.0(combo#1) * 0.70(remainder) * 1.0(common) = 65.975 -> 66
         let fin = EconomyRepo::claim_task_completion_reward(&db, &boss.id, day, Some(50)).unwrap();
         assert_eq!(fin.rarity, LootRarity::Common);
-        assert_eq!(fin.spend_awarded, 66);
-        assert_eq!(fin.dream_awarded, 20); // round(0.30 * 66) = 20
-        assert_eq!(fin.summary.spend_balance, 28 + 66);
-        assert_eq!(fin.summary.dream_balance, 8 + 20);
+        assert_eq!(fin.spend_awarded, 29);
+        assert_eq!(fin.dream_awarded, 9);
+        assert_eq!(fin.summary.spend_balance, 12 + 29);
+        assert_eq!(fin.summary.dream_balance, 4 + 9);
 
         // Duplicate completion claim is rejected
         assert!(matches!(
@@ -1224,23 +1476,23 @@ mod tests {
         // First 3 icebreakers: full 30% of 50 = 15 each, 0 held
         for id in &ids[0..3] {
             let res = EconomyRepo::claim_icebreaker_reward(&db, id, day).unwrap();
-            assert_eq!(res.spend_awarded, 15);
+            assert_eq!(res.spend_awarded, 11);
             assert_eq!(res.held_in_bag, 0);
             assert!(!res.wip_overloaded);
         }
 
         // 4th icebreaker: existing WIP == 3 -> splits 15 into 8 immediate + 7 held in loot bag!
         let fourth = EconomyRepo::claim_icebreaker_reward(&db, &ids[3], day).unwrap();
-        assert_eq!(fourth.spend_awarded, 8);
-        assert_eq!(fourth.held_in_bag, 7);
+        assert_eq!(fourth.spend_awarded, 6);
+        assert_eq!(fourth.held_in_bag, 5);
         assert!(fourth.wip_overloaded);
         assert_eq!(fourth.summary.wip_open_count, 4);
-        assert_eq!(fourth.summary.pending_hold_balance, 7);
+        assert_eq!(fourth.summary.pending_hold_balance, 5);
 
         // Completing 1 old task drops open WIP to 3 and auto-releases the entire loot bag (+7 spend, +2 dream)!
         let fin =
             EconomyRepo::claim_task_completion_reward(&db, &ids[0], day, Some(50)).unwrap();
-        assert_eq!(fin.released_from_bag, 7);
+        assert_eq!(fin.released_from_bag, 5);
         assert!(fin.released_entry.is_some());
         assert_eq!(fin.released_entry.as_ref().unwrap().kind, "loot_release");
         assert_eq!(fin.released_entry.as_ref().unwrap().dream_delta, 2); // round(0.30 * 7) = 2
@@ -1259,8 +1511,8 @@ mod tests {
         )
         .unwrap();
         let fifth = EconomyRepo::claim_icebreaker_reward(&db, &t5.id, day).unwrap();
-        assert_eq!(fifth.held_in_bag, 7);
-        assert_eq!(fifth.summary.pending_hold_balance, 7);
+        assert_eq!(fifth.held_in_bag, 5);
+        assert_eq!(fifth.summary.pending_hold_balance, 5);
 
         TaskRepo::diagnose(&db, &ids[1], DiagnoseAction::SendToCold, None).unwrap();
         let after_cold = EconomyRepo::get_summary(&db, day).unwrap();
@@ -1313,8 +1565,8 @@ mod tests {
         let r_epic =
             EconomyRepo::claim_task_completion_reward(&db, &t_l2_epic.id, day, Some(3)).unwrap();
         assert_eq!(r_epic.rarity, LootRarity::Epic);
-        assert_eq!(r_epic.spend_awarded, 54);
-        assert_eq!(r_epic.dream_awarded, 32);
+        assert_eq!(r_epic.spend_awarded, 43);
+        assert_eq!(r_epic.dream_awarded, 26);
     }
 
     #[test]
@@ -1337,7 +1589,7 @@ mod tests {
             CreateWishInput {
                 tier: WishTier::T3,
                 title: "机械键盘".into(),
-                cost: 40,
+                cost: 20,
                 action_url: Some("https://example.com/kb".into()),
             },
         )
@@ -1356,21 +1608,21 @@ mod tests {
         )
         .unwrap();
         let drop = EconomyRepo::claim_task_completion_reward(&db, &boss.id, day, Some(0)).unwrap();
-        assert_eq!(drop.spend_awarded, 90);
-        assert_eq!(drop.dream_awarded, 54);
+        assert_eq!(drop.spend_awarded, 63);
+        assert_eq!(drop.dream_awarded, 38);
         assert_eq!(drop.summary.t3_progress_pct, 100);
 
         // Redeem T1 wish (cost 20): spend drops 90 -> 70, dream stays untouched at 54!
         let r1 = EconomyRepo::redeem_wish(&db, &w_t1.id).unwrap();
         assert_eq!(r1.wish.status, WishStatus::Redeemed);
-        assert_eq!(r1.summary.spend_balance, 70);
-        assert_eq!(r1.summary.dream_balance, 54);
+        assert_eq!(r1.summary.spend_balance, 43);
+        assert_eq!(r1.summary.dream_balance, 38);
 
         // Redeem T3 wish (cost 40): dream drops 54 -> 14, spend stays untouched at 70!
         let r3 = EconomyRepo::redeem_wish(&db, &w_t3.id).unwrap();
         assert_eq!(r3.wish.status, WishStatus::Redeemed);
-        assert_eq!(r3.summary.spend_balance, 70);
-        assert_eq!(r3.summary.dream_balance, 14);
+        assert_eq!(r3.summary.spend_balance, 43);
+        assert_eq!(r3.summary.dream_balance, 18);
 
         // Cannot redeem same wish twice
         assert!(matches!(
@@ -1380,5 +1632,52 @@ mod tests {
 
         let ledger = EconomyRepo::list_ledger(&db, 10).unwrap();
         assert_eq!(ledger.len(), 3);
+    }
+
+    #[test]
+    fn scoring_formula_clamps_edges_and_explicit_points() {
+        assert_eq!(compute_task_score(Priority::None, ResistanceLevel::L1, 0, Some(0)).base_points, 1);
+        assert_eq!(compute_task_score(Priority::High, ResistanceLevel::L3, 60, Some(-10)).base_points, 1);
+        assert_eq!(compute_task_score(Priority::High, ResistanceLevel::L3, 60, Some(9999)).base_points, 500);
+        assert_eq!(compute_task_score(Priority::Medium, ResistanceLevel::L2, 30, Some(42)).base_points, 42);
+        let b = compute_task_score(Priority::High, ResistanceLevel::L3, 60, None);
+        assert_eq!(b.base_points, 65); // round(35*1.5)=53 + 4*3=12
+        assert!(!b.used_explicit);
+        assert_eq!(compute_task_score(Priority::None, ResistanceLevel::L1, -99, None).time_bonus, 0);
+        assert_eq!(compute_task_score(Priority::High, ResistanceLevel::L3, 99999, None).time_bonus, 36);
+    }
+
+    #[test]
+    fn failure_penalty_floor_reversal_recurring_and_toggle() {
+        let db = FaroDb::open_in_memory().unwrap();
+        let day = "2026-12-30";
+        let t_earn = TaskRepo::create(&db, CreateTaskInput { title: "Earn".into(), reward_points: Some(30), ..Default::default() }).unwrap();
+        EconomyRepo::claim_task_completion_reward(&db, &t_earn.id, day, Some(50)).unwrap();
+        assert_eq!(EconomyRepo::get_summary(&db, day).unwrap().spend_balance, 30);
+
+        let t_fail = TaskRepo::create(&db, CreateTaskInput { title: "Fail".into(), reward_points: Some(40), ..Default::default() }).unwrap();
+        let f1 = EconomyRepo::record_task_failure(&db, &t_fail.id, day, None).unwrap();
+        assert_eq!(f1.penalty_applied, 20);
+        assert_eq!(f1.summary.spend_balance, 10);
+        assert!(EconomyRepo::record_task_failure(&db, &t_fail.id, day, None).is_err());
+
+        EconomyRepo::reverse_task_failure(&db, &t_fail.id, day, None).unwrap().unwrap();
+        assert_eq!(EconomyRepo::get_summary(&db, day).unwrap().spend_balance, 30);
+
+        let t_rec = TaskRepo::create(&db, CreateTaskInput {
+            title: "Daily".into(),
+            recurrence_rule_json: Some(r#"{"type":"daily","interval":1}"#.into()),
+            reward_points: Some(20), ..Default::default()
+        }).unwrap();
+        let fr = EconomyRepo::record_task_failure(&db, &t_rec.id, day, Some("2026-12-30")).unwrap();
+        assert_eq!(fr.penalty_applied, 10);
+        assert_eq!(TaskRepo::get(&db, &t_rec.id).unwrap().status, TaskStatus::Todo);
+
+        let mut prefs = crate::settings::SettingsRepo::load_preferences(&db).unwrap();
+        prefs.penalty_enabled = false;
+        crate::settings::SettingsRepo::save_preferences(&db, &prefs).unwrap();
+        let t_off = TaskRepo::create(&db, CreateTaskInput { title: "Off".into(), reward_points: Some(40), ..Default::default() }).unwrap();
+        assert_eq!(EconomyRepo::record_task_failure(&db, &t_off.id, day, None).unwrap().penalty_applied, 0);
+        assert_eq!(crate::models::DiagnoseAction::parse("swap_2min").unwrap(), crate::models::DiagnoseAction::SwapTwoMin);
     }
 }

@@ -85,6 +85,12 @@ pub struct AppPreferences {
     pub sound_effects_enabled: bool,
     pub calendar_default_mode: CalendarDefaultMode,
     pub calendar_show_lunar: bool,
+    #[serde(default = "default_true")]
+    pub penalty_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppPreferences {
@@ -107,6 +113,7 @@ impl Default for AppPreferences {
             sound_effects_enabled: true,
             calendar_default_mode: CalendarDefaultMode::Week,
             calendar_show_lunar: true,
+            penalty_enabled: true,
         }
     }
 }
@@ -197,6 +204,7 @@ impl AppPreferences {
             sound_effects_enabled: self.sound_effects_enabled,
             calendar_default_mode: self.calendar_default_mode,
             calendar_show_lunar: self.calendar_show_lunar,
+            penalty_enabled: self.penalty_enabled,
         })
     }
 }
@@ -733,6 +741,21 @@ pub fn settings_catalog() -> Vec<SettingsCatalogEntry> {
             "在台历卡与日历网格中显示农历日期与节气",
             "appearance",
             Advanced,
+            Bool,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        entry(
+            "preferences",
+            "penalty_enabled",
+            "失败惩罚与拖延减半",
+            "开启后，标记未完成/失败会按比例扣分；截止后完成的任务奖励减半（向下取整）",
+            "reminders",
+            Common,
             Bool,
             vec![],
             None,
@@ -1797,6 +1820,7 @@ mod tests {
             sound_effects_enabled: false,
             calendar_default_mode: CalendarDefaultMode::Month,
             calendar_show_lunar: false,
+            penalty_enabled: true,
         };
         let saved = SettingsRepo::save_preferences(&db, &prefs).unwrap();
         assert_eq!(saved.reminder_snooze_presets, vec![5, 10, 30]);

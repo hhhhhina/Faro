@@ -81,7 +81,7 @@ const DIAGNOSE_CHOICES: ReadonlyArray<{
 }> = [
   { action: "split_smaller", label: "拆成小步", hint: "切出最小第 1 步子任务" },
   { action: "move_waiting", label: "移等待区", hint: "标记等待条件并清除延期" },
-  { action: "swap_2min", label: "换 2 分钟机械步", hint: "替换为无脑启动微动作" },
+  { action: "swap_two_min", label: "换 2 分钟机械步", hint: "替换为无脑启动微动作" },
   { action: "send_to_cold", label: "进冷宫", hint: "零扣分暂存，轻装上阵" },
 ];
 
@@ -175,7 +175,52 @@ function TaskDiagnosePill({
   );
 }
 
-function buildTaskTree(tasks: Task[]): TaskTreeNode[] {
+export type TaskSortMode = "time" | "priority";
+
+const SORT_MODE_STORAGE_KEY = "faro.taskSortMode";
+
+const PRIORITY_RANK: Record<Task["priority"], number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+  none: 0,
+};
+
+export function readStoredTaskSortMode(): TaskSortMode {
+  try {
+    const raw = window.localStorage.getItem(SORT_MODE_STORAGE_KEY);
+    return raw === "priority" ? "priority" : "time";
+  } catch {
+    return "time";
+  }
+}
+
+export function getTaskSortTimestamp(task: Task): number | null {
+  if (task.end_at !== null) return task.end_at;
+  if (task.start_at !== null) return task.start_at;
+  const dateStr = task.end_date ?? task.start_date;
+  if (!dateStr) return null;
+  const parsed = Date.parse(`${dateStr}T23:59:59Z`);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+export function compareTasksByMode(a: Task, b: Task, mode: TaskSortMode): number {
+  const ta = getTaskSortTimestamp(a);
+  const tb = getTaskSortTimestamp(b);
+  const timeCmp =
+    ta === null && tb === null ? 0 : ta === null ? 1 : tb === null ? -1 : ta - tb;
+  const prioCmp = PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority];
+  if (mode === "priority") {
+    if (prioCmp !== 0) return prioCmp;
+    if (timeCmp !== 0) return timeCmp;
+  } else {
+    if (timeCmp !== 0) return timeCmp;
+    if (prioCmp !== 0) return prioCmp;
+  }
+  return a.sort_order - b.sort_order || a.created_at - b.created_at;
+}
+
+function buildTaskTree(tasks: Task[], sortMode: TaskSortMode = "time"): TaskTreeNode[] {
   const byId = new Map<string, TaskTreeNode>();
   for (const task of tasks) {
     byId.set(task.id, { task, children: [] });
@@ -193,11 +238,7 @@ function buildTaskTree(tasks: Task[]): TaskTreeNode[] {
   }
 
   const sortNodes = (nodes: TaskTreeNode[]) => {
-    nodes.sort(
-      (a, b) =>
-        a.task.sort_order - b.task.sort_order ||
-        a.task.created_at - b.task.created_at,
-    );
+    nodes.sort((a, b) => compareTasksByMode(a.task, b.task, sortMode));
     for (const node of nodes) {
       if (node.children.length > 0) {
         sortNodes(node.children);
@@ -208,7 +249,7 @@ function buildTaskTree(tasks: Task[]): TaskTreeNode[] {
   return roots;
 }
 
-function formatDueBadge(task: Task): string | null {
+function formatDueBadge(task: Task, fallbackTz?: string): string | null {
   if (task.start_date && task.end_date && task.end_date !== task.start_date) {
     return `${task.start_date} ~ ${task.end_date}`;
   }
@@ -219,13 +260,22 @@ function formatDueBadge(task: Task): string | null {
     return `截止 ${task.end_date}`;
   }
   if (task.start_at !== null) {
-    const dt = new Date(task.start_at);
-    const yyyy = dt.getFullYear();
-    const mm = String(dt.getMonth() + 1).padStart(2, "0");
-    const dd = String(dt.getDate()).padStart(2, "0");
-    const hh = String(dt.getHours()).padStart(2, "0");
-    const min = String(dt.getMinutes()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+    const tz = task.timezone || fallbackTz || undefined;
+    try {
+      const parts = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date(task.start_at));
+      return parts.replace(",", "");
+    } catch {
+      const dt = new Date(task.start_at);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")} ${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+    }
   }
   return null;
 }
@@ -290,6 +340,15 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
   const inlineSubtaskSubmittingRef = useRef(false);
   const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
   const [wishPillShimmering, setWishPillShimmering] = useState(false);
+  const [sortMode, setSortMode] = useState<TaskSortMode>(readStoredTaskSortMode);
+  const handleSortModeChange = useCallback((next: TaskSortMode) => {
+    setSortMode(next);
+    try {
+      window.localStorage.setItem(SORT_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   const closeFilterPopover = useCallback(() => {
     setFilterPopover(null);
@@ -350,7 +409,7 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
     }
   }, [scope, lists, todayDate]);
 
-  const tree = useMemo(() => buildTaskTree(tasks), [tasks]);
+  const tree = useMemo(() => buildTaskTree(tasks, sortMode), [tasks, sortMode]);
   const groupedTree = useMemo(() => {
     const overdueNodes: TaskTreeNode[] = [];
     const primaryNodes: TaskTreeNode[] = [];
@@ -452,7 +511,7 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
     const isCollapsed = Boolean(collapsedIds[task.id]);
     const isSelected = selectedTaskId === task.id;
     const isComposerOpen = activeSubtaskParentId === task.id;
-    const dueBadge = formatDueBadge(task);
+    const dueBadge = formatDueBadge(task, timezone);
     const dueAnchor = task.end_date ?? task.start_date;
     const isOverdue =
       task.status === "todo" &&
@@ -841,6 +900,35 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
             )}
           </div>
 
+          <div
+            role="group"
+            aria-label="排序方式"
+            className="inline-flex items-center rounded-full p-0.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-hover)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            {(["time", "priority"] as const).map((m) => {
+              const active = sortMode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSortModeChange(m)}
+                  className="faro-transition rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: active ? "var(--bg-surface)" : "transparent",
+                    color: active ? "var(--accent)" : "var(--text-secondary)",
+                    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                  }}
+                >
+                  {m === "time" ? "时间" : "优先级"}
+                </button>
+              );
+            })}
+          </div>
           <div
             role="tablist"
             aria-label="任务范围切换"

@@ -94,6 +94,10 @@ mod tests {
             prep_draft_md: None,
             waiting_reason: None,
             reminder_message: None,
+            reward_points: None,
+            estimated_minutes: None,
+            failed_at: None,
+            completion_outcome: None,
             tags: Vec::new(),
             reminders: Vec::new(),
         }

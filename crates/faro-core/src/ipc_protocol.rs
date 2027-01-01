@@ -2600,7 +2600,9 @@ mod tests {
         assert_eq!(diag.exit_code, 0);
         assert!(diag.mutated);
 
-        // Award points so WishRedeem can succeed
+        let mut p = crate::settings::SettingsRepo::load_preferences(&db).unwrap();
+        p.penalty_enabled = false;
+        crate::settings::SettingsRepo::save_preferences(&db, &p).unwrap();
         EconomyRepo::claim_task_completion_reward(&db, &t.id, "2026-12-30", Some(50)).unwrap();
 
         let w_create = execute_ipc_command(

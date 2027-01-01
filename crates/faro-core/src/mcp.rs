@@ -2392,6 +2392,10 @@ fn parse_update_task_args(args: &Value) -> Result<(&str, UpdateTaskInput)> {
         prep_draft_md: parse_double_opt_str(obj, "prep_draft_md")?,
         waiting_reason: parse_double_opt_str(obj, "waiting_reason")?,
         reminder_message: parse_double_opt_str(obj, "reminder_message")?,
+        reward_points: parse_double_opt_i64(obj, "reward_points")?,
+        estimated_minutes: parse_double_opt_i64(obj, "estimated_minutes")?,
+        failed_at: parse_double_opt_i64(obj, "failed_at")?,
+        completion_outcome: parse_double_opt_str(obj, "completion_outcome")?,
         tags,
         reminders,
     };
@@ -3599,14 +3603,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(completed["result"]["isError"], false);
-        assert!(completed["result"]["structuredContent"]["reward"]["spend_awarded"].as_i64().unwrap() >= 50);
+        assert!(completed["result"]["structuredContent"]["reward"]["spend_awarded"].as_i64().unwrap() >= 15);
 
         let wish = EconomyRepo::create_wish(
             &db,
             CreateWishInput {
                 tier: WishTier::T1,
                 title: "气泡水".into(),
-                cost: 20,
+                cost: 15,
                 action_url: None,
             },
         )

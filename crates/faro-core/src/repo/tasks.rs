@@ -75,14 +75,16 @@ impl TaskRepo {
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
                 completed_at, created_at, updated_at, deleted_at,
                 resistance_level, postpone_days, ice_broken, ice_broken_at,
-                micro_step_0, prep_draft_md, waiting_reason, reminder_message
+                micro_step_0, prep_draft_md, waiting_reason, reminder_message,
+                reward_points, estimated_minutes, failed_at, completion_outcome
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, 'todo', ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 NULL, ?18, ?18, NULL,
                 ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25, ?26
+                ?23, ?24, ?25, ?26,
+                ?27, ?28, NULL, NULL
             )",
             params![
                 id,
@@ -111,6 +113,8 @@ impl TaskRepo {
                 input.prep_draft_md,
                 input.waiting_reason,
                 reminder_message,
+                input.reward_points.map(|v| v.clamp(1, 500)),
+                input.estimated_minutes.map(|v| v.clamp(0, 480)),
             ],
         )?;
 
@@ -145,6 +149,10 @@ impl TaskRepo {
             "prep_draft_md": input.prep_draft_md,
             "waiting_reason": input.waiting_reason,
             "reminder_message": reminder_message,
+            "reward_points": input.reward_points.map(|v| v.clamp(1, 500)),
+            "estimated_minutes": input.estimated_minutes.map(|v| v.clamp(0, 480)),
+            "failed_at": serde_json::Value::Null,
+            "completion_outcome": serde_json::Value::Null,
         })
         .to_string();
         FaroDb::record_sync_op(tx, device_id, hlc, "task", &id, &patch)?;
@@ -199,6 +207,10 @@ impl TaskRepo {
             prep_draft_md: input.prep_draft_md,
             waiting_reason: input.waiting_reason,
             reminder_message,
+            reward_points: input.reward_points.map(|v| v.clamp(1, 500)),
+            estimated_minutes: input.estimated_minutes.map(|v| v.clamp(0, 480)),
+            failed_at: None,
+            completion_outcome: None,
             tags,
             reminders,
         })
@@ -389,6 +401,24 @@ impl TaskRepo {
             patch.insert("reminder_message".into(), json!(normalized_msg));
             task.reminder_message = normalized_msg;
         }
+        if let Some(rp_opt) = input.reward_points {
+            let n = rp_opt.map(|v| v.clamp(1, 500));
+            patch.insert("reward_points".into(), json!(n));
+            task.reward_points = n;
+        }
+        if let Some(em_opt) = input.estimated_minutes {
+            let n = em_opt.map(|v| v.clamp(0, 480));
+            patch.insert("estimated_minutes".into(), json!(n));
+            task.estimated_minutes = n;
+        }
+        if let Some(fa_opt) = input.failed_at {
+            patch.insert("failed_at".into(), json!(fa_opt));
+            task.failed_at = fa_opt;
+        }
+        if let Some(co_opt) = input.completion_outcome {
+            patch.insert("completion_outcome".into(), json!(co_opt));
+            task.completion_outcome = co_opt;
+        }
 
         let normalized_tags = input.tags.as_deref().map(normalize_tags).transpose()?;
         if let Some(new_reminders) = input.reminders.as_deref() {
@@ -431,8 +461,12 @@ impl TaskRepo {
                     prep_draft_md = ?22,
                     waiting_reason = ?23,
                     reminder_message = ?24,
-                    updated_at = ?25
-                 WHERE id = ?26",
+                    reward_points = ?25,
+                    estimated_minutes = ?26,
+                    failed_at = ?27,
+                    completion_outcome = ?28,
+                    updated_at = ?29
+                 WHERE id = ?30",
                 params![
                     task.parent_task_id,
                     task.root_task_id,
@@ -458,6 +492,10 @@ impl TaskRepo {
                     task.prep_draft_md,
                     task.waiting_reason,
                     task.reminder_message,
+                    task.reward_points,
+                    task.estimated_minutes,
+                    task.failed_at,
+                    task.completion_outcome,
                     now,
                     id,
                 ],
@@ -660,7 +698,7 @@ impl TaskRepo {
                 t.start_at, t.end_at, t.timezone, t.recurrence_rule_json, t.sort_order,
                 t.completed_at, t.created_at, t.updated_at, t.deleted_at,
                 t.resistance_level, t.postpone_days, t.ice_broken, t.ice_broken_at,
-                t.micro_step_0, t.prep_draft_md, t.waiting_reason, t.reminder_message
+                t.micro_step_0, t.prep_draft_md, t.waiting_reason, t.reminder_message, t.reward_points, t.estimated_minutes, t.failed_at, t.completion_outcome
              FROM tasks t
              {where_sql}
              ORDER BY
@@ -755,14 +793,18 @@ impl TaskRepo {
             let hlc = alloc_hlc();
             task.status = TaskStatus::Done;
             task.completed_at = Some(now);
+            task.failed_at = None;
+            task.completion_outcome = Some("on_time".to_string());
             task.updated_at = now;
             tx.execute(
-                "UPDATE tasks SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2",
+                "UPDATE tasks SET status = 'done', completed_at = ?1, failed_at = NULL, completion_outcome = 'on_time', updated_at = ?1 WHERE id = ?2",
                 params![now, id],
             )?;
             let patch = json!({
                 "status": TaskStatus::Done.as_str(),
                 "completed_at": now,
+                "failed_at": serde_json::Value::Null,
+                "completion_outcome": "on_time",
                 "updated_at": now,
             })
             .to_string();
@@ -794,14 +836,18 @@ impl TaskRepo {
             let hlc = alloc_hlc();
             task.status = TaskStatus::Todo;
             task.completed_at = None;
+            task.failed_at = None;
+            task.completion_outcome = None;
             task.updated_at = now;
             tx.execute(
-                "UPDATE tasks SET status = 'todo', completed_at = NULL, updated_at = ?1 WHERE id = ?2",
+                "UPDATE tasks SET status = 'todo', completed_at = NULL, failed_at = NULL, completion_outcome = NULL, updated_at = ?1 WHERE id = ?2",
                 params![now, id],
             )?;
             let patch = json!({
                 "status": TaskStatus::Todo.as_str(),
                 "completed_at": serde_json::Value::Null,
+                "failed_at": serde_json::Value::Null,
+                "completion_outcome": serde_json::Value::Null,
                 "updated_at": now,
             })
             .to_string();
@@ -1293,7 +1339,7 @@ fn fetch_task_row(conn: &Connection, id: &str) -> Result<Task> {
                 start_at, end_at, timezone, recurrence_rule_json, sort_order,
                 completed_at, created_at, updated_at, deleted_at,
                 resistance_level, postpone_days, ice_broken, ice_broken_at,
-                micro_step_0, prep_draft_md, waiting_reason, reminder_message
+                micro_step_0, prep_draft_md, waiting_reason, reminder_message, reward_points, estimated_minutes, failed_at, completion_outcome
              FROM tasks
              WHERE id = ?1",
             [id],
@@ -1343,6 +1389,10 @@ fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Result<Task>> {
             prep_draft_md: row.get(27)?,
             waiting_reason: row.get(28)?,
             reminder_message: row.get(29)?,
+            reward_points: row.get(30)?,
+            estimated_minutes: row.get(31)?,
+            failed_at: row.get(32)?,
+            completion_outcome: row.get(33)?,
             tags: Vec::new(),
             reminders: Vec::new(),
         })
