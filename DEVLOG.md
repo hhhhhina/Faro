@@ -16,6 +16,27 @@
 
 ---
 
+## [Unreleased] — 2027-01-01（`2d42fbe` → `568fda1`）
+
+### 新增
+- **任务列表排序切换（`987d0d5`）**：`TaskListView` 新增 `时间` / `优先级` 排序切换（持久化到 `localStorage`，无截止日期排后，同优先级按时间稳定排序）。
+- **透明评分与任务失败/拖延惩罚机制（`987d0d5` / `75357e0` / `d3ca805` / `568fda1`）**：
+  - 新增 Migration `0009_economy_scoring_and_penalty.sql`（`schema_version = 9`），为 `tasks` 增补 `reward_points`、`estimated_minutes`、`failed_at`、`completion_outcome`，为 `task_occurrences` 增补 `failed_at`、`completion_outcome`。
+  - 重构 `economy.rs` 评分公式（`compute_task_score` / `ScoreBreakdown`），移除逾期加分激励；实现拖延完成奖励减半（向下取整）、标记未完成/失败扣分（支持重复任务单次 `occurrence_key` 及撤销冲正账本）。
+  - 为 `TaskListView` 增加常驻分数胶囊（`80 分`）及行内悬停失败/撤销按钮、`已失败` / `拖延` 微徽章和 `actionNotice` 轻提示；`TaskDetailDrawer` 增补 `奖励分数` / `预估时长` 可编辑输入框（失焦自动保存）。
+  - 在 **设置 → `提醒`** 显式渲染 **`失败惩罚与拖延减半`** 开关（绑 `preferences.penalty_enabled`，默认开启并持久化至 `app_meta`）。
+- **极简贴边番茄悬浮小窗（`09f9dd4`）**：`PomodoroCapsule` 重构为极简胶囊，支持屏幕左右边缘自动吸附与收折竖条把手。
+
+### 改进
+- **代码去重与 UI 精简（`e5ed8ff` / `022a5f8` / `ace97b6` / `7dcd3a0` / `d3ca805`）**：抽取共用 `TaskOutcomeBadge` / `isTaskFailed` / `computeDisplayTaskScore`；合并 AI 中枢 MCP 预设页签与折叠请求历史、压平嵌套边框；抽离原子写/常量时间比较/MCP 预设公共逻辑。
+- **备份与安全加固（`2d42fbe` / `d3ca805`）**：补齐 `backup.rs` 新增任务/重复实例字段及可选 `brain_dump_queue` / `ai_proposals` 导出与恢复（兼容旧版 JSON），增加回环单测；前置替换快照、动态提醒回溯、WebDAV HTTPS 与 HLC 偏差上限加固。
+
+### 修复
+- **番茄悬浮小窗防抖与多屏坐标（`d3ca805`）**：悬停监听从全宽透明根容器移至可见竖条把手与胶囊主体；新增 `200ms` 悬停确认防抖、`350ms` 吸附防抖/锁定锁；仅响应键盘 `:focus-visible` 聚焦展开；多屏坐标优先使用 `monitor.scaleFactor`。
+- **契约与测试对齐（`987d0d5` / `568fda1`）**：修复 `swap_2min` → `swap_two_min` 命名统一、修复 `upsert_folder` 误参及 `upsert_task_occurrence` `ON CONFLICT` 漏参、修复 `redeem_wish` 本地日期与 `formatDueBadge` 时区；全量前端 Vitest **14 文件 / 130 用例** 与 Rust `faro-core` / `faro-cli` 测试通过。
+
+---
+
 ## [0.8.0] — 2027-01-01
 
 ### 新增
