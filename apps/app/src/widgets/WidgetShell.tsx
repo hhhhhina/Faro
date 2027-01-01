@@ -24,7 +24,7 @@ export async function persistWidgetGeometry(kind: string): Promise<void> {
     const y = Math.round(pos.y / scale);
     const width = Math.round(size.width / scale);
     const height = Math.round(size.height / scale);
-    if (width >= 100 && height >= 48) {
+    if (width >= 100 && height >= 40) {
       await api.widgetSaveGeometry(kind, x, y, width, height);
     }
   } catch {

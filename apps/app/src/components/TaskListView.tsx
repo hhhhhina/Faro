@@ -198,6 +198,14 @@ export function readStoredTaskSortMode(): TaskSortMode {
   }
 }
 
+export function writeStoredTaskSortMode(mode: TaskSortMode): void {
+  try {
+    window.localStorage.setItem(SORT_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function getTaskSortTimestamp(task: Task): number | null {
   if (task.end_at !== null) return task.end_at;
   if (task.start_at !== null) return task.start_at;
@@ -298,9 +306,13 @@ function countSubtasks(node: TaskTreeNode): { done: number; total: number } {
 
 export interface TaskListViewProps {
   embedded?: boolean;
+  sortMode?: TaskSortMode;
 }
 
-export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
+export function TaskListView({
+  embedded = false,
+  sortMode: controlledSortMode,
+}: TaskListViewProps = {}) {
   const activeView = useAppStore((s) => s.activeView);
   const tasks = useAppStore((s) => s.tasks);
   const lists = useAppStore((s) => s.lists);
@@ -353,14 +365,11 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
   const inlineSubtaskSubmittingRef = useRef(false);
   const [tunnelTask, setTunnelTask] = useState<Task | null>(null);
   const [wishPillShimmering, setWishPillShimmering] = useState(false);
-  const [sortMode, setSortMode] = useState<TaskSortMode>(readStoredTaskSortMode);
+  const [internalSortMode, setInternalSortMode] = useState<TaskSortMode>(readStoredTaskSortMode);
+  const sortMode = controlledSortMode ?? internalSortMode;
   const handleSortModeChange = useCallback((next: TaskSortMode) => {
-    setSortMode(next);
-    try {
-      window.localStorage.setItem(SORT_MODE_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage quota errors
-    }
+    setInternalSortMode(next);
+    writeStoredTaskSortMode(next);
   }, []);
 
   const closeFilterPopover = useCallback(() => {
@@ -622,7 +631,9 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
               task.resistance_level === "l2" ||
               task.resistance_level === "l3" ||
               (task.postpone_days ?? 0) >= 2 ||
-              Boolean(task.ice_broken)) && (
+              Boolean(task.ice_broken) ||
+              isTaskFailed(task) ||
+              task.completion_outcome === "late") && (
               <div
                 className="mt-1 flex flex-wrap items-center gap-1.5 text-[0.6875rem]"
                 style={{ color: "var(--text-secondary)" }}

@@ -23,7 +23,12 @@ import {
 import { useThemeStore } from "../../stores/themeStore";
 import { EisenhowerView } from "../EisenhowerView";
 import { SPRING_LIQUID, SpringPopover } from "../MotionPrimitives";
-import { TaskListView } from "../TaskListView";
+import {
+  readStoredTaskSortMode,
+  TaskListView,
+  writeStoredTaskSortMode,
+  type TaskSortMode,
+} from "../TaskListView";
 import { BubblesShell } from "./BubblesShell";
 import { CockpitShell } from "./CockpitShell";
 import { useHomeWidgetStats } from "./HomeWidgets";
@@ -75,6 +80,7 @@ export function TodayHomeView() {
   const [newListColor, setNewListColor] = useState(LIST_COLORS[0]);
   const [listError, setListError] = useState<string | null>(null);
   const [pinnedBubbles, setPinnedBubbles] = useState<Record<string, boolean>>({});
+  const [sortMode, setSortMode] = useState<TaskSortMode>(readStoredTaskSortMode);
   const listBtnRef = useRef<HTMLButtonElement>(null);
   const tagBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -151,6 +157,11 @@ export function TodayHomeView() {
     void updateLocalAppearance({ home_layout: nextLayout }).catch(() => {});
   }
 
+  function handleSortModeChange(nextMode: TaskSortMode) {
+    setSortMode(nextMode);
+    writeStoredTaskSortMode(nextMode);
+  }
+
   function handleOpenCalendar(dateStr: string, mode?: CalendarMode) {
     void setActiveView({
       key: "calendar",
@@ -186,7 +197,7 @@ export function TodayHomeView() {
     }
   }
 
-  const tasksSlot = <TaskListView embedded />;
+  const tasksSlot = <TaskListView embedded sortMode={sortMode} />;
 
   return (
     <section
@@ -517,6 +528,39 @@ export function TodayHomeView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* 排序方式：时间 ⇄ 优先级 */}
+          {displayMode !== "matrix" && (
+            <div
+              role="group"
+              aria-label="排序方式"
+              data-testid="home-sort-switch"
+              className="inline-flex items-center rounded-full p-0.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-hover)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              {(["time", "priority"] as const).map((m) => {
+                const active = sortMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSortModeChange(m)}
+                    className="faro-transition rounded-full px-2.5 py-1 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: active ? "var(--bg-elevated)" : "transparent",
+                      color: active ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {m === "time" ? "时间" : "优先级"}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* 列表 ⇄ 四象限 */}
           <div
             role="group"

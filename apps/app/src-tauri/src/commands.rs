@@ -116,6 +116,10 @@ pub struct UpdateTaskPatch {
     pub waiting_reason: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub reminder_message: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub reward_points: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub estimated_minutes: Option<Option<i64>>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
@@ -147,8 +151,8 @@ impl From<UpdateTaskPatch> for UpdateTaskInput {
             prep_draft_md: patch.prep_draft_md,
             waiting_reason: patch.waiting_reason,
             reminder_message: patch.reminder_message,
-            reward_points: None,
-            estimated_minutes: None,
+            reward_points: patch.reward_points,
+            estimated_minutes: patch.estimated_minutes,
             failed_at: None,
             completion_outcome: None,
             tags: patch.tags,
@@ -2886,15 +2890,28 @@ mod tests {
             r#"{
                 "start_date": null,
                 "end_date": "2026-12-30",
-                "quadrant_override": null
+                "quadrant_override": null,
+                "reward_points": 45,
+                "estimated_minutes": null
             }"#,
         )
         .unwrap();
         assert_eq!(task_patch.start_date, Some(None));
         assert_eq!(task_patch.end_date, Some(Some("2026-12-30".to_string())));
         assert_eq!(task_patch.quadrant_override, Some(None));
+        assert_eq!(task_patch.reward_points, Some(Some(45)));
+        assert_eq!(task_patch.estimated_minutes, Some(None));
         assert_eq!(task_patch.list_id, None);
         assert_eq!(task_patch.recurrence_rule_json, None);
+
+        let update_input: UpdateTaskInput = task_patch.into();
+        assert_eq!(update_input.reward_points, Some(Some(45)));
+        assert_eq!(update_input.estimated_minutes, Some(None));
+
+        let omitted_patch: UpdateTaskPatch = serde_json::from_str(r#"{"title": "keep"}"#).unwrap();
+        let omitted_input: UpdateTaskInput = omitted_patch.into();
+        assert_eq!(omitted_input.reward_points, None);
+        assert_eq!(omitted_input.estimated_minutes, None);
 
         let list_patch: UpdateListPatch =
             serde_json::from_str(r#"{"color": null}"#).unwrap();

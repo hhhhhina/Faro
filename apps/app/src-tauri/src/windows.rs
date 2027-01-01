@@ -137,12 +137,12 @@ fn info_from_style(desc: WidgetDescriptor, style: &WidgetStyle, open: bool) -> W
         blur_px: style.blur_px,
         x: style.x,
         y: style.y,
-        width: if desc.layer == WidgetLayer::Alert {
+        width: if desc.layer == WidgetLayer::Alert || !desc.resizable {
             desc.default_width
         } else {
             style.width.unwrap_or(desc.default_width)
         },
-        height: if desc.layer == WidgetLayer::Alert {
+        height: if desc.layer == WidgetLayer::Alert || !desc.resizable {
             desc.default_height
         } else {
             style.height.unwrap_or(desc.default_height)
@@ -291,7 +291,7 @@ pub fn open_or_toggle_widget(
             return Ok(info_from_style(desc, &style, true));
         }
 
-        let (width, height) = if desc.layer == WidgetLayer::Alert {
+        let (width, height) = if desc.layer == WidgetLayer::Alert || !desc.resizable {
             (desc.default_width, desc.default_height)
         } else {
             (
@@ -475,7 +475,7 @@ mod tests {
     fn widget_kind_maps_to_expected_label_url_and_default_dimensions() {
         assert_eq!(TOGGLEABLE_WIDGET_KINDS, ["capsule"]);
         let cases = [
-            ("capsule", "widget-capsule", "widget.html?kind=capsule", 260, 64, WidgetLayer::AlwaysOnTop, false),
+            ("capsule", "widget-capsule", "widget.html?kind=capsule", 204, 48, WidgetLayer::AlwaysOnTop, false),
             ("quick-capture", "quick-capture", "widget.html?kind=quick-capture", 560, 140, WidgetLayer::Spotlight, false),
             ("strong-alert", "strong-alert", "widget.html?kind=alert", 360, 190, WidgetLayer::Alert, false),
         ];
@@ -510,5 +510,22 @@ mod tests {
         assert_eq!(alert.default_width, 360);
         assert_eq!(alert.default_height, 190);
         assert_eq!(alert.layer, WidgetLayer::Alert);
+    }
+
+    #[test]
+    fn non_resizable_capsule_ignores_legacy_persisted_dimensions() {
+        let capsule = resolve_widget_descriptor("capsule").unwrap();
+        let legacy_style = WidgetStyle {
+            x: Some(1447),
+            y: Some(95),
+            width: Some(260),
+            height: Some(64),
+            ..WidgetStyle::default()
+        };
+        let info = info_from_style(capsule, &legacy_style, true);
+        assert_eq!(info.x, Some(1447));
+        assert_eq!(info.y, Some(95));
+        assert_eq!(info.width, 204);
+        assert_eq!(info.height, 48);
     }
 }

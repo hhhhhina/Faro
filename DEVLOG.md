@@ -16,10 +16,10 @@
 
 ---
 
-## [Unreleased] — 2027-01-01（`2d42fbe` → `568fda1`）
+## [Unreleased] — 2027-01-01（`2d42fbe` → 后续修复）
 
 ### 新增
-- **任务列表排序切换（`987d0d5`）**：`TaskListView` 新增 `时间` / `优先级` 排序切换（持久化到 `localStorage`，无截止日期排后，同优先级按时间稳定排序）。
+- **任务列表排序切换（`987d0d5` + 主页头显式透出）**：主页与列表页支持 `时间` / `优先级` 排序切换（持久化到 `localStorage`，无截止日期排后，同优先级按时间稳定排序）。
 - **透明评分与任务失败/拖延惩罚机制（`987d0d5` / `75357e0` / `d3ca805` / `568fda1`）**：
   - 新增 Migration `0009_economy_scoring_and_penalty.sql`（`schema_version = 9`），为 `tasks` 增补 `reward_points`、`estimated_minutes`、`failed_at`、`completion_outcome`，为 `task_occurrences` 增补 `failed_at`、`completion_outcome`。
   - 重构 `economy.rs` 评分公式（`compute_task_score` / `ScoreBreakdown`），移除逾期加分激励；实现拖延完成奖励减半（向下取整）、标记未完成/失败扣分（支持重复任务单次 `occurrence_key` 及撤销冲正账本）。
@@ -33,7 +33,12 @@
 
 ### 修复
 - **番茄悬浮小窗防抖与多屏坐标（`d3ca805`）**：悬停监听从全宽透明根容器移至可见竖条把手与胶囊主体；新增 `200ms` 悬停确认防抖、`350ms` 吸附防抖/锁定锁；仅响应键盘 `:focus-visible` 聚焦展开；多屏坐标优先使用 `monitor.scaleFactor`。
-- **契约与测试对齐（`987d0d5` / `568fda1`）**：修复 `swap_2min` → `swap_two_min` 命名统一、修复 `upsert_folder` 误参及 `upsert_task_occurrence` `ON CONFLICT` 漏参、修复 `redeem_wish` 本地日期与 `formatDueBadge` 时区；全量前端 Vitest **14 文件 / 130 用例** 与 Rust `faro-core` / `faro-cli` 测试通过。
+- **契约与测试对齐（`987d0d5` / `568fda1`）**：修复 `swap_2min` → `swap_two_min` 命名统一、修复 `upsert_folder` 误参及 `upsert_task_occurrence` `ON CONFLICT` 漏参、修复 `redeem_wish` 本地日期与 `formatDueBadge` 时区。
+- **实机可见性与持久化修复**：
+  - 将 `时间 / 优先级` 排序切换器提升至 `TodayHomeView` 顶栏并透传至内嵌 `TaskListView`，修复嵌入模式下排序按钮完全被隐藏的问题。
+  - 在 Tauri `UpdateTaskPatch` 补齐 `reward_points` 与 `estimated_minutes` 双向透传，修复 `TaskDetailDrawer` 修改奖励分数与预估时长在保存时静默丢失的问题。
+  - 不可调整大小的悬浮窗（`capsule`）强制采用默认 `204 × 48` 尺寸，忽略数据库中历史残留的 `260 × 64` 宽高并同步更新 `faro-app` 单元测试；同步放宽高 DPI 下的位置保存高度阈值至 `40px`。
+  - 修复无日期/无清单/无标签的普通 L1 任务在标记失败或拖延完成后漏渲染 `TaskOutcomeBadge` 的条件缺口。
 
 ---
 

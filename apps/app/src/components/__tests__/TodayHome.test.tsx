@@ -920,4 +920,98 @@ describe("TodayHomeView — Cockpit & Adaptive Bubbles", () => {
       expect(screen.queryByTestId("home-layout-switch")).toBeNull();
     });
   });
+
+  it("7. renders visible time/priority sort toggle in TodayHomeView header, reorders embedded tasks, and renders failed badge on plain L1 task", async () => {
+    const store = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => {
+          store.clear();
+        },
+      },
+    });
+    try {
+      const today = useAppStore.getState().todayDate;
+      const earlyLow = makeTask({
+        id: "t-early-low",
+        title: "早间低优任务",
+        priority: "low",
+        start_date: today,
+        start_at: Date.parse(`${today}T08:00:00Z`),
+        reward_points: 15,
+      });
+      const lateHigh = makeTask({
+        id: "t-late-high",
+        title: "晚间高优任务",
+        priority: "high",
+        start_date: today,
+        start_at: Date.parse(`${today}T18:00:00Z`),
+        reward_points: 60,
+      });
+      const plainFailed = makeTask({
+        id: "t-plain-failed",
+        title: "无元信息失败任务",
+        priority: "none",
+        start_date: null,
+        end_date: null,
+        start_at: null,
+        end_at: null,
+        list_id: null,
+        tags: [],
+        reminders: [],
+        resistance_level: "l1",
+        failed_at: 1700000000000,
+        completion_outcome: "failed",
+      });
+
+      mockApi.tasksList.mockResolvedValue([lateHigh, earlyLow, plainFailed]);
+      useAppStore.setState({ tasks: [lateHigh, earlyLow, plainFailed] });
+
+      render(<TodayHomeView />);
+      await screen.findByTestId("home-cockpit-shell");
+
+      // Sort switcher must be visible in TodayHomeView header (not hidden inside embedded TaskListView)
+      const sortGroup = screen.getByTestId("home-sort-switch");
+      const timeBtn = within(sortGroup).getByRole("button", { name: "时间" });
+      const prioBtn = within(sortGroup).getByRole("button", { name: "优先级" });
+      expect(timeBtn.getAttribute("aria-pressed")).toBe("true");
+
+      // Score pills and plain-L1 failed badge are visible
+      expect(screen.getByText("60 分")).toBeTruthy();
+      expect(screen.getByText("15 分")).toBeTruthy();
+      expect(screen.getByTestId("task-outcome-failed")).toBeTruthy();
+
+      // Time sort puts earlyLow before lateHigh
+      const listView = screen.getByTestId("task-list-view");
+      const getOrder = () =>
+        within(listView)
+          .getAllByRole("button")
+          .map((btn) => btn.textContent?.trim())
+          .filter((t) => t === "早间低优任务" || t === "晚间高优任务");
+      expect(getOrder()).toEqual(["早间低优任务", "晚间高优任务"]);
+
+      // Switching to priority sort puts lateHigh before earlyLow and persists preference
+      fireEvent.click(prioBtn);
+      await waitFor(() => {
+        expect(prioBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(window.localStorage.getItem("faro.taskSortMode")).toBe("priority");
+        expect(getOrder()).toEqual(["晚间高优任务", "早间低优任务"]);
+      });
+    } finally {
+      if (prevStorage) {
+        Object.defineProperty(window, "localStorage", prevStorage);
+      } else {
+        delete (window as { localStorage?: unknown }).localStorage;
+      }
+    }
+  });
 });
