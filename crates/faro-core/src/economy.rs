@@ -1060,6 +1060,7 @@ fn insert_ledger_entry_in_tx(
     })
 }
 
+#[allow(dead_code)]
 fn base_points(level: ResistanceLevel, focus_minutes: i64) -> i64 {
     match level {
         ResistanceLevel::L1 => {

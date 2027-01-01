@@ -192,6 +192,8 @@ export interface AppStoreState {
   createTask: (input: CreateTaskInput) => Promise<Task>;
   updateTask: (id: string, input: UpdateTaskInput) => Promise<Task>;
   completeTask: (id: string, occurrenceKey?: string | null) => Promise<Task>;
+  failTask: (id: string, occurrenceKey?: string | null) => Promise<void>;
+  reverseTaskFailure: (id: string, occurrenceKey?: string | null) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
   restoreTask: (id: string) => Promise<void>;
   moveTaskQuadrant: (id: string, quadrant: Quadrant | null) => Promise<Task>;
@@ -583,6 +585,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().bumpDataVersion();
       await get().refreshAll();
       return completed;
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
+  },
+
+  failTask: async (id, occurrenceKey) => {
+    try {
+      const state = get();
+      if (typeof api.economyRecordTaskFailure === "function") {
+        await api.economyRecordTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        void useEconomyStore.getState().refreshSummary(state.todayDate).catch(() => {});
+      }
+      get().bumpDataVersion();
+      await get().refreshAll();
+    } catch (err) {
+      set({ error: errorMessage(err) });
+      throw err;
+    }
+  },
+
+  reverseTaskFailure: async (id, occurrenceKey) => {
+    try {
+      const state = get();
+      if (typeof api.economyReverseTaskFailure === "function") {
+        await api.economyReverseTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        void useEconomyStore.getState().refreshSummary(state.todayDate).catch(() => {});
+      }
+      get().bumpDataVersion();
+      await get().refreshAll();
     } catch (err) {
       set({ error: errorMessage(err) });
       throw err;

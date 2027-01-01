@@ -432,6 +432,8 @@ pub fn run() {
             commands::economy_ledger_list,
             commands::economy_claim_icebreaker,
             commands::economy_claim_task_completion,
+            commands::economy_record_task_failure,
+            commands::economy_reverse_task_failure,
             commands::wish_list,
             commands::wish_create,
             commands::wish_update,

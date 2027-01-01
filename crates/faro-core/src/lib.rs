@@ -29,7 +29,7 @@ pub use ai_provider::{
 };
 pub use db::FaroDb;
 pub use economy::{
-    CreateWishInput, EconomyRepo, EconomySummary, LedgerEntry, LootDropResult, LootRarity,
+    CreateWishInput, EconomyRepo, EconomySummary, LedgerEntry, LootDropResult, ScoreBreakdown, TaskFailureResult, compute_task_score, is_task_late, LootRarity,
     UpdateWishInput, Wish, WishRedeemResult, WishStatus, WishTier,
 };
 pub use eisenhower::compute_quadrant;

@@ -20,7 +20,7 @@ use faro_core::{
     DueReminder, EconomyRepo, EconomySummary, FocusBrief, FocusMode, FocusRepo, FocusSession,
     FocusStats, Habit, HabitFrequency, HabitRepo, HabitSection, HabitStatusItem, HolidayCalendar,
     ImportPreview, ImportResult, LanClientConfigRepo, LanSyncClient, LedgerEntry, List, ListRepo,
-    ListTree, LocalAppearanceConfig, LootDropResult, McpPublicConfig, MemoryRepo,
+    ListTree, LocalAppearanceConfig, LootDropResult, TaskFailureResult, McpPublicConfig, MemoryRepo,
     OccurrenceCompletionResult, PairedDevice, PairingSessionPublic, PlanningEngine, Priority,
     Quadrant, QuickCaptureDraft, RecurrenceEngine, ReminderMode, ReminderScheduler,
     ReminderSoundPreset, ResistanceLevel, SettingsCatalogEntry, SettingsRepo, TagWithCount, Task, TaskFilter,
@@ -147,6 +147,10 @@ impl From<UpdateTaskPatch> for UpdateTaskInput {
             prep_draft_md: patch.prep_draft_md,
             waiting_reason: patch.waiting_reason,
             reminder_message: patch.reminder_message,
+            reward_points: None,
+            estimated_minutes: None,
+            failed_at: None,
+            completion_outcome: None,
             tags: patch.tags,
             reminders: patch.reminders,
         }
@@ -1566,6 +1570,46 @@ pub fn economy_claim_task_completion(
         .map_err(err_to_string)?;
     clear_active_alert_for_task(&state, &task_id, None);
     reminders::prune_ongoing_for_task(&app, &state, &task_id, None);
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn economy_record_task_failure(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    today_date: String,
+    occurrence_key: Option<String>,
+) -> Result<TaskFailureResult, String> {
+    let res = EconomyRepo::record_task_failure(
+        &state.db,
+        &task_id,
+        &today_date,
+        occurrence_key.as_deref(),
+    )
+    .map_err(err_to_string)?;
+    clear_active_alert_for_task(&state, &task_id, occurrence_key.as_deref());
+    reminders::prune_ongoing_for_task(&app, &state, &task_id, occurrence_key.as_deref());
+    emit_data_changed(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn economy_reverse_task_failure(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    today_date: String,
+    occurrence_key: Option<String>,
+) -> Result<Option<LedgerEntry>, String> {
+    let res = EconomyRepo::reverse_task_failure(
+        &state.db,
+        &task_id,
+        &today_date,
+        occurrence_key.as_deref(),
+    )
+    .map_err(err_to_string)?;
     emit_data_changed(&app);
     Ok(res)
 }

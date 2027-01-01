@@ -1406,6 +1406,14 @@ export interface LootDropResult {
   summary: EconomySummary;
 }
 
+export interface TaskFailureResult {
+  entry: LedgerEntry;
+  penalty_applied: number;
+  penalty_enabled: boolean;
+  occurrence_key: string | null;
+  summary: EconomySummary;
+}
+
 export interface WishRedeemResult {
   wish: Wish;
   entry: LedgerEntry;
@@ -2285,6 +2293,26 @@ export const api = {
     invoke<LootDropResult>("economy_claim_task_completion", {
       taskId,
       todayDate,
+    }),
+  economyRecordTaskFailure: (
+    taskId: string,
+    todayDate: string,
+    occurrenceKey?: string | null,
+  ): Promise<TaskFailureResult> =>
+    invoke<TaskFailureResult>("economy_record_task_failure", {
+      taskId,
+      todayDate,
+      occurrenceKey: occurrenceKey ?? null,
+    }),
+  economyReverseTaskFailure: (
+    taskId: string,
+    todayDate: string,
+    occurrenceKey?: string | null,
+  ): Promise<LedgerEntry | null> =>
+    invoke<LedgerEntry | null>("economy_reverse_task_failure", {
+      taskId,
+      todayDate,
+      occurrenceKey: occurrenceKey ?? null,
     }),
 
   wishList: (includeArchived?: boolean): Promise<Wish[]> =>

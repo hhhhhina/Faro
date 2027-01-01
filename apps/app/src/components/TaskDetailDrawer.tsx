@@ -334,6 +334,8 @@ export function TaskDetailDrawer() {
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const completeTask = useAppStore((s) => s.completeTask);
+  const failTask = useAppStore((s) => s.failTask);
+  const reverseTaskFailure = useAppStore((s) => s.reverseTaskFailure);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const restoreTask = useAppStore((s) => s.restoreTask);
   const syncTaskInStore = useAppStore((s) => s.syncTaskInStore);
@@ -822,6 +824,22 @@ export function TaskDetailDrawer() {
           <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
             任务详情
           </span>
+          {(task.completion_outcome === "failed" || task.failed_at != null) && (
+            <span
+              className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
+              style={{ backgroundColor: "rgba(244,63,94,0.14)", color: "#e11d48" }}
+            >
+              已失败
+            </span>
+          )}
+          {task.completion_outcome === "late" && (
+            <span
+              className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
+              style={{ backgroundColor: "rgba(245,158,11,0.14)", color: "#d97706" }}
+            >
+              拖延完成 · 奖励减半
+            </span>
+          )}
           {saveState && (
             <span
               className="rounded-full px-1.5 py-0.5 text-[0.625rem]"
@@ -851,9 +869,39 @@ export function TaskDetailDrawer() {
               恢复
             </button>
           ) : (
-            <button
-              type="button"
-              aria-label="移入回收站"
+            <>
+              {task.completion_outcome === "failed" || task.failed_at != null ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const occKey = task.recurrence_rule_json ? todayDate : null;
+                    void reverseTaskFailure(task.id, occKey).catch((err) =>
+                      setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }}
+                  className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:brightness-95"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  撤销失败
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const occKey = task.recurrence_rule_json ? todayDate : null;
+                    void failTask(task.id, occKey).catch((err) =>
+                      setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }}
+                  className="faro-transition inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-rose-500/10 hover:text-rose-500"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  未完成 / 失败
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="移入回收站"
               onClick={() =>
                 void deleteTask(task.id).catch((err) =>
                   setError(err instanceof Error ? err.message : String(err)),
@@ -863,7 +911,8 @@ export function TaskDetailDrawer() {
               style={{ color: "var(--text-secondary)" }}
             >
               <Trash2 size={14} />
-            </button>
+              </button>
+            </>
           )}
           <button
             type="button"
