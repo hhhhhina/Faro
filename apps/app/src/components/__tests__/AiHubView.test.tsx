@@ -105,7 +105,9 @@ import {
 } from "../../lib/api";
 import { App } from "../../App";
 import { AiHubView } from "../AiHubView";
+import { SettingsAppearanceModal } from "../SettingsAppearanceModal";
 import { TaskListView } from "../TaskListView";
+import { AiBubble } from "../home/HomeWidgets";
 import { useAiHubStore } from "../../stores/aiHubStore";
 import { useAppStore } from "../../stores/appStore";
 import { useFocusStore } from "../../stores/focusStore";
@@ -630,13 +632,13 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     });
   });
 
-  it("3. on Android renders compact read-only activity page without MCP host controls", async () => {
+  it("3. on Android renders compact read-only activity page calling ONLY aiActivityList without desktop RPCs or MCP controls", async () => {
     androidState.isAndroid = true;
     mockApi.aiActivityList.mockResolvedValue([
       {
-        batch_id: "batch-sync-1",
+        batch_id: "batch-local-1",
         source: "mcp:desktop-agent",
-        summary: "桌面端已同步的 AI 排期",
+        summary: "本机记录的 AI 排期",
         undone_at: null,
         created_at: 1735601800000,
         updated_at: 1735601800000,
@@ -646,11 +648,29 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     render(<AiHubView />);
 
     const view = await screen.findByTestId("ai-hub-android-readonly");
-    expect(await within(view).findByText("桌面端已同步的 AI 排期")).toBeTruthy();
+    expect(await within(view).findByText("本机记录的 AI 排期")).toBeTruthy();
     expect(within(view).getByText(/Windows 桌面端/)).toBeTruthy();
+    expect(within(view).getByText(/下方仅只读展示本机记录的 AI 活动/)).toBeTruthy();
+    expect(within(view).queryByText(/已同步的 AI 活动记录/)).toBeNull();
     expect(within(view).queryByRole("button", { name: "复制配置" })).toBeNull();
     expect(within(view).queryByRole("button", { name: /轮换 Token/ })).toBeNull();
     expect(within(view).queryByRole("radiogroup", { name: "AI 写入策略" })).toBeNull();
+
+    // Android must ONLY invoke aiActivityList (zero unused desktop RPCs)
+    expect(mockApi.aiActivityList).toHaveBeenCalledTimes(1);
+    expect(mockApi.aiHubStatusGet).not.toHaveBeenCalled();
+    expect(mockApi.aiRequestList).not.toHaveBeenCalled();
+    expect(mockApi.aiProposalList).not.toHaveBeenCalled();
+    expect(mockApi.mcpConfigGet).not.toHaveBeenCalled();
+
+    // Refresh button on Android calls ONLY aiActivityList
+    fireEvent.click(within(view).getByRole("button", { name: "刷新活动记录" }));
+    await waitFor(() => {
+      expect(mockApi.aiActivityList).toHaveBeenCalledTimes(2);
+    });
+    expect(mockApi.aiHubStatusGet).not.toHaveBeenCalled();
+    expect(mockApi.aiRequestList).not.toHaveBeenCalled();
+    expect(mockApi.aiProposalList).not.toHaveBeenCalled();
   });
 
   it("4. cross-app Ask AI flows: Settings creates settings_group request & opens AI Hub; TaskComposerCard toast shows only when connected", async () => {
@@ -714,5 +734,47 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
       );
       expect(useAppStore.getState().activeView.key).toBe("ai");
     });
+  });
+
+  it("5. Android hides dead-end Ask-AI buttons in Settings and AiBubble, and unavailable clipboard reports fallback instead of copied", async () => {
+    // Part A: Android Settings hides 让 AI 调整外观… and 让 AI 调整提醒…, and filters raw custom_sound_file/name
+    androidState.isAndroid = true;
+    useAppStore.setState({ settingsDrawerOpen: true, activeView: { key: "today" } });
+
+    render(<SettingsAppearanceModal open />);
+    fireEvent.click(await screen.findByRole("button", { name: /高级外观设置/ }));
+    expect(screen.queryByRole("button", { name: "让 AI 调整外观…" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "提醒" }));
+    fireEvent.click(await screen.findByRole("button", { name: /高级提醒与默认偏好/ }));
+    expect(screen.queryByRole("button", { name: "让 AI 调整提醒…" })).toBeNull();
+    expect(document.getElementById("catalog-reminder_settings-custom_sound_file")).toBeNull();
+    expect(document.getElementById("catalog-reminder_settings-custom_sound_name")).toBeNull();
+
+    cleanup();
+
+    // Part B: Android AiBubble hides 让 AI 规划今天 and opens read-only AI view without creating local request
+    useAppStore.setState({ activeView: { key: "today" } });
+    render(<AiBubble todayDate="2026-12-31" pinned />);
+    expect(screen.queryByRole("button", { name: "让 AI 规划今天" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看 AI 活动" }));
+    await waitFor(() => {
+      expect(useAppStore.getState().activeView.key).toBe("ai");
+    });
+    expect(mockApi.aiRequestCreate).not.toHaveBeenCalled();
+
+    cleanup();
+
+    // Part C: Desktop clipboard unavailable shows fallback notice without claiming 已复制
+    androidState.isAndroid = false;
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    render(<AiHubView />);
+    await screen.findByTestId("ai-hub-view");
+    fireEvent.click(screen.getByRole("button", { name: "复制配置" }));
+    expect(await screen.findByText("无法自动复制，请手动复制配置")).toBeTruthy();
+    expect(screen.queryByText(/已复制/)).toBeNull();
   });
 });

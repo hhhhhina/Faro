@@ -546,6 +546,19 @@ describe("Navigation history stack, overlay registry, desktop side buttons & And
     });
     await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("focus"));
 
+    // Rapid Back -> Forward rocking within 120ms (opposite direction) is NOT dropped
+    nowSpy.mockReturnValue(2_000);
+    act(() => {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 3 }));
+    });
+    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("calendar"));
+
+    nowSpy.mockReturnValue(2_040);
+    act(() => {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 4 }));
+    });
+    await waitFor(() => expect(useAppStore.getState().activeView.key).toBe("focus"));
+
     // Alt+ArrowLeft goes back, Alt+ArrowRight goes forward; IME composing is ignored
     act(() => {
       const imeEv = new KeyboardEvent("keydown", {

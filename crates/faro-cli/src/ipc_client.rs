@@ -237,12 +237,7 @@ impl McpHostOps for CliMcpHostOps {
     }
 
     fn import_custom_sound_from_path(&self, source_path: &str) -> faro_core::Result<(String, String)> {
-        let trimmed = source_path.trim();
-        if trimmed.is_empty() {
-            return Err(FaroError::Validation(
-                "custom sound path cannot be empty".into(),
-            ));
-        }
+        let trimmed = SettingsRepo::validate_local_import_path(source_path)?;
         let src = Path::new(trimmed);
         let meta = std::fs::metadata(src).map_err(|e| {
             FaroError::Validation(format!("cannot read custom sound file '{trimmed}': {e}"))
@@ -400,6 +395,7 @@ pub fn execute_command(db_override: Option<&Path>, command: IpcCommand) -> IpcEx
             };
         }
     };
+    let _ = faro_core::AiHubRepo::recover_interrupted_proposals(&db);
     let cal = HolidayCalendar::bundled();
     let host_ops = CliMcpHostOps::from_db(db_path, &db);
     execute_ipc_command_with_host(&db, &cal, command, &host_ops)
@@ -863,6 +859,22 @@ mod tests {
         assert!(host
             .import_custom_sound_from_path(bad_ext.to_str().unwrap())
             .is_err());
+
+        for bad_path in [
+            r"\\server\share\a.wav",
+            r"\\?\C:\a.wav",
+            r"\\.\pipe\x",
+            "//host/share/a.wav",
+            "../a.wav",
+            "http://x/a.wav",
+            "file:///a.wav",
+            "C:\\sounds\\a.wav\0evil",
+        ] {
+            assert!(
+                host.import_custom_sound_from_path(bad_path).is_err(),
+                "expected unsafe path rejection: {bad_path:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

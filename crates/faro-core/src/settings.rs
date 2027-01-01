@@ -1431,6 +1431,45 @@ impl SettingsRepo {
         raw.split(['/', '\\']).any(|seg| seg == "..")
     }
 
+    pub fn validate_local_import_path(raw: &str) -> Result<&str> {
+        if raw.contains('\0') {
+            return Err(FaroError::Validation(
+                "local import path cannot contain NUL bytes".into(),
+            ));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(FaroError::Validation(
+                "local import path cannot be empty".into(),
+            ));
+        }
+        if trimmed.starts_with("//")
+            || trimmed.starts_with(r"\\")
+            || trimmed.starts_with("/\\")
+            || trimmed.starts_with("\\/")
+        {
+            return Err(FaroError::Validation(
+                "local import path cannot be a UNC or device path".into(),
+            ));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("ftp://")
+            || lower.starts_with("file://")
+        {
+            return Err(FaroError::Validation(
+                "local import path must be a local file path, not a URI".into(),
+            ));
+        }
+        if Self::path_contains_parent_dir(trimmed) {
+            return Err(FaroError::Validation(
+                "local import path cannot contain parent-directory traversal ('..')".into(),
+            ));
+        }
+        Ok(trimmed)
+    }
+
     pub fn validate_custom_sound_filename(name: &str) -> Result<String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1822,6 +1861,45 @@ mod tests {
             SettingsRepo::validate_custom_sound_filename("my_chime.FLAC").unwrap(),
             "my_chime.FLAC"
         );
+
+        // Local import path validation blocks UNC, Win32 device paths, URIs, NUL, and '..'.
+        for bad_path in [
+            "",
+            "   ",
+            r"\\server\share\a.wav",
+            r"\\?\C:\a.wav",
+            r"\\.\pipe\x",
+            "//host/share/a.wav",
+            r"/\host\share\a.wav",
+            r"\/host/share/a.wav",
+            "../a.wav",
+            r"sounds\..\a.wav",
+            "http://x/a.wav",
+            "HTTPS://x/a.wav",
+            "ftp://x/a.wav",
+            "file:///a.wav",
+            "FILE:///C:/a.wav",
+            "C:\\sounds\\a.wav\0evil",
+        ] {
+            assert!(
+                matches!(
+                    SettingsRepo::validate_local_import_path(bad_path),
+                    Err(FaroError::Validation(_))
+                ),
+                "expected rejection for local import path {bad_path:?}"
+            );
+        }
+        for good_path in [
+            r"C:\sounds\bell.wav",
+            "  C:/sounds/bell.wav  ",
+            "/tmp/bell.wav",
+            "sounds/bell.wav",
+        ] {
+            assert_eq!(
+                SettingsRepo::validate_local_import_path(good_path).unwrap(),
+                good_path.trim()
+            );
+        }
 
         // Range / NaN / inf checks.
         for bad_settings in [

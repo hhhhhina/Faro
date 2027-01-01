@@ -9,10 +9,10 @@
 
 | 维度 | 实测指标 |
 | :--- | :--- |
-| **Windows 客户端** | `FaroApp.exe` **9.87 MB**（`10,347,008 B`）；`--silent` 静默启动 **0 个 WebView2 进程**，Rust 宿主 **Private 4.16 MB / 工作集 5.46 MB**（处理 MCP 请求后 Private 4.27 MB / 工作集 6.10 MB） |
-| **Windows CLI / MCP** | `faro.exe` **6.01 MB**（`6,298,624 B`，纯 Rust 零 Node 依赖；`POST /mcp` 与 `faro mcp` 均提供 `serverInfo.name = "faro-mcp"` 与 **40 个工具**） |
-| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,469,023 B`，较 `0.7.0` 净瘦身 **155.8 KiB**，v2 签名，单 `arm64-v8a` `libfaro_app_lib.so`，**22 / 22** JNI 导出符号） |
-| **自动化测试** | **343 / 343 全部通过**（前端 Vitest 126 + Rust `faro-core` 142 / `faro-ffi` 10 / `faro-cli` 22 / `faro-app` 43） |
+| **Windows 客户端** | `FaroApp.exe` **9.88 MB**（`10,355,200 B`）；`--silent` 静默启动 **0 个 WebView2 进程**，Rust 宿主 **Private 4.04 MB / 工作集 5.55 MB**（处理 HTTP 与 stdio MCP 请求后保持 Private 4.04 MB / 工作集 5.55 MB） |
+| **Windows CLI / MCP** | `faro.exe` **6.01 MB**（`6,301,696 B`，纯 Rust 零 Node 依赖；`POST /mcp` 与 `faro mcp` 均提供 `serverInfo.name = "faro-mcp"` 与 **40 个工具**） |
+| **Android 澎湃 OS 4 APK** | `Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,475,255 B`，较 `0.7.0` 净瘦身 **149.7 KiB**，v2 签名，单 `arm64-v8a` `libfaro_app_lib.so`，**22 / 22** JNI 导出符号） |
+| **自动化测试** | **349 / 349 全部通过**（前端 Vitest 128 + Rust `faro-core` 146 / `faro-ffi` 10 / `faro-cli` 22 / `faro-app` 43） |
 
 ---
 
@@ -36,13 +36,14 @@
 ### 改进
 - **信息架构全局收敛**：侧边栏精简为 **今天 · 日历 · 专注 · AI** 四主目的地 + 底部 **历史 · 设置**；收集箱/7 天/清单/标签收拢进「今天」范围筛选，四象限整合进「今天」任务视图切换；专注/习惯/奖励收口为「专注」三分页；已完成/回收站/撤销/AI 活动统一收口为「历史」抽屉。
 - **精简提醒弹窗与单行建任务**：Windows 提醒卡片收紧为 `360×190` 紧凑布局；`TaskComposerCard` 与全局快添窗统一为极简单行 + 内联 NLP 芯片 + 折叠「＋ 细节」面板。
-- **全仓品牌统一与 Android APK 瘦身**：全仓 crate（`faro-core`、`faro-ffi`、`faro-cli`、`faro-app`）、共享库（`libfaro_app_lib.so`）、Android 包名（`com.faro.app`）、JNI 符号（`Java_com_faro_app_FaroNativeBridge_native*`）、数据目录（`Faro/faro.db`）、环境变量（`FARO_*`）、mDNS（`_faro._tcp.local.`）与配对协议（`faro://`）全面统一；通过图标转码 WebP、AGP `localeFilters` 与清理手写设置编辑器，在新增 AI 中枢与双形态主页的前提下仍将 Android APK 体积净压低 **155.8 KiB** 至 **12.85 MB**。
+- **全仓品牌统一与 Android APK 瘦身**：全仓 crate（`faro-core`、`faro-ffi`、`faro-cli`、`faro-app`）、共享库（`libfaro_app_lib.so`）、Android 包名（`com.faro.app`）、JNI 符号（`Java_com_faro_app_FaroNativeBridge_native*`）、数据目录（`Faro/faro.db`）、环境变量（`FARO_*`）、mDNS（`_faro._tcp.local.`）与配对协议（`faro://`）全面统一；通过图标转码 WebP、AGP `localeFilters` 与清理手写设置编辑器，在新增 AI 中枢与双形态主页的前提下仍将 Android APK 体积净压低 **149.7 KiB** 至 **12.85 MB**。
 
 ### 修复
 - 加固泡泡板指针拖拽生命周期（异常取消与失焦释放）与驾驶舱任务区最小高度保底，避免高分辨率或窄窗口下任务区被过度压缩。
 - 清空 `TaskComposerCard` 输入框时同步重置由自然语言解析自动填入的日期、时间与优先级，防止残留脏状态。
 - 提案采纳阶段引入原子状态转移锁，校验目标任务、清单、文件夹与设置的预期快照，杜绝并发重复执行或过期覆写；本地 AI 中枢改动不再误触发跨端同步唤醒。
 - 通用设置目录修改 Android 系统日历相关配置时正确触发原生同步钩子，并拒绝包含重复分钟数的稍后预设列表。
+- 全链路拦截 Windows UNC（`\\host\share`）与 Win32 设备路径（`\\?\`、`\\.\`）导入；应用与 CLI 启动时自动将异常中断遗留的 `applying` 提案恢复为 `stale`；批量采纳提案容忍并发决策冲突且不漏发刷新信号；自定义 `source_agent` 规范化留存于 AI 活动流；Android 隐藏桌面专属问 AI 入口并仅查询本机 AI 活动，同时修复主页心愿池在数据变更后即时刷新。
 
 ---
 

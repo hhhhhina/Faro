@@ -2329,17 +2329,7 @@ pub fn import_custom_sound_from_disk_path(
     sounds_dir: &Path,
     source_path: &str,
 ) -> faro_core::Result<(String, String)> {
-    let trimmed = source_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(FaroError::Validation(
-            "custom sound source path cannot be empty".into(),
-        ));
-    }
-    if SettingsRepo::path_contains_parent_dir(trimmed) {
-        return Err(FaroError::Validation(
-            "custom sound source path cannot contain parent-directory traversal ('..')".into(),
-        ));
-    }
+    let trimmed = SettingsRepo::validate_local_import_path(source_path)?;
     let path = Path::new(trimmed);
     let display_name = path
         .file_name()
@@ -2709,33 +2699,38 @@ pub fn ai_proposal_accept_all(
     #[cfg(not(desktop))]
     let host = faro_core::NoopMcpHostOps;
 
-    let outcome = AiHubRepo::accept_all_proposals(&state.db, &host).map_err(err_to_string)?;
-    let any_mutated = outcome.outcomes.iter().any(|o| o.applied && o.mutated);
-    let any_sync = outcome
-        .outcomes
-        .iter()
-        .any(|o| o.applied && o.sync_changed);
-    let any_appearance = outcome
-        .outcomes
-        .iter()
-        .any(|o| o.applied && o.appearance_changed);
-    let any_reminders = outcome
-        .outcomes
-        .iter()
-        .any(|o| o.applied && o.reminders_changed);
-    if any_mutated || any_sync || any_appearance || any_reminders {
+    let mut any_applied = false;
+    let mut any_mutated = false;
+    let mut any_sync = false;
+    let mut any_appearance = false;
+    let mut any_reminders = false;
+    let mut any_outcome = false;
+
+    let res = AiHubRepo::accept_all_proposals_with_hook(&state.db, &host, |o| {
+        any_outcome = true;
+        if o.applied {
+            any_applied = true;
+            any_mutated |= o.mutated;
+            any_sync |= o.sync_changed;
+            any_appearance |= o.appearance_changed;
+            any_reminders |= o.reminders_changed;
+        }
+    });
+
+    if any_applied {
         emit_ai_proposal_signals(
             &app,
             &state.db,
-            any_mutated,
+            any_mutated || any_applied,
             any_sync,
             any_appearance,
             any_reminders,
         );
-    } else if !outcome.outcomes.is_empty() {
+    } else if any_outcome {
         emit_local_data_changed(&app);
     }
-    Ok(outcome)
+
+    res.map_err(err_to_string)
 }
 
 #[tauri::command]
@@ -3492,11 +3487,22 @@ mod tests {
         assert!(!sounds_dir.join("custom.ogg").exists());
         assert_eq!(read_custom_sound_data_url(&sounds_dir, &db).unwrap(), None);
 
-        // Parent-directory traversal paths must be rejected before touching disk.
-        for bad_path in ["../../evil.wav", "sounds\\..\\evil.wav", "C:/a/../b.wav"] {
+        // Parent-directory traversal, UNC, Win32 device, URI, and NUL paths must be rejected before touching disk.
+        for bad_path in [
+            "../../evil.wav",
+            "sounds\\..\\evil.wav",
+            "C:/a/../b.wav",
+            r"\\server\share\a.wav",
+            r"\\?\C:\a.wav",
+            r"\\.\pipe\x",
+            "//host/share/a.wav",
+            "http://x/a.wav",
+            "file:///a.wav",
+            "C:\\sounds\\a.wav\0evil",
+        ] {
             assert!(
                 import_custom_sound_from_disk_path(&sounds_dir, bad_path).is_err(),
-                "expected traversal path to be rejected: {bad_path}"
+                "expected unsafe path to be rejected: {bad_path}"
             );
         }
 

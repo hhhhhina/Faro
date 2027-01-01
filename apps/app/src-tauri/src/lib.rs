@@ -165,6 +165,7 @@ pub fn run() {
             let db = faro_ffi::api::open_shared_db(&db_path)?;
             #[cfg(not(target_os = "android"))]
             let db = Arc::new(FaroDb::open(&db_path)?);
+            let _ = faro_core::AiHubRepo::recover_interrupted_proposals(&db);
             let sounds_dir = db_path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())

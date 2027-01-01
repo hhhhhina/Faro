@@ -29,9 +29,9 @@
 ### 隐私同步与极致轻量
 - **本地 SQLite WAL + 端到端加密同步**：全量数据存于设备本地（Windows `%APPDATA%\Faro\faro.db`），启动自动滚动保留最近 7 份本地备份；基于 `ChaCha20-Poly1305` 与混合逻辑时钟（HLC）字段级合并，支持 mDNS 局域网实时同步（`faro://pair?...` 二维码 / 6 位码配对）与坚果云兼容 WebDAV 混合同步，并支持 JSON、CSV 与 `.ics` 自由迁移。
 - **轻量体积与静默零负担（`0.8.0` 实测）**：
-  - **Windows 桌面端**：`FaroApp.exe` **9.87 MB**；`FaroApp.exe --silent` 开机静默态 **0 个 WebView2 进程**，Rust 宿主仅占 **Private 4.16 MB / 工作集 5.46 MB**（处理 MCP 请求后 Private 4.27 MB），同时保持提醒调度、同步与 `POST /mcp` 毫秒级响应。
+  - **Windows 桌面端**：`FaroApp.exe` **9.88 MB**；`FaroApp.exe --silent` 开机静默态 **0 个 WebView2 进程**，Rust 宿主仅占 **Private 4.04 MB / 工作集 5.55 MB**（处理 HTTP 与 stdio MCP 请求后保持 Private 4.04 MB），同时保持提醒调度、同步与 `POST /mcp` 毫秒级响应。
   - **Windows CLI / MCP**：`faro.exe` **6.01 MB**（单文件纯 Rust，零运行时依赖）。
-  - **Android 澎湃 OS 4 APK**：`Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,469,023 B`，单 `arm64-v8a` 单 `.so` 合并链接、22 个 JNI 接口，零 Google Play Services / FCM / Compose）。
+  - **Android 澎湃 OS 4 APK**：`Faro-HyperOS4-arm64-release.apk` **12.85 MB**（`13,475,255 B`，单 `arm64-v8a` 单 `.so` 合并链接、22 个 JNI 接口，零 Google Play Services / FCM / Compose）。
 
 ---
 

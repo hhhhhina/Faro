@@ -362,14 +362,11 @@ pub fn validate_background_image_path(raw: &str) -> Result<String> {
         ));
     }
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("javascript:")
-        || lower.starts_with("vbscript:")
-        || lower.starts_with("//")
-    {
+    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") {
         return Err(FaroError::Validation(
             "background_image_path must be a local path or safe image data URI (remote URLs are disallowed)".into(),
         ));
@@ -385,19 +382,23 @@ pub fn validate_background_image_path(raw: &str) -> Result<String> {
         }
         return Ok(trimmed.to_string());
     }
-    if crate::settings::SettingsRepo::path_contains_parent_dir(trimmed) {
-        return Err(FaroError::Validation(
-            "background_image_path cannot contain parent-directory traversal ('..')".into(),
-        ));
+    if lower.starts_with("asset://localhost/") {
+        if crate::settings::SettingsRepo::path_contains_parent_dir(trimmed) {
+            return Err(FaroError::Validation(
+                "background_image_path cannot contain parent-directory traversal ('..')".into(),
+            ));
+        }
+        return Ok(trimmed.to_string());
     }
+    let validated = crate::settings::SettingsRepo::validate_local_import_path(trimmed)?;
     if let Some(colon_idx) = lower.find(':') {
-        if colon_idx > 1 && !lower.starts_with("asset://localhost/") {
+        if colon_idx > 1 {
             return Err(FaroError::Validation(
                 "background_image_path uses an unsupported URI scheme".into(),
             ));
         }
     }
-    Ok(trimmed.to_string())
+    Ok(validated.to_string())
 }
 
 impl LocalAppearanceConfig {
@@ -951,6 +952,9 @@ mod tests {
             "https://evil.example/bg.png",
             "http://evil.example/bg.png",
             "//evil.example/bg.png",
+            r"\\server\share\bg.png",
+            r"\\?\C:\bg.png",
+            r"\\.\pipe\x",
             "ftp://evil.example/bg.png",
             "javascript:alert(1)",
             "file:///C:/wallpapers/forest.png",

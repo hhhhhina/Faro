@@ -354,7 +354,7 @@ export function TodayHomeView() {
                           type="button"
                           aria-label={`删除清单 ${list.name}`}
                           onClick={() => void deleteList(list.id).catch(() => {})}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 hover:bg-rose-500/10 hover:text-rose-500 group-hover/item:opacity-100 focus:opacity-100"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-60 hover:bg-rose-500/10 hover:text-rose-500 sm:opacity-0 sm:group-hover/item:opacity-100 focus:opacity-100"
                           style={{ color: "var(--text-tertiary)" }}
                         >
                           <Trash2 size={11} />
@@ -563,8 +563,8 @@ export function TodayHomeView() {
             </button>
           </div>
 
-          {/* 驾驶舱 ⇄ 泡泡板 (only on Today scope) */}
-          {isTodayScope && (
+          {/* 驾驶舱 ⇄ 泡泡板 (only on Today scope list mode) */}
+          {isTodayScope && displayMode !== "matrix" && (
             <div
               data-testid="home-layout-switch"
               role="radiogroup"

@@ -144,8 +144,6 @@ interface DragState {
   pointerId: number;
   startX: number;
   startY: number;
-  dx: number;
-  dy: number;
 }
 
 export function BubblesShell({
@@ -211,15 +209,24 @@ export function BubblesShell({
 
   const cardRefs = useRef<Partial<Record<HomeBubbleId, HTMLDivElement | null>>>({});
   const dragRef = useRef<DragState | null>(null);
-  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [draggingId, setDraggingId] = useState<HomeBubbleId | null>(null);
+
+  function resetDragPreview(id: HomeBubbleId) {
+    const node = cardRefs.current[id];
+    if (node) {
+      node.style.transform = "";
+      node.style.opacity = "";
+    }
+  }
 
   function clearActiveDrag(pointerId?: number, id?: HomeBubbleId) {
     const active = dragRef.current;
     if (!active) return;
     if (pointerId !== undefined && active.pointerId !== pointerId) return;
     if (id !== undefined && active.id !== id) return;
+    resetDragPreview(active.id);
     dragRef.current = null;
-    setDragState(null);
+    setDraggingId(null);
   }
 
   function safeReleasePointerCapture(target: HTMLButtonElement, pointerId: number) {
@@ -296,11 +303,14 @@ export function BubblesShell({
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      dx: 0,
-      dy: 0,
     };
     dragRef.current = next;
-    setDragState(next);
+    setDraggingId(id);
+    const node = cardRefs.current[id];
+    if (node) {
+      node.style.transform = "translate3d(0px, 0px, 0)";
+      node.style.opacity = "0.92";
+    }
   }
 
   function handleHandlePointerMove(
@@ -309,13 +319,13 @@ export function BubblesShell({
   ) {
     const active = dragRef.current;
     if (!active || active.id !== id || active.pointerId !== e.pointerId) return;
-    const next: DragState = {
-      ...active,
-      dx: e.clientX - active.startX,
-      dy: e.clientY - active.startY,
-    };
-    dragRef.current = next;
-    setDragState(next);
+    const dx = e.clientX - active.startX;
+    const dy = e.clientY - active.startY;
+    const node = cardRefs.current[id];
+    if (node) {
+      node.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      node.style.opacity = "0.92";
+    }
   }
 
   function handleHandlePointerUp(
@@ -328,8 +338,9 @@ export function BubblesShell({
     }
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
     const targetId = resolveDropTargetId(e.clientX, e.clientY, id);
+    resetDragPreview(id);
     dragRef.current = null;
-    setDragState(null);
+    setDraggingId(null);
     if (targetId) {
       const targetIndex = order.indexOf(targetId);
       if (targetIndex !== -1) {
@@ -426,10 +437,10 @@ export function BubblesShell({
         focusDurationSec={focusDurationSec}
       />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-4 lg:grid-cols-6">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-4 lg:grid-cols-6 lg:grid-flow-dense">
         {order.map((id, idx) => {
           const size = computeBubbleSize(id, weightCtx);
-          const isDragging = dragState?.id === id;
+          const isDragging = draggingId === id;
           const label = BUBBLE_LABELS[id];
 
           return (
@@ -446,14 +457,6 @@ export function BubblesShell({
               className={`flex min-w-0 flex-col gap-1.5 ${SIZE_COL_CLASS[size]} ${
                 isDragging ? "relative z-30" : ""
               }`}
-              style={
-                isDragging && dragState
-                  ? {
-                      transform: `translate3d(${dragState.dx}px, ${dragState.dy}px, 0)`,
-                      opacity: 0.92,
-                    }
-                  : undefined
-              }
             >
               <div className="flex items-center justify-between gap-1 px-1">
                 <button

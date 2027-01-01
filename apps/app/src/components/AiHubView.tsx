@@ -303,6 +303,7 @@ export function AiHubView() {
   const error = useAiHubStore((s) => s.error);
   const mutatingId = useAiHubStore((s) => s.mutatingId);
   const loadAll = useAiHubStore((s) => s.loadAll);
+  const refreshActivity = useAiHubStore((s) => s.refreshActivity);
   const setWritePolicy = useAiHubStore((s) => s.setWritePolicy);
   const createRequest = useAiHubStore((s) => s.createRequest);
   const cancelRequest = useAiHubStore((s) => s.cancelRequest);
@@ -325,8 +326,12 @@ export function AiHubView() {
   const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (androidMode) {
+      void refreshActivity();
+      return;
+    }
     void loadAll();
-    if (!androidMode && typeof api.mcpConfigGet === "function") {
+    if (typeof api.mcpConfigGet === "function") {
       let active = true;
       void api
         .mcpConfigGet(false)
@@ -338,7 +343,7 @@ export function AiHubView() {
         active = false;
       };
     }
-  }, [androidMode, loadAll]);
+  }, [androidMode, loadAll, refreshActivity]);
 
   useEffect(() => {
     return () => {
@@ -366,10 +371,12 @@ export function AiHubView() {
   );
 
   async function handleCopy(text: string, key: string, label: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setNotice("无法自动复制，请手动复制配置");
+      return;
+    }
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
+      await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setNotice(`已复制${label}`);
       if (copiedTimerRef.current !== null) {
@@ -379,7 +386,7 @@ export function AiHubView() {
         setCopiedKey(null);
       }, 2200);
     } catch {
-      setNotice(`请手动复制${label}`);
+      setNotice("无法自动复制，请手动复制配置");
     }
   }
 
@@ -512,13 +519,13 @@ export function AiHubView() {
               AI 活动记录
             </h1>
             <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              MCP 宿主运行在 Windows 桌面端，本机仅只读展示已同步的 AI 活动记录。
+              AI 中枢与外部 MCP 接入运行在 Windows 桌面端（在桌面端由 AI 调整的任务、清单、习惯与偏好会随加密同步自动更新到本机；下方仅只读展示本机记录的 AI 活动）。
             </p>
           </div>
           <button
             type="button"
             aria-label="刷新活动记录"
-            onClick={() => void loadAll()}
+            onClick={() => void refreshActivity()}
             className="faro-transition flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
             style={{
               borderColor: "var(--border-subtle)",
@@ -543,7 +550,7 @@ export function AiHubView() {
           <div className="glass-surface flex flex-col items-center justify-center gap-1.5 rounded-2xl p-8 text-center">
             <Bot size={20} style={{ color: "var(--text-tertiary)" }} />
             <p className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-              暂无已同步的 AI 活动记录
+              暂无本机记录的 AI 活动
             </p>
           </div>
         ) : (

@@ -132,6 +132,7 @@ fn run_mcp_stdio(db_override: Option<&std::path::Path>) -> i32 {
                                 return 1;
                             }
                         };
+                        let _ = faro_core::AiHubRepo::recover_interrupted_proposals(&db);
                         let host_ops = CliMcpHostOps::from_db(db_path, &db);
                         lazy_local = Some((db, host_ops));
                     }

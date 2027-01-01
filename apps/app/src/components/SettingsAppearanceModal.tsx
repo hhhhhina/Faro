@@ -317,7 +317,14 @@ export function SettingsAppearanceModal({
     [catalog],
   );
   const advancedReminderEntries = useMemo(
-    () => catalog.filter((e) => e.group === "reminders" && e.level !== "common"),
+    () =>
+      catalog.filter(
+        (e) =>
+          e.group === "reminders" &&
+          e.level !== "common" &&
+          e.key !== "custom_sound_file" &&
+          e.key !== "custom_sound_name",
+      ),
     [catalog],
   );
 
@@ -349,6 +356,8 @@ export function SettingsAppearanceModal({
             requestAndroidCalendarPermissions();
             setStatusMessage("已开启系统日历同步；请在系统弹窗中授予日历权限后再同步");
           }
+        } else {
+          triggerAndroidCalendarSync();
         }
         return;
       }
@@ -1039,23 +1048,25 @@ export function SettingsAppearanceModal({
                           bodyClassName="space-y-4 pt-3"
                         >
                           <CatalogSettingsRenderer entries={advancedAppearanceEntries} />
-                          <div
-                            className="flex justify-end border-t pt-3"
-                            style={{ borderColor: "var(--border-subtle)" }}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => onAskAiSetting?.("appearance")}
-                              className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
-                              style={{
-                                backgroundColor: "var(--accent-soft)",
-                                color: "var(--accent)",
-                              }}
+                          {!androidMode && (
+                            <div
+                              className="flex justify-end border-t pt-3"
+                              style={{ borderColor: "var(--border-subtle)" }}
                             >
-                              <Sparkles size={13} />
-                              让 AI 调整外观…
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                onClick={() => onAskAiSetting?.("appearance")}
+                                className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <Sparkles size={13} />
+                                让 AI 调整外观…
+                              </button>
+                            </div>
+                          )}
                         </CollapsibleSection>
                       </section>
                     </>
@@ -1558,18 +1569,20 @@ export function SettingsAppearanceModal({
                               </button>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => onAskAiSetting?.("reminders")}
-                              className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
-                              style={{
-                                backgroundColor: "var(--accent-soft)",
-                                color: "var(--accent)",
-                              }}
-                            >
-                              <Sparkles size={13} />
-                              让 AI 调整提醒…
-                            </button>
+                            {!androidMode && (
+                              <button
+                                type="button"
+                                onClick={() => onAskAiSetting?.("reminders")}
+                                className="faro-transition inline-flex h-[32px] items-center gap-1.5 rounded-xl px-3 text-[12px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <Sparkles size={13} />
+                                让 AI 调整提醒…
+                              </button>
+                            )}
                           </div>
                         </CollapsibleSection>
                       </section>

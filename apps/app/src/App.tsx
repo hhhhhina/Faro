@@ -90,7 +90,10 @@ export function App() {
     ],
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const lastNavEventAtRef = useRef<number>(0);
+  const lastNavEventRef = useRef<{ dir: "back" | "forward"; at: number }>({
+    dir: "back",
+    at: -Infinity,
+  });
 
   useEffect(() => {
     let active = true;
@@ -111,12 +114,13 @@ export function App() {
         .getState()
         .goForward(useAppStore.getState().activeView, applyHistoryView);
 
-    const shouldAcceptSideButtonNav = (): boolean => {
+    const shouldAcceptSideButtonNav = (dir: "back" | "forward"): boolean => {
       const now = Date.now();
-      if (now - lastNavEventAtRef.current < NAV_EVENT_DEDUPE_MS) {
+      const last = lastNavEventRef.current;
+      if (last.dir === dir && now - last.at < NAV_EVENT_DEDUPE_MS) {
         return false;
       }
-      lastNavEventAtRef.current = now;
+      lastNavEventRef.current = { dir, at: now };
       return true;
     };
 
@@ -131,12 +135,12 @@ export function App() {
     const handleMouseUp = (e: MouseEvent) => {
       if (e.button === 3) {
         e.preventDefault();
-        if (shouldAcceptSideButtonNav()) {
+        if (shouldAcceptSideButtonNav("back")) {
           triggerBack();
         }
       } else if (e.button === 4) {
         e.preventDefault();
-        if (shouldAcceptSideButtonNav()) {
+        if (shouldAcceptSideButtonNav("forward")) {
           triggerForward();
         }
       }
@@ -160,7 +164,7 @@ export function App() {
 
     if (hasTauriRuntime()) {
       void onNavBack(() => {
-        if (!active || !shouldAcceptSideButtonNav()) return;
+        if (!active || !shouldAcceptSideButtonNav("back")) return;
         triggerBack();
       })
         .then((fn) => {
@@ -173,7 +177,7 @@ export function App() {
         .catch(() => {});
 
       void onNavForward(() => {
-        if (!active || !shouldAcceptSideButtonNav()) return;
+        if (!active || !shouldAcceptSideButtonNav("forward")) return;
         triggerForward();
       })
         .then((fn) => {
@@ -204,7 +208,11 @@ export function App() {
     void useThemeStore.getState().loadAppearance();
     void usePreferencesStore.getState().loadAll();
     void useAppStore.getState().refreshAll();
-    void useAiHubStore.getState().loadAll();
+    if (isAndroidNative()) {
+      void useAiHubStore.getState().refreshActivity();
+    } else {
+      void useAiHubStore.getState().loadAll();
+    }
     void useEconomyStore
       .getState()
       .refreshSummary(useAppStore.getState().todayDate);
@@ -276,7 +284,7 @@ export function App() {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
-      void useAiHubStore.getState().loadAll();
+      void useAiHubStore.getState().refreshActivity();
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
       const current = useAppStore.getState().activeView;
@@ -302,7 +310,11 @@ export function App() {
       if (!active) return;
       useAppStore.getState().bumpDataVersion();
       void useAppStore.getState().refreshAll();
-      void useAiHubStore.getState().loadAll();
+      if (isAndroidNative()) {
+        void useAiHubStore.getState().refreshActivity();
+      } else {
+        void useAiHubStore.getState().loadAll();
+      }
       void useThemeStore.getState().loadAppearance();
       void usePreferencesStore.getState().loadAll();
       void useEconomyStore
@@ -587,6 +599,7 @@ export function App() {
         <HistoryDrawer />
         <SettingsAppearanceModal
           onAskAiSetting={(group) => {
+            if (isAndroidNative()) return;
             const text =
               group === "appearance"
                 ? "帮我调整外观设置"

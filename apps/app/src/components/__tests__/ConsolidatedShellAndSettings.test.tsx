@@ -559,6 +559,15 @@ describe("Task 5: 4-Destination Shell, Focus Hub, History Drawer & Slim 3-Page S
       expect(useNavigationStore.getState().popTopOverlay()).toBe(true);
     });
     expect(useAppStore.getState().historyDrawerOpen).toBe(false);
+
+    // When aiActivityList rejects, HistoryDrawer shows error and does NOT display heuristic fallback
+    mockApi.aiActivityList.mockRejectedValueOnce(new Error("AI 活动查询失败"));
+    act(() => {
+      useAppStore.getState().openHistoryDrawer("ai_activity");
+    });
+    await screen.findByText("AI 活动查询失败");
+    expect(screen.queryByText("AI 批量排期")).toBeNull();
+    expect(screen.queryByText("CLI 清理")).toBeNull();
   });
 
   it("SettingsAppearanceModal renders 3 pages (外观/提醒/数据与同步) with <= 5 Common controls per page and collapsed Advanced rendered generically from settingsCatalogGet", async () => {

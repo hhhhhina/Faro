@@ -426,6 +426,27 @@ fn tool_requires_write(name: &str) -> Option<bool> {
     }
 }
 
+fn normalize_mcp_source_agent(raw: Option<&str>) -> String {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "mcp".to_string();
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    let already_prefixed = ["mcp", "ai", "agent", "cli"].iter().any(|prefix| {
+        lower == *prefix
+            || lower.strip_prefix(prefix).is_some_and(|rest| {
+                rest.starts_with(':')
+                    || rest.starts_with('-')
+                    || rest.starts_with('_')
+                    || rest.starts_with('/')
+            })
+    });
+    if already_prefixed {
+        trimmed.to_string()
+    } else {
+        format!("mcp:{trimmed}")
+    }
+}
+
 fn dispatch_tool_call(
     db: &FaroDb,
     tool_name: &str,
@@ -438,12 +459,9 @@ fn dispatch_tool_call(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(DEFAULT_TZ);
     let today = resolve_date_arg(args.get("date").and_then(Value::as_str), tz)?;
-    let source_agent = args
-        .get("source_agent")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("mcp");
+    let source_agent_owned =
+        normalize_mcp_source_agent(args.get("source_agent").and_then(Value::as_str));
+    let source_agent = source_agent_owned.as_str();
 
     match tool_name {
         // ---- Read tools (13) ----
@@ -1811,28 +1829,7 @@ fn validate_update_settings_args(db: &FaroDb, args: &Value) -> Result<ValidatedS
             match val {
                 Value::Null => {}
                 Value::String(s) => {
-                    let trimmed = s.trim();
-                    let lower = trimmed.to_ascii_lowercase();
-                    if trimmed.is_empty() {
-                        return Err(FaroError::Validation(
-                            "import_custom_sound_path cannot be empty".into(),
-                        ));
-                    }
-                    if trimmed.contains('\0')
-                        || lower.starts_with("http://")
-                        || lower.starts_with("https://")
-                        || lower.starts_with("ftp://")
-                        || lower.starts_with("//")
-                    {
-                        return Err(FaroError::Validation(
-                            "import_custom_sound_path must be a local file path".into(),
-                        ));
-                    }
-                    if SettingsRepo::path_contains_parent_dir(trimmed) {
-                        return Err(FaroError::Validation(
-                            "import_custom_sound_path cannot contain parent-directory traversal ('..')".into(),
-                        ));
-                    }
+                    let trimmed = SettingsRepo::validate_local_import_path(&s)?;
                     import_sound_path = Some(trimmed.to_string());
                 }
                 _ => {
@@ -3579,7 +3576,7 @@ mod tests {
 
         // Undo rolls back attach_prep_draft cleanly!
         let undone = PlanningEngine::undo_batch(&db, Some(&batch_id)).unwrap();
-        assert_eq!(undone.source, "claude-desktop");
+        assert_eq!(undone.source, "mcp:claude-desktop");
         assert_eq!(TaskRepo::get(&db, &task_id).unwrap().micro_step_0, None);
 
         // 3. complete_task awards points -> then redeem_wish succeeds
@@ -4980,12 +4977,20 @@ mod tests {
         let host = NoopMcpHostOps;
         AiHubRepo::set_write_policy(&db, AiWritePolicy::Approve).unwrap();
 
-        // Path traversal rejected immediately at queue time for both sound import and wallpaper.
+        // Path traversal, UNC, Win32 device, and URI paths rejected immediately at queue time.
         for bad_args in [
             json!({ "reminder_settings": { "import_custom_sound_path": "../../evil.wav" } }),
             json!({ "reminder_settings": { "import_custom_sound_path": "a\\..\\evil.wav" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": r"\\server\share\a.wav" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": r"\\?\C:\a.wav" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": r"\\.\pipe\x" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": "//host/share/a.wav" } }),
+            json!({ "reminder_settings": { "import_custom_sound_path": "file:///C:/a.wav" } }),
             json!({ "local_appearance": { "background_image_path": "../secret.png" } }),
             json!({ "local_appearance": { "background_image_path": "C:/safe\\..\\evil.png" } }),
+            json!({ "local_appearance": { "background_image_path": r"\\server\share\bg.png" } }),
+            json!({ "local_appearance": { "background_image_path": r"\\?\C:\bg.png" } }),
+            json!({ "local_appearance": { "background_image_path": r"\\.\pipe\x" } }),
         ] {
             let res = handle_mcp_request_with_meta(
                 &db,
@@ -5070,5 +5075,74 @@ mod tests {
         );
         assert!(valid_q.mutated);
         assert!(!valid_q.sync_changed);
+
+        // Empty background_image_path remains valid (clears wallpaper).
+        let clear_bg = handle_mcp_request_with_meta(
+            &db,
+            McpScope::ReadWrite,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_settings",
+                    "arguments": { "local_appearance": { "background_image_path": "" } }
+                }
+            }),
+            &host,
+        );
+        assert!(clear_bg.mutated);
+        assert_eq!(clear_bg.response.unwrap()["result"]["isError"], false);
+    }
+
+    #[test]
+    fn custom_source_agent_is_normalized_and_visible_in_ai_activity() {
+        use crate::ai_hub::AiHubRepo;
+
+        let db = FaroDb::open_in_memory().unwrap();
+        let host = NoopMcpHostOps;
+
+        for (raw_agent, expected_source) in [
+            ("claude-desktop", "mcp:claude-desktop"),
+            ("cursor", "mcp:cursor"),
+            ("antigravity", "mcp:antigravity"),
+            ("mcp", "mcp"),
+            ("ai:planner", "ai:planner"),
+            ("MCP:custom", "MCP:custom"),
+        ] {
+            let res = handle_mcp_request_with_meta(
+                &db,
+                McpScope::ReadWrite,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "create_task",
+                        "arguments": {
+                            "title": format!("来自 {raw_agent}"),
+                            "source_agent": raw_agent
+                        }
+                    }
+                }),
+                &host,
+            );
+            assert!(res.mutated);
+            let resp = res.response.unwrap();
+            assert_eq!(resp["result"]["isError"], false);
+            assert_eq!(
+                resp["result"]["structuredContent"]["source_agent"],
+                expected_source
+            );
+        }
+
+        let activity = AiHubRepo::list_ai_activity(&db, 20).unwrap();
+        let sources: Vec<&str> = activity.iter().map(|e| e.source.as_str()).collect();
+        assert!(sources.contains(&"mcp:claude-desktop"), "{sources:?}");
+        assert!(sources.contains(&"mcp:cursor"), "{sources:?}");
+        assert!(sources.contains(&"mcp:antigravity"), "{sources:?}");
+        assert!(sources.contains(&"mcp"), "{sources:?}");
+        assert!(sources.contains(&"ai:planner"), "{sources:?}");
+        assert!(sources.contains(&"MCP:custom"), "{sources:?}");
     }
 }

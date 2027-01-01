@@ -89,7 +89,11 @@ class MainActivity : TauriActivity() {
                         }
                         wv.evaluateJavascript("window.__faroBack ? !!window.__faroBack() : false") { result ->
                             if (result != "true") {
-                                runOnUiThread { moveTaskToBack(true) }
+                                runOnUiThread {
+                                    if (!isFinishing && !isDestroyed) {
+                                        moveTaskToBack(true)
+                                    }
+                                }
                             }
                         }
                     }

@@ -18,6 +18,7 @@ import {
   type Priority,
   type Task,
 } from "../../lib/api";
+import { isAndroidNative } from "../../lib/androidBridge";
 import { useAiHubStore } from "../../stores/aiHubStore";
 import { useAppStore, type CalendarMode } from "../../stores/appStore";
 import { useEconomyStore } from "../../stores/economyStore";
@@ -36,11 +37,15 @@ export function getLocalDayRangeMs(dateStr: string): [number, number] {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
   if (!match) {
     const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    return [start, start + 86_400_000];
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const d = now.getDate();
+    return [new Date(y, m, d).getTime(), new Date(y, m, d + 1).getTime()];
   }
-  const start = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
-  return [start, start + 86_400_000];
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()];
 }
 
 export function formatDurationShort(totalSeconds: number): string {
@@ -704,8 +709,16 @@ export function RewardsBubble({ pinned, onTogglePin }: RewardsBubbleProps) {
     () => wishes.filter((w) => w.status === "active" || w.status === "locked_t3"),
     [wishes],
   );
+  const secondaryWishes = useMemo(
+    () => (lockedT3 ? activeWishes.filter((w) => w.id !== lockedT3.id) : activeWishes),
+    [activeWishes, lockedT3],
+  );
   const itemCount =
-    activeWishes.length > 0 ? activeWishes.length : spend > 0 || t3Pct > 0 ? 1 : 0;
+    activeWishes.length > 0 || lockedT3
+      ? Math.max(activeWishes.length, lockedT3 ? 1 : 0)
+      : spend > 0 || t3Pct > 0
+        ? 1
+        : 0;
   const actionableCount = lockedT3 ? 1 : 0;
 
   return (
@@ -752,13 +765,15 @@ export function RewardsBubble({ pinned, onTogglePin }: RewardsBubbleProps) {
           </div>
         )}
 
-        {activeWishes.length === 0 ? (
-          <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
-            暂无进行中的心愿
-          </p>
+        {secondaryWishes.length === 0 ? (
+          !lockedT3 && (
+            <p className="text-[0.6875rem]" style={{ color: "var(--text-tertiary)" }}>
+              暂无进行中的心愿
+            </p>
+          )
         ) : (
           <div className="flex flex-col gap-1">
-            {activeWishes.slice(0, 3).map((wish) => (
+            {secondaryWishes.slice(0, 3).map((wish) => (
               <div
                 key={wish.id}
                 className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[0.6875rem]"
@@ -789,6 +804,7 @@ export interface AiBubbleProps {
 }
 
 export function AiBubble({ todayDate, pinned, onTogglePin }: AiBubbleProps) {
+  const androidMode = isAndroidNative();
   const setActiveView = useAppStore((s) => s.setActiveView);
   const status = useAiHubStore((s) => s.status);
   const requests = useAiHubStore((s) => s.requests);
@@ -801,10 +817,14 @@ export function AiBubble({ todayDate, pinned, onTogglePin }: AiBubbleProps) {
   const pendingProposals = proposals.filter((p) => p.status === "pending").length;
   const pendingCount = pendingRequests + pendingProposals;
 
-  const itemCount = pendingCount > 0 ? pendingCount : connected ? 1 : 0;
-  const actionableCount = pendingCount > 0 ? pendingCount : connected ? 1 : 0;
+  const itemCount = androidMode ? 0 : pendingCount > 0 ? pendingCount : connected ? 1 : 0;
+  const actionableCount = androidMode ? 0 : pendingCount > 0 ? pendingCount : connected ? 1 : 0;
 
   async function handlePlanToday() {
+    if (androidMode) {
+      await setActiveView({ key: "ai" });
+      return;
+    }
     if (submitting) return;
     setSubmitting(true);
     try {
@@ -824,42 +844,64 @@ export function AiBubble({ todayDate, pinned, onTogglePin }: AiBubbleProps) {
       icon={<Sparkles size={13} />}
       itemCount={itemCount}
       actionableCount={actionableCount}
-      summaryText={`${connected ? "在线" : "待连接"} · 待处理 ${pendingCount}`}
+      summaryText={
+        androidMode ? "桌面端运行 · 只读活动" : `${connected ? "在线" : "待连接"} · 待处理 ${pendingCount}`
+      }
       pinned={pinned}
       onTogglePin={onTogglePin}
       onNavigate={() => void setActiveView({ key: "ai" })}
     >
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[0.6875rem]">
-          <span
-            className="inline-flex items-center gap-1.5 font-medium"
-            style={{ color: connected ? "#059669" : "var(--text-secondary)" }}
+      {androidMode ? (
+        <div className="space-y-2">
+          <p className="text-[0.6875rem] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            AI 中枢与 MCP 运行在 Windows 桌面端，点击查看本机 AI 活动记录。
+          </p>
+          <button
+            type="button"
+            onClick={() => void setActiveView({ key: "ai" })}
+            className="faro-transition cloudy-press flex w-full items-center justify-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium hover:brightness-95"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+            }}
           >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: connected ? "#10b981" : "var(--text-tertiary)" }}
-            />
-            {connected ? "已连接" : "待连接"}
-          </span>
-          <span
-            className="tabular-nums"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            请求 {pendingRequests} · 提案 {pendingProposals}
-          </span>
+            查看 AI 活动
+          </button>
         </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[0.6875rem]">
+            <span
+              className="inline-flex items-center gap-1.5 font-medium"
+              style={{ color: connected ? "#059669" : "var(--text-secondary)" }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: connected ? "#10b981" : "var(--text-tertiary)" }}
+              />
+              {connected ? "已连接" : "待连接"}
+            </span>
+            <span
+              className="tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              请求 {pendingRequests} · 提案 {pendingProposals}
+            </span>
+          </div>
 
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={() => void handlePlanToday()}
-          className="faro-transition cloudy-press flex w-full items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white hover:brightness-105 disabled:opacity-50"
-          style={{ backgroundColor: "var(--accent)" }}
-        >
-          <Sparkles size={12} />
-          让 AI 规划今天
-        </button>
-      </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handlePlanToday()}
+            className="faro-transition cloudy-press flex w-full items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-white hover:brightness-105 disabled:opacity-50"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            <Sparkles size={12} />
+            让 AI 规划今天
+          </button>
+        </div>
+      )}
     </AdaptiveBubble>
   );
 }
@@ -920,7 +962,7 @@ export function useHomeWidgetStats(todayDate: string, dataVersion: number): {
     if (economy.summary === null) {
       void economy.refreshSummary(todayDate);
     }
-    if (economy.wishes.length === 0 && typeof api.wishList === "function") {
+    if (typeof api.wishList === "function") {
       void economy.refreshWishes(false);
     }
   }, [todayDate, dataVersion]);

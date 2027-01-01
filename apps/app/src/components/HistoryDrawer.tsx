@@ -27,7 +27,7 @@ const HISTORY_TABS: ReadonlyArray<{ id: HistoryTab; label: string }> = [
   { id: "ai_activity", label: "AI 活动" },
 ];
 
-const AI_SOURCE_RE = /(mcp|ai|agent|cli)/i;
+const AI_SOURCE_RE = /^(?:mcp|ai|agent|cli)(?:$|[:\-_/.\s])|\b(?:mcp|ai|agent|cli)\b/i;
 
 function formatTimestamp(ms: number | null): string {
   if (!ms) return "";
@@ -127,7 +127,7 @@ export function HistoryDrawer() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setAiActivityEntries(null);
+          setAiActivityEntries([]);
           setError(err instanceof Error ? err.message : String(err));
         }
       })
@@ -139,12 +139,12 @@ export function HistoryDrawer() {
     };
   }, [open, activeTab, dataVersion]);
 
-  const aiEntries = useMemo(
-    () =>
-      aiActivityEntries ??
-      undoHistory.filter((entry) => AI_SOURCE_RE.test(entry.source)),
-    [aiActivityEntries, undoHistory],
-  );
+  const aiEntries = useMemo(() => {
+    if (typeof api.aiActivityList === "function") {
+      return aiActivityEntries ?? [];
+    }
+    return undoHistory.filter((entry) => AI_SOURCE_RE.test(entry.source));
+  }, [aiActivityEntries, undoHistory]);
 
   async function handleReopen(task: Task) {
     setBusyId(task.id);

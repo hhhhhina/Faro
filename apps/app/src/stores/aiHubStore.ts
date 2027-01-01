@@ -30,6 +30,7 @@ export interface AiHubStoreState {
   mutatingId: string | null;
 
   loadAll: () => Promise<void>;
+  refreshActivity: () => Promise<void>;
   setWritePolicy: (policy: AiWritePolicy) => Promise<void>;
   createRequest: (
     text: string,
@@ -112,6 +113,29 @@ export const useAiHubStore = create<AiHubStoreState>((set, get) => ({
 
     patch.error = errors.length > 0 ? errors.join("；") : null;
     set(patch);
+  },
+
+  refreshActivity: async () => {
+    const seq = ++loadSeq;
+    set({ loading: true });
+    try {
+      const items =
+        typeof api.aiActivityList === "function"
+          ? await api.aiActivityList(50)
+          : get().activity;
+      if (seq !== loadSeq) return;
+      set({
+        activity: Array.isArray(items) ? items : [],
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      set({
+        loading: false,
+        error: errorMessage(err),
+      });
+    }
   },
 
   setWritePolicy: async (policy) => {

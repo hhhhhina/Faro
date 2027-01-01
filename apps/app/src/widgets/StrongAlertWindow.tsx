@@ -423,7 +423,7 @@ export function StrongAlertWindow() {
         <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex items-center gap-1.5 overflow-hidden">
             <span
-              className="shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
               style={
                 isStrong
                   ? {
@@ -440,7 +440,7 @@ export function StrongAlertWindow() {
             </span>
             {isEscalated && (
               <span
-                className="shrink-0 truncate rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                className="shrink-0 truncate rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
                 style={{
                   backgroundColor: "rgba(239, 68, 68, 0.14)",
                   color: "#dc2626",

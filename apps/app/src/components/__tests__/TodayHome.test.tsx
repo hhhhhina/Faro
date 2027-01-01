@@ -868,4 +868,56 @@ describe("TodayHomeView — Cockpit & Adaptive Bubbles", () => {
       }
     }
   });
+
+  it("6. refreshes wishes when dataVersion bumps even with non-empty wishes, avoids duplicating lockedT3, and hides layout switch in matrix mode", async () => {
+    const lockedT3 = makeWish({ id: "w-t3", title: "周末短途旅行", status: "locked_t3" });
+    const sideWish = makeWish({
+      id: "w-t1",
+      tier: "t1",
+      title: "冰美式",
+      cost: 25,
+      status: "active",
+    });
+    useEconomyStore.setState({
+      summary: makeSummary({ locked_t3_wish: lockedT3 }),
+      wishes: [lockedT3, sideWish],
+    });
+    mockApi.wishList.mockResolvedValue([lockedT3, sideWish]);
+
+    render(<TodayHomeView />);
+    await screen.findByTestId("home-cockpit-shell");
+
+    // lockedT3 appears only once in RewardsBubble (not duplicated in active list below)
+    const rewardsBubble = screen.getByTestId("adaptive-bubble-rewards");
+    expect(within(rewardsBubble).getAllByText("周末短途旅行")).toHaveLength(1);
+    expect(within(rewardsBubble).getByText("冰美式")).toBeTruthy();
+
+    // Bumping dataVersion refreshes wishes even though wishes is already non-empty
+    mockApi.wishList.mockClear();
+    const updatedWish = makeWish({
+      id: "w-t2",
+      tier: "t2",
+      title: "新机械键盘",
+      cost: 120,
+      status: "active",
+    });
+    mockApi.wishList.mockResolvedValue([lockedT3, updatedWish]);
+
+    act(() => {
+      useAppStore.getState().bumpDataVersion();
+    });
+
+    await waitFor(() => {
+      expect(mockApi.wishList).toHaveBeenCalledWith(false);
+      expect(within(rewardsBubble).getByText("新机械键盘")).toBeTruthy();
+    });
+
+    // Switching to Matrix mode hides home-layout-switch
+    expect(screen.getByTestId("home-layout-switch")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "四象限" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("eisenhower-view")).toBeTruthy();
+      expect(screen.queryByTestId("home-layout-switch")).toBeNull();
+    });
+  });
 });
