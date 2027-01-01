@@ -370,7 +370,7 @@ export function SettingsAiMemoryTab() {
             style={{ color: "var(--text-primary)" }}
           >
             <Brain size={14} style={{ color: "var(--accent)" }} />
-            Faro 记忆灯塔（≤200 字蒸馏简报与本地事实）
+            记忆灯塔
           </h4>
           <button
             type="button"
@@ -645,7 +645,7 @@ export function SettingsAiMemoryTab() {
               BYOA MCP 本地/局域网网关
             </h4>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              零 Node 依赖纯 Rust 网关 · 40 个全量控制工具（faro mcp / /mcp，覆盖全部非密钥设置与任务/日历/习惯/心愿 CRUD，所有写入可一键撤销）
+              40 个工具 · 支持 faro mcp / /mcp，写入可撤销
             </p>
           </div>
 
@@ -848,7 +848,7 @@ export function SettingsAiMemoryTab() {
               可选单点 AI（DeepSeek / 硅基流动 / 本地 Ollama）
             </h4>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              100% 可选 · 默认关闭 · 零聊天框 · 仅在「AI 侦察破盾」与「倾倒盒整理」原地触发，配置仅存本机
+              默认关闭，仅用于任务拆解与整理，配置仅存本机
             </p>
           </div>
 

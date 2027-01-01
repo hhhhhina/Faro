@@ -463,7 +463,10 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     expect(within(view).getByText(/12 次/)).toBeTruthy();
 
     // Only Connection, Requests, Proposals are open by default; Activity, Policy, Advanced collapsed
-    const connBtn = screen.getByRole("button", { name: /连接详情与接入向导/ });
+    const connBtn = screen.getByRole("button", { name: /连接与令牌/ });
+    expect(screen.queryByText("通用 / DSH / WorkBuddy")).toBeNull();
+    expect(screen.queryByText("宿主状态")).toBeNull();
+    expect(screen.queryByText("待处理队列")).toBeNull();
     expect(connBtn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(connBtn);
     expect(connBtn.getAttribute("aria-expanded")).toBe("true");
@@ -475,7 +478,7 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     expect(screen.getByRole("button", { name: /提案审批/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: /AI 活动流/ }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("button", { name: /写入策略/ }).getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByRole("button", { name: /高级（记忆与可选模型）/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: /^高级/ }).getAttribute("aria-expanded")).toBe("false");
 
     // Verify all 5 config snippet tabs and copy actions
     const tablist = screen.getByRole("tablist", { name: "MCP 客户端配置片段" });
@@ -575,14 +578,16 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
       await screen.findByText("目标任务已被本地修改，请让 Agent 重新生成提案"),
     ).toBeTruthy();
 
-    // Create request via template chip + send
-    fireEvent.click(screen.getByRole("button", { name: "规划今天" }));
+    // Prompt template chips are removed; create request directly via input
+    expect(screen.queryByRole("button", { name: "规划今天" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "规划本周" })).toBeNull();
     const input = screen.getByLabelText("委托单内容") as HTMLInputElement;
-    expect(input.value).toContain("规划今天");
+    expect(input.placeholder).toBe("写下要处理的事项…");
+    fireEvent.change(input, { target: { value: "帮我规划今天" } });
     fireEvent.click(screen.getByRole("button", { name: "发送委托" }));
     await waitFor(() => {
       expect(mockApi.aiRequestCreate).toHaveBeenCalledWith(
-        expect.stringContaining("规划今天"),
+        "帮我规划今天",
         "request",
         null,
       );
@@ -660,7 +665,7 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     expect(within(view).getByText(/下方仅只读展示本机记录的 AI 活动/)).toBeTruthy();
     expect(within(view).queryByText(/已同步的 AI 活动记录/)).toBeNull();
     expect(within(view).queryByRole("button", { name: "复制配置" })).toBeNull();
-    expect(within(view).queryByRole("button", { name: /轮换 Token/ })).toBeNull();
+    expect(within(view).queryByRole("button", { name: /^轮换/ })).toBeNull();
     expect(within(view).queryByRole("radiogroup", { name: "AI 写入策略" })).toBeNull();
 
     // Android must ONLY invoke aiActivityList (zero unused desktop RPCs)
@@ -780,9 +785,59 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     });
     render(<AiHubView />);
     await screen.findByTestId("ai-hub-view");
-    fireEvent.click(screen.getByRole("button", { name: /连接详情与接入向导/ }));
+    fireEvent.click(screen.getByRole("button", { name: /连接与令牌/ }));
     fireEvent.click(screen.getByRole("button", { name: "复制配置" }));
     expect(await screen.findByText("无法自动复制，请手动复制配置")).toBeTruthy();
     expect(screen.queryByText(/已复制/)).toBeNull();
+  });
+
+  it("6. collapses completed/cancelled requests into History (N), hides single items, and clears history with localStorage persistence", async () => {
+    const mk = (id: string, text: string, status: AiRequest["status"]): AiRequest => ({
+      id, text, source: "ai_hub", kind: "request", status,
+      context_json: null, result_summary: null, batch_id: null,
+      created_at: 1735601000000, claimed_at: null, done_at: null, updated_at: 1735601000000,
+    });
+    mockApi.aiRequestList.mockResolvedValue([
+      mk("req-active", "待处理委托", "pending"),
+      mk("req-done", "已完成委托", "done"),
+      mk("req-cancelled", "已取消委托", "cancelled"),
+    ]);
+
+    const store = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+        clear: () => { store.clear(); },
+      },
+    });
+    try {
+    render(<AiHubView />);
+
+    expect(await screen.findByText("待处理委托")).toBeTruthy();
+    expect(screen.queryByTestId("ai-request-req-done")).toBeNull();
+    expect(screen.queryByTestId("ai-request-req-cancelled")).toBeNull();
+
+    const historyToggle = screen.getByRole("button", { name: /历史记录 \(2\)/ });
+    expect(historyToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(historyToggle);
+    expect(await screen.findByTestId("ai-request-req-done")).toBeTruthy();
+    expect(screen.getByTestId("ai-request-req-cancelled")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "移除历史记录：已完成委托" }));
+    expect(screen.queryByTestId("ai-request-req-done")).toBeNull();
+    expect(screen.getByRole("button", { name: /历史记录 \(1\)/ })).toBeTruthy();
+    expect(window.localStorage.getItem("faro.aiHub.hiddenRequestIds")).toContain("req-done");
+
+    fireEvent.click(screen.getByRole("button", { name: "清空历史" }));
+    expect(screen.queryByTestId("ai-request-req-cancelled")).toBeNull();
+    expect(screen.queryByRole("button", { name: /历史记录/ })).toBeNull();
+    expect(window.localStorage.getItem("faro.aiHub.hiddenRequestIds")).toContain("req-cancelled");
+    } finally {
+      if (prevStorage) Object.defineProperty(window, "localStorage", prevStorage);
+    }
   });
 });

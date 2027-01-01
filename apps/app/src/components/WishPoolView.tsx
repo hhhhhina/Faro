@@ -230,7 +230,7 @@ export function WishPoolView() {
             心愿池
           </h1>
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-            消费池与梦想值双轨并行 · 兑现日常小奖绝不扣减 T3 终极梦想进度
+            日常奖励与长期梦想分开记账
           </p>
         </div>
 

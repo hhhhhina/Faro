@@ -126,7 +126,7 @@ export function EisenhowerView() {
             四象限
           </h1>
           <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-            拖拽任务卡片到任意象限即可覆写归类
+            拖放调整象限
           </p>
         </div>
         <span

@@ -7,13 +7,13 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
-  Plug,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
@@ -34,44 +34,34 @@ import { CollapsibleSection } from "./CollapsibleSection";
 import { AGENT_PROMPT_TEXT, MCP_CLIENT_TABS as SNIPPET_TABS, type SnippetClientId } from "../lib/mcpPresets";
 import { SettingsAiMemoryTab } from "./SettingsAiMemoryTab";
 
-const REQUEST_TEMPLATES: ReadonlyArray<{
-  label: string;
-  kind: AiRequestKind;
-  text: string;
-  contextJson?: Record<string, unknown> | null;
-}> = [
-  {
-    label: "规划今天",
-    kind: "request",
-    text: "帮我规划今天的工作重点和合理时间安排",
-  },
-  {
-    label: "规划本周",
-    kind: "request",
-    text: "帮我梳理本周优先级并平衡每天负载",
-  },
-  {
-    label: "整理收集箱",
-    kind: "request",
-    text: "帮我整理收集箱里的零散任务并建议分类和日期",
-  },
-  {
-    label: "调整提醒设置",
-    kind: "request",
-    text: "帮我优化提醒方式和免打扰时段设置",
-    contextJson: { settings_group: "reminders" },
-  },
-  {
-    label: "拆解高难任务",
-    kind: "request",
-    text: "帮我找出一项高抗拒度任务并拆解成可立即开始的破冰微步",
-  },
-  {
-    label: "快速倾倒",
-    kind: "dump",
-    text: "",
-  },
-];
+const HIDDEN_REQUESTS_STORAGE_KEY = "faro.aiHub.hiddenRequestIds";
+
+function readHiddenRequestIds(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_REQUESTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((item): item is string => typeof item === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeHiddenRequestIds(ids: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(HIDDEN_REQUESTS_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function isActiveRequestStatus(status: AiRequestStatus): boolean {
+  return status === "pending" || status === "claimed";
+}
 
 const REQUEST_STATUS_META: Record<
   AiRequestStatus,
@@ -267,6 +257,9 @@ export function AiHubView() {
   const [requestText, setRequestText] = useState("");
   const [requestKind, setRequestKind] = useState<AiRequestKind>("request");
   const [pendingContext, setPendingContext] = useState<Record<string, unknown> | null>(null);
+  const [hiddenRequestIds, setHiddenRequestIds] = useState<Set<string>>(() =>
+    readHiddenRequestIds(),
+  );
   const requestInputRef = useRef<HTMLInputElement | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -298,10 +291,18 @@ export function AiHubView() {
     };
   }, []);
 
-  const pendingRequestCount = useMemo(
-    () => requests.filter((r) => r.status === "pending" || r.status === "claimed").length,
+  const activeRequests = useMemo(
+    () => requests.filter((r) => isActiveRequestStatus(r.status)),
     [requests],
   );
+  const historyRequests = useMemo(
+    () =>
+      requests.filter(
+        (r) => !isActiveRequestStatus(r.status) && !hiddenRequestIds.has(r.id),
+      ),
+    [requests, hiddenRequestIds],
+  );
+  const pendingRequestCount = activeRequests.length;
   const pendingProposals = useMemo(
     () => proposals.filter((p) => p.status === "pending"),
     [proposals],
@@ -379,13 +380,23 @@ export function AiHubView() {
     }
   }
 
-  function handleSelectTemplate(tpl: (typeof REQUEST_TEMPLATES)[number]) {
-    setRequestKind(tpl.kind);
-    if (tpl.text) {
-      setRequestText(tpl.text);
-    }
-    setPendingContext(tpl.contextJson ?? null);
-    requestInputRef.current?.focus();
+  function handleHideRequest(id: string) {
+    setHiddenRequestIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      writeHiddenRequestIds(next);
+      return next;
+    });
+  }
+
+  function handleClearHistory() {
+    setHiddenRequestIds((prev) => {
+      const next = new Set(prev);
+      for (const req of historyRequests) next.add(req.id);
+      writeHiddenRequestIds(next);
+      return next;
+    });
+    setNotice("已清空历史记录");
   }
 
   async function handlePolicyChange(policy: AiWritePolicy) {
@@ -516,62 +527,46 @@ export function AiHubView() {
       data-testid="ai-hub-view"
       className="custom-scrollbar flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4 sm:p-6"
     >
-      {/* Hero Header */}
-      <header className="glass-card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <span
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
-            style={{
-              backgroundColor: "var(--accent-soft)",
-              color: "var(--accent)",
-            }}
+      {/* Minimal Single-Line Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1
+            className="shrink-0 text-lg font-bold tracking-tight"
+            style={{ color: "var(--text-primary)" }}
           >
-            <Sparkles size={18} />
-          </span>
-          <div className="min-w-0">
-            <h1
-              className="text-lg font-bold tracking-tight"
-              style={{ color: "var(--text-primary)" }}
-            >
-              AI 工作台
-            </h1>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              连接你自己的外部 Agent（MCP），在同一处派发委托、审批提案与回看活动
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+            AI 工作台
+          </h1>
           <span
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums"
-            style={{
-              backgroundColor: lastSeen ? "rgba(16, 185, 129, 0.14)" : "var(--bg-hover)",
-              color: lastSeen ? "#059669" : "var(--text-secondary)",
-            }}
+            className="inline-flex min-w-0 items-center gap-1.5 truncate text-[12px] tabular-nums"
+            style={{ color: lastSeen ? "#059669" : "var(--text-tertiary)" }}
           >
             <span
-              className="h-1.5 w-1.5 rounded-full"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
               style={{ backgroundColor: lastSeen ? "#10b981" : "var(--text-tertiary)" }}
             />
-            {lastSeen ? `${lastSeen.agent_name} 已连接` : "等待 Agent 连接"}
+            <span className="truncate">
+              {lastSeen
+                ? `${lastSeen.agent_name} · 今日 ${lastSeen.calls_today} 次 · ${toolCount} 个工具`
+                : `未连接 Agent · ${toolCount} 个工具`}
+            </span>
           </span>
-
-          <button
-            type="button"
-            aria-label="刷新 AI 工作台"
-            disabled={loading}
-            onClick={() => void loadAll()}
-            className="faro-transition inline-flex h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
-            style={{
-              borderColor: "var(--border-subtle)",
-              backgroundColor: "var(--bg-elevated)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-            刷新
-          </button>
         </div>
+
+        <button
+          type="button"
+          aria-label="刷新 AI 工作台"
+          disabled={loading}
+          onClick={() => void loadAll()}
+          className="faro-transition inline-flex h-[28px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50"
+          style={{
+            borderColor: "var(--border-subtle)",
+            backgroundColor: "var(--bg-elevated)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+          刷新
+        </button>
       </header>
 
       {notice && (
@@ -615,123 +610,41 @@ export function AiHubView() {
         </div>
       )}
 
-      {/* Compact Primary Status Strip (always visible) */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Plug size={12} style={{ color: "var(--accent)" }} />宿主状态</div>
-          <p className="mt-0.5 text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{toolCount} 个工具 · {writePolicy === "approve" ? "需确认" : "自动执行"}</p>
-        </div>
-        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Bot size={12} style={{ color: "var(--accent)" }} />最近连接</div>
-          <p className="mt-0.5 truncate text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{lastSeen ? `${lastSeen.agent_name} · 今日 ${lastSeen.calls_today} 次` : "等待 Agent 接入"}</p>
-        </div>
-        <div className="glass-surface rounded-2xl px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}><Sparkles size={12} style={{ color: "var(--accent)" }} />待处理队列</div>
-          <p className="mt-0.5 text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{pendingRequestCount} 委托 · {pendingProposals.length} 提案</p>
-        </div>
-      </div>
-
-      {/* 1. Connection & Setup Guide (collapsed by default — progressive disclosure) */}
-      <div className="glass-surface rounded-2xl p-4">
+      {/* 1. Connection & Token (collapsed by default) */}
+      <div className="glass-surface rounded-2xl px-4 py-3">
         <CollapsibleSection
           sectionId="ai-hub-connection"
-          title="连接详情与接入向导"
-          badge="通用 / DSH / WorkBuddy"
+          title="连接与令牌"
           defaultOpen={false}
-          bodyClassName="space-y-3 pt-3"
+          bodyClassName="space-y-2.5 pt-3"
         >
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <div
-              className="rounded-xl p-3"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                <Plug size={12} style={{ color: "var(--accent)" }} />
-                MCP 宿主状态
-              </div>
-              <p className="mt-1 text-[13px] font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>
-                {toolCount} 个工具 · faro mcp
-              </p>
-              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                写入策略：{writePolicy === "approve" ? "需我确认" : "自动执行"}
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <div className="flex min-w-0 items-center gap-2">
+              <KeyRound size={13} className="shrink-0" style={{ color: "var(--accent)" }} />
+              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                {mcpConfig?.enabled ? "HTTP / 局域网网关已启用" : "仅本机 stdio"}
+              </span>
+              <span className="truncate font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                {mcpConfig?.read_write_token_masked || "启用后自动生成"}
+              </span>
             </div>
-
-            <div
-              className="rounded-xl p-3"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                <Bot size={12} style={{ color: "var(--accent)" }} />
-                最近连接 Agent
-              </div>
-              {lastSeen ? (
-                <>
-                  <p className="mt-1 truncate text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                    {lastSeen.agent_name}
-                  </p>
-                  <p className="mt-0.5 text-[11px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                    {formatTimestamp(lastSeen.seen_at)} · 今日调用 {lastSeen.calls_today} 次
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="mt-1 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                    尚未检测到 Agent 连接
-                  </p>
-                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    复制下方配置片段接入即可自动点亮
-                  </p>
-                </>
-              )}
-            </div>
-
-            <div
-              className="rounded-xl p-3"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                <KeyRound size={12} style={{ color: "var(--accent)" }} />
-                令牌状态
-              </div>
-              <p className="mt-1 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                {mcpConfig?.enabled ? "HTTP / 局域网网关已启用" : "仅本机 stdio（推荐）"}
-              </p>
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-[10px]" style={{ color: "var(--text-tertiary)" }}>
-                  {mcpConfig?.read_write_token_masked || "启用后自动生成"}
-                </span>
-                {mcpConfig && (
-                  <button
-                    type="button"
-                    disabled={rotatingTokens}
-                    onClick={() => void handleRotateTokens()}
-                    className="faro-transition shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
-                    style={{ color: "var(--accent)" }}
-                  >
-                    {rotatingTokens ? "轮换中…" : "轮换 Token"}
-                  </button>
-                )}
-              </div>
-            </div>
+            {mcpConfig && (
+              <button
+                type="button"
+                disabled={rotatingTokens}
+                onClick={() => void handleRotateTokens()}
+                className="faro-transition shrink-0 rounded-lg border px-2 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--accent)",
+                }}
+              >
+                {rotatingTokens ? "轮换中…" : "轮换"}
+              </button>
+            )}
           </div>
 
-          <div
-            className="space-y-2 rounded-xl p-3"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
+          <div className="space-y-2 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="tablist"
@@ -872,8 +785,8 @@ export function AiHubView() {
                 }}
                 placeholder={
                   requestKind === "dump"
-                    ? "粘贴零散想法或语音转写，交给外部 Agent 拆解入库…"
-                    : "描述你想交给外部 Agent 完成的安排或调整…"
+                    ? "随手记下零散想法…"
+                    : "写下要处理的事项…"
                 }
                 className="control-surface h-[34px] min-w-[200px] flex-1 px-3 text-[12px]"
               />
@@ -889,127 +802,75 @@ export function AiHubView() {
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {REQUEST_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.label}
-                  type="button"
-                  onClick={() => handleSelectTemplate(tpl)}
-                  className="faro-transition rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-95"
-                  style={{
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--bg-elevated)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {tpl.label}
-                </button>
-              ))}
-            </div>
           </form>
 
-          {requests.length === 0 ? (
-            <p
-              className="py-4 text-center text-xs"
-              style={{ color: "var(--text-tertiary)" }}
-            >
-              暂无委托单，输入需求或点击上方模板快速创建
-            </p>
+          {activeRequests.length === 0 ? (
+            <p className="py-3 text-center text-xs" style={{ color: "var(--text-tertiary)" }}>暂无待处理委托</p>
           ) : (
             <div className="space-y-2">
-              {requests.map((req: AiRequest) => {
+              {activeRequests.map((req: AiRequest) => {
                 const statusMeta = REQUEST_STATUS_META[req.status];
                 const contextBadge = formatRequestContextBadge(req.context_json);
-                const canCancel = req.status === "pending" || req.status === "claimed";
-                const canUndo =
-                  Boolean(req.batch_id) && !undoneBatchIds.has(req.batch_id as string);
+                const canUndo = Boolean(req.batch_id) && !undoneBatchIds.has(req.batch_id as string);
                 return (
-                  <div
-                    key={req.id}
-                    data-testid={`ai-request-${req.id}`}
-                    className="glass-card space-y-1.5 p-3"
-                  >
+                  <div key={req.id} data-testid={`ai-request-${req.id}`} className="glass-card space-y-1.5 p-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                            style={{ backgroundColor: statusMeta.bg, color: statusMeta.color }}
-                          >
-                            {statusMeta.label}
-                          </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10px]"
-                            style={{
-                              backgroundColor: "var(--bg-hover)",
-                              color: "var(--text-secondary)",
-                            }}
-                          >
-                            {req.kind === "dump" ? "倾倒" : "委托"}
-                          </span>
-                          {contextBadge && (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                              style={{
-                                backgroundColor: "var(--accent-soft)",
-                                color: "var(--accent)",
-                              }}
-                            >
-                              {contextBadge}
-                            </span>
-                          )}
-                          <span
-                            className="text-[10px]"
-                            style={{ color: "var(--text-tertiary)" }}
-                          >
-                            {formatTimestamp(req.created_at)}
-                          </span>
+                          <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: statusMeta.bg, color: statusMeta.color }}>{statusMeta.label}</span>
+                          {req.kind === "dump" && <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ backgroundColor: "var(--bg-hover)", color: "var(--text-secondary)" }}>倾倒</span>}
+                          {contextBadge && <span className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}>{contextBadge}</span>}
+                          <span className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>{formatTimestamp(req.created_at)}</span>
                         </div>
-                        <p className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
-                          {req.text}
-                        </p>
-                        {req.result_summary && (
-                          <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                            结果：{req.result_summary}
-                          </p>
-                        )}
+                        <p className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>{req.text}</p>
+                        {req.result_summary && <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>结果：{req.result_summary}</p>}
                       </div>
-
                       <div className="flex shrink-0 items-center gap-1.5">
                         {canUndo && req.batch_id && (
-                          <button
-                            type="button"
-                            disabled={mutatingId === req.batch_id}
-                            onClick={() => void handleUndoBatch(req.batch_id as string)}
-                            className="faro-transition inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium disabled:opacity-50"
-                            style={{
-                              borderColor: "var(--border-subtle)",
-                              color: "var(--accent)",
-                            }}
-                          >
-                            <RotateCcw size={11} />
-                            撤销此批
-                          </button>
+                          <button type="button" disabled={mutatingId === req.batch_id} onClick={() => void handleUndoBatch(req.batch_id as string)} className="faro-transition inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium disabled:opacity-50" style={{ borderColor: "var(--border-subtle)", color: "var(--accent)" }}><RotateCcw size={11} />撤销此批</button>
                         )}
-                        {canCancel && (
-                          <button
-                            type="button"
-                            disabled={mutatingId === req.id}
-                            onClick={() => void handleCancelRequest(req.id)}
-                            className="faro-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-50"
-                            style={{
-                              borderColor: "var(--border-subtle)",
-                              color: "var(--text-secondary)",
-                            }}
-                          >
-                            取消
-                          </button>
-                        )}
+                        <button type="button" disabled={mutatingId === req.id} onClick={() => void handleCancelRequest(req.id)} className="faro-transition rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-50" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>取消</button>
                       </div>
                     </div>
                   </div>
                 );
               })}
+            </div>
+          )}
+          {historyRequests.length > 0 && (
+            <div className="border-t pt-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+              <CollapsibleSection
+                sectionId="ai-hub-request-history"
+                title={`历史记录 (${historyRequests.length})`}
+                defaultOpen={false}
+                rightSlot={
+                  <button type="button" onClick={handleClearHistory} className="faro-transition inline-flex h-[24px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium hover:bg-rose-500/10 hover:text-rose-500" style={{ color: "var(--text-tertiary)" }}><Trash2 size={11} />清空历史</button>
+                }
+                bodyClassName="space-y-1.5 pt-2"
+              >
+                {historyRequests.map((req: AiRequest) => {
+                  const statusMeta = REQUEST_STATUS_META[req.status];
+                  const canUndo = Boolean(req.batch_id) && !undoneBatchIds.has(req.batch_id as string);
+                  return (
+                    <div key={req.id} data-testid={`ai-request-${req.id}`} className="flex items-start justify-between gap-2 rounded-xl px-2.5 py-2" style={{ backgroundColor: "var(--bg-hover)", opacity: req.status === "cancelled" || req.status === "dismissed" ? 0.72 : 1 }}>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ backgroundColor: statusMeta.bg, color: statusMeta.color }}>{statusMeta.label}</span>
+                          <span className="text-[10px]" style={{ color: "var(--text-tertiary)" }}>{formatTimestamp(req.created_at)}</span>
+                        </div>
+                        <p className="truncate text-[12px]" style={{ color: "var(--text-primary)" }}>{req.text}</p>
+                        {req.result_summary && <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>{req.result_summary}</p>}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {canUndo && req.batch_id && (
+                          <button type="button" disabled={mutatingId === req.batch_id} onClick={() => void handleUndoBatch(req.batch_id as string)} className="faro-transition inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-50" style={{ color: "var(--accent)" }}><RotateCcw size={10} />撤销此批</button>
+                        )}
+                        <button type="button" aria-label={`移除历史记录：${req.text}`} onClick={() => handleHideRequest(req.id)} className="faro-transition rounded px-1.5 py-0.5 text-[10px] hover:bg-black/5 hover:text-rose-500 dark:hover:bg-white/10" style={{ color: "var(--text-tertiary)" }}>移除</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CollapsibleSection>
             </div>
           )}
         </CollapsibleSection>
@@ -1043,7 +904,7 @@ export function AiHubView() {
               className="py-4 text-center text-xs"
               style={{ color: "var(--text-tertiary)" }}
             >
-              暂无待审批提案；开启「需我确认」策略后，外部 Agent 写入将先停在此处
+              暂无待审批提案
             </p>
           ) : (
             proposals.map((prop) => {
@@ -1200,13 +1061,13 @@ export function AiHubView() {
               [
                 {
                   value: "auto" as const,
-                  title: "自动执行（auto）",
-                  desc: "外部 Agent 写入立即生效，仍保留整批撤销记录（默认）。",
+                  title: "自动执行",
+                  desc: "写入直接生效，支持整批撤销。",
                 },
                 {
                   value: "approve" as const,
-                  title: "需我确认（approve）",
-                  desc: "所有写操作（含撤销）先进入提案审批队列，由你逐条或一键确认后再执行。",
+                  title: "需我确认",
+                  desc: "写入先进入提案审批队列。",
                 },
               ] as const
             ).map((option) => {
@@ -1245,7 +1106,7 @@ export function AiHubView() {
       <div className="glass-surface rounded-2xl p-4">
         <CollapsibleSection
           sectionId="ai-hub-advanced"
-          title="高级（记忆与可选模型）"
+          title="高级"
           defaultOpen={false}
           bodyClassName="pt-3"
         >
