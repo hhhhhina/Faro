@@ -213,6 +213,8 @@ export function SettingsAppearanceModal({
   const flushPendingSaves = useThemeStore((s) => s.flushPendingSaves);
   const exportThemeJson = useThemeStore((s) => s.exportThemeJson);
   const importThemeJson = useThemeStore((s) => s.importThemeJson);
+  const localAppearance = useThemeStore((s) => s.localAppearance);
+  const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
 
   const preferences = usePreferencesStore((s) => s.preferences);
   const reminderSettings = usePreferencesStore((s) => s.reminderSettings);
@@ -1039,6 +1041,25 @@ export function SettingsAppearanceModal({
                           </div>
                         </div>
                       </section>
+
+                      {!androidMode && (
+                        <section className="glass-surface rounded-2xl p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>侧边栏形态</p>
+                              <p className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>切换展开、贴边收缩或悬浮胶囊侧边栏</p>
+                            </div>
+                            <div className="flex gap-1.5" role="group" aria-label="侧边栏形态">
+                              {([{ id: "expanded", label: "展开" }, { id: "collapsed", label: "收缩栏" }, { id: "capsule", label: "悬浮胶囊" }] as const).map((opt) => {
+                                const active = (localAppearance?.sidebar_mode ?? "expanded") === opt.id;
+                                return (
+                                  <button key={opt.id} type="button" aria-pressed={active} onClick={() => void updateLocalAppearance({ sidebar_mode: opt.id }).catch(() => {})} className="faro-transition rounded-lg border px-2.5 py-1 text-[11px] font-medium" style={{ borderColor: active ? "var(--accent)" : "var(--border-subtle)", backgroundColor: active ? "var(--accent-soft)" : "var(--bg-elevated)", color: active ? "var(--accent)" : "var(--text-primary)" }}>{opt.label}</button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </section>
+                      )}
 
                       {/* Default-collapsed generic Advanced appearance section */}
                       <section className="glass-surface rounded-2xl p-4">

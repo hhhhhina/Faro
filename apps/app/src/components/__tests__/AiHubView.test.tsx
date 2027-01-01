@@ -467,10 +467,10 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
     expect(connBtn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(connBtn);
     expect(connBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("tab", { name: "Cherry Studio" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Trae" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "通义灵码" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Cline / 通用" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "通用 MCP" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "DSH" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "WorkBuddy" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "CLI / Codex" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /委托单/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: /提案审批/ }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: /AI 活动流/ }).getAttribute("aria-expanded")).toBe("false");
@@ -479,7 +479,7 @@ describe("Task 7: AI Hub frontend, Android read-only activity & Ask AI flows", (
 
     // Verify all 5 config snippet tabs and copy actions
     const tablist = screen.getByRole("tablist", { name: "MCP 客户端配置片段" });
-    for (const label of ["Antigravity", "Claude", "Cursor", "Codex", "CLI 命令"]) {
+    for (const label of ["通用 MCP", "DSH", "WorkBuddy", "CLI / Codex"]) {
       const tab = within(tablist).getByRole("tab", { name: label });
       fireEvent.click(tab);
       expect(tab.getAttribute("aria-selected")).toBe("true");

@@ -78,7 +78,7 @@ export function CollapsibleSection({
         >
           <ChevronRight
             size={13}
-            className="shrink-0 transition-transform duration-150"
+            className="shrink-0 transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
             style={{
               color: "var(--text-tertiary)",
               transform: open ? "rotate(90deg)" : "rotate(0deg)",

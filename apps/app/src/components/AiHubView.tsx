@@ -260,7 +260,7 @@ export function AiHubView() {
 
   const [mcpConfig, setMcpConfig] = useState<McpPublicConfig | null>(null);
   const [rotatingTokens, setRotatingTokens] = useState(false);
-  const [snippetClient, setSnippetClient] = useState<SnippetClientId>("antigravity");
+  const [snippetClient, setSnippetClient] = useState<SnippetClientId>("universal");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -636,7 +636,7 @@ export function AiHubView() {
         <CollapsibleSection
           sectionId="ai-hub-connection"
           title="连接详情与接入向导"
-          badge="支持国产 Agent"
+          badge="通用 / DSH / WorkBuddy"
           defaultOpen={false}
           bodyClassName="space-y-3 pt-3"
         >

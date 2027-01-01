@@ -7,9 +7,6 @@ import {
   CheckSquare,
   History,
   Minus,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Pill,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -39,12 +36,6 @@ export interface SidebarProps {
   onCloseMobileDrawer?: () => void;
 }
 
-const NEXT_MODE_LABEL: Record<SidebarMode, string> = {
-  expanded: "收缩侧边栏",
-  collapsed: "切换为胶囊导航",
-  capsule: "展开侧边栏",
-};
-
 export function Sidebar({
   onOpenSettings,
   mobileDrawerOpen = false,
@@ -58,7 +49,6 @@ export function Sidebar({
   const sidebarMode: SidebarMode = useThemeStore(
     (s) => s.localAppearance.sidebar_mode ?? "expanded",
   );
-  const updateLocalAppearance = useThemeStore((s) => s.updateLocalAppearance);
   const androidMode = isAndroidNative();
 
   useBackHandler(
@@ -123,18 +113,6 @@ export function Sidebar({
     } else {
       setSettingsDrawerOpen(true);
     }
-  }
-
-  function setMode(next: SidebarMode) {
-    void updateLocalAppearance({ sidebar_mode: next }).catch(() => {});
-  }
-
-  function cycleCollapse() {
-    setMode(sidebarMode === "expanded" ? "collapsed" : "expanded");
-  }
-
-  function toggleCapsule() {
-    setMode(sidebarMode === "capsule" ? "expanded" : "capsule");
   }
 
   const isCompact = sidebarMode !== "expanded";
@@ -239,30 +217,7 @@ export function Sidebar({
               )}
             </div>
 
-            {!isCompact && (
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  aria-label="切换胶囊侧边栏"
-                  title="切换为悬浮胶囊侧边栏"
-                  onClick={toggleCapsule}
-                  className="faro-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  <Pill size={13} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="收缩侧边栏"
-                  title="收缩侧边栏"
-                  onClick={cycleCollapse}
-                  className="faro-transition cloudy-press-icon flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  <PanelLeftClose size={14} />
-                </button>
-              </div>
-            )}
+
           </div>
 
           <div
@@ -300,37 +255,7 @@ export function Sidebar({
               borderTop: isCapsule ? "none" : "1px solid var(--border-subtle)",
             }}
           >
-            {isCompact && (
-              <>
-                <button
-                  type="button"
-                  aria-label={NEXT_MODE_LABEL[sidebarMode]}
-                  title="展开侧边栏"
-                  onClick={() => setMode("expanded")}
-                  className={`faro-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
-                    isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
-                  }`}
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  <PanelLeftOpen size={14} />
-                </button>
-                <button
-                  type="button"
-                  aria-label={isCapsule ? "切换为收缩栏" : "切换胶囊侧边栏"}
-                  title={isCapsule ? "切换为贴边收缩栏" : "切换为悬浮胶囊"}
-                  onClick={() => setMode(isCapsule ? "collapsed" : "capsule")}
-                  className={`faro-transition cloudy-press-icon flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 ${
-                    isCapsule ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
-                  }`}
-                  style={{
-                    color: isCapsule ? "var(--accent)" : "var(--text-secondary)",
-                    backgroundColor: isCapsule ? "var(--accent-soft)" : undefined,
-                  }}
-                >
-                  <Pill size={13} />
-                </button>
-              </>
-            )}
+
 
             <button
               type="button"

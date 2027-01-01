@@ -775,25 +775,17 @@ export function SmoothCollapse({
   children,
 }: SmoothCollapseProps) {
   return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.div
-          key="collapse-content"
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: "auto", opacity: 1 }}
-          exit={{
-            height: 0,
-            opacity: 0,
-            transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] },
-          }}
-          transition={SPRING_SMOOTH}
-          style={{ overflow: "hidden" }}
-          className={className}
-        >
-          {children}
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <div
+      className="faro-collapse-grid"
+      data-open={open ? "true" : "false"}
+      aria-hidden={!open}
+    >
+      <div className="faro-collapse-inner">
+        <div className={`faro-collapse-content ${className}`}>
+          {open ? children : null}
+        </div>
+      </div>
+    </div>
   );
 }
 
