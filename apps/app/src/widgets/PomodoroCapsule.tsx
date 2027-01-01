@@ -16,7 +16,9 @@ export type CapsuleDockSide = "none" | "left" | "right";
 export const EDGE_SNAP_THRESHOLD_PX = 28;
 export const IDLE_COLLAPSE_DELAY_MS = 2400;
 export const LEAVE_COLLAPSE_DELAY_MS = 1600;
-const MOVE_SNAP_DEBOUNCE_MS = 180;
+export const HOVER_EXPAND_DELAY_MS = 200;
+const MOVE_SNAP_DEBOUNCE_MS = 350;
+const SNAP_LOCK_MS = 350;
 const DOCK_STORAGE_KEY = "faro.capsule.dockSide";
 
 const RING_SIZE = 22;
@@ -95,8 +97,21 @@ export function PomodoroCapsule() {
 
   const isHoveredRef = useRef(false);
   const isSnappingRef = useRef(false);
+  const dockSideRef = useRef<CapsuleDockSide>(dockSide);
   const collapseTimerRef = useRef<number | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const moveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    dockSideRef.current = dockSide;
+  }, [dockSide]);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
 
   const clearCollapseTimer = useCallback(() => {
     if (collapseTimerRef.current !== null) {
@@ -134,17 +149,21 @@ export function PomodoroCapsule() {
       const area =
         (monitor as { workArea?: { position: { x: number; y: number }; size: { width: number; height: number } } })
           .workArea ?? { position: monitor.position, size: monitor.size };
+      const monScale = (monitor as { scaleFactor?: number }).scaleFactor;
+      const scale_ = Number.isFinite(monScale) && (monScale as number) > 0 ? (monScale as number) : scale;
 
-      const areaLeft = area.position.x / scale;
-      const areaTop = area.position.y / scale;
-      const areaRight = (area.position.x + area.size.width) / scale;
-      const areaBottom = (area.position.y + area.size.height) / scale;
-      const winLeft = pos.x / scale;
-      const winTop = pos.y / scale;
-      const winWidth = size.width / scale;
-      const winHeight = size.height / scale;
+      const areaLeft = area.position.x / scale_;
+      const areaTop = area.position.y / scale_;
+      const areaRight = (area.position.x + area.size.width) / scale_;
+      const areaBottom = (area.position.y + area.size.height) / scale_;
+      const winLeft = pos.x / scale_;
+      const winTop = pos.y / scale_;
+      const winWidth = size.width / scale_;
+      const winHeight = size.height / scale_;
 
+      const prevSide = dockSideRef.current;
       const nextSide = detectEdgeDockSide(winLeft, winWidth, areaLeft, areaRight);
+      dockSideRef.current = nextSide;
       setDockSide(nextSide);
       writeStoredDockSide(nextSide);
 
@@ -156,16 +175,16 @@ export function PomodoroCapsule() {
 
       const targetLogicalX = nextSide === "left" ? areaLeft : areaRight - winWidth;
       const targetLogicalY = Math.min(Math.max(winTop, areaTop), Math.max(areaTop, areaBottom - winHeight));
-      if (Math.abs(winLeft - targetLogicalX) > 2 || Math.abs(winTop - targetLogicalY) > 2) {
+      if (nextSide !== prevSide || Math.abs(winLeft - targetLogicalX) > 4 || Math.abs(winTop - targetLogicalY) > 4) {
         isSnappingRef.current = true;
         try {
           await win.setPosition(
-            new PhysicalPosition(Math.round(targetLogicalX * scale), Math.round(targetLogicalY * scale)),
+            new PhysicalPosition(Math.round(targetLogicalX * scale_), Math.round(targetLogicalY * scale_)),
           );
         } finally {
           window.setTimeout(() => {
             isSnappingRef.current = false;
-          }, 120);
+          }, SNAP_LOCK_MS);
         }
       }
 
@@ -215,13 +234,14 @@ export function PomodoroCapsule() {
     return () => {
       active = false;
       clearCollapseTimer();
+      clearHoverTimer();
       if (moveTimerRef.current !== null) {
         window.clearTimeout(moveTimerRef.current);
         moveTimerRef.current = null;
       }
       unlistenMove?.();
     };
-  }, [checkEdgeDock, clearCollapseTimer]);
+  }, [checkEdgeDock, clearCollapseTimer, clearHoverTimer]);
 
   const isBreak = phase === "break" && breakRunning;
   const isTicking = Boolean(activeSession?.id || isBreak);
@@ -265,17 +285,38 @@ export function PomodoroCapsule() {
     isBreak || isOvertime ? "#10b981" : activeSession ? "var(--accent)" : "var(--text-tertiary)";
 
   function handlePointerEnter() {
-    isHoveredRef.current = true;
-    setIsHovered(true);
     clearCollapseTimer();
-    if (isCollapsed) setIsCollapsed(false);
+    clearHoverTimer();
+    isHoveredRef.current = true;
+    if (isCollapsed) {
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        if (isHoveredRef.current) {
+          setIsHovered(true);
+          setIsCollapsed(false);
+        }
+      }, HOVER_EXPAND_DELAY_MS);
+      return;
+    }
+    setIsHovered(true);
   }
 
   function handlePointerLeave() {
+    clearHoverTimer();
     isHoveredRef.current = false;
     setIsHovered(false);
     if (dockSide !== "none") {
       scheduleCollapse(dockSide, LEAVE_COLLAPSE_DELAY_MS);
+    }
+  }
+
+  function handleFocusVisible(e: React.FocusEvent<HTMLElement>) {
+    if (e.target instanceof Element && typeof e.target.matches === "function" && e.target.matches(":focus-visible")) {
+      clearCollapseTimer();
+      clearHoverTimer();
+      isHoveredRef.current = true;
+      setIsHovered(true);
+      if (isCollapsed) setIsCollapsed(false);
     }
   }
 
@@ -314,10 +355,6 @@ export function PomodoroCapsule() {
       data-collapsed={showEdgeHandle ? "true" : "false"}
       aria-label={accessibleSummary}
       title={`${accessibleSummary} · ${formatClock(displaySec)}`}
-      onMouseEnter={handlePointerEnter}
-      onMouseLeave={handlePointerLeave}
-      onFocusCapture={handlePointerEnter}
-      onBlurCapture={handlePointerLeave}
       className={`flex h-full w-full items-center overflow-hidden bg-transparent select-none ${alignClass}`}
     >
       {showEdgeHandle ? (
@@ -327,6 +364,10 @@ export function PomodoroCapsule() {
           aria-label="展开专注小窗"
           title={`${accessibleSummary} · ${formatClock(displaySec)}`}
           onClick={handleExpand}
+          onMouseEnter={handlePointerEnter}
+          onMouseLeave={handlePointerLeave}
+          onFocus={handleFocusVisible}
+          onBlur={handlePointerLeave}
           className={`liquid-pill group relative flex h-11 w-3.5 shrink-0 items-center justify-center transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             dockSide === "left"
               ? "rounded-l-none rounded-r-full border-l-0"
@@ -353,7 +394,12 @@ export function PomodoroCapsule() {
         </button>
       ) : (
         <div
+          data-testid="capsule-body"
           data-tauri-drag-region={locked ? undefined : true}
+          onMouseEnter={handlePointerEnter}
+          onMouseLeave={handlePointerLeave}
+          onFocusCapture={handleFocusVisible}
+          onBlurCapture={handlePointerLeave}
           className={`liquid-pill group relative flex h-10 max-w-full shrink-0 items-center gap-2 overflow-hidden px-2.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             dockSide === "left"
               ? "origin-left"

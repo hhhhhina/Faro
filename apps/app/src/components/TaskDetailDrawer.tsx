@@ -1,3 +1,4 @@
+import { TaskOutcomeBadge, isTaskFailed } from "./TaskOutcomeBadge";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -824,22 +825,7 @@ export function TaskDetailDrawer() {
           <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
             任务详情
           </span>
-          {(task.completion_outcome === "failed" || task.failed_at != null) && (
-            <span
-              className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
-              style={{ backgroundColor: "rgba(244,63,94,0.14)", color: "#e11d48" }}
-            >
-              已失败
-            </span>
-          )}
-          {task.completion_outcome === "late" && (
-            <span
-              className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
-              style={{ backgroundColor: "rgba(245,158,11,0.14)", color: "#d97706" }}
-            >
-              拖延完成 · 奖励减半
-            </span>
-          )}
+          <TaskOutcomeBadge task={task} />
           {saveState && (
             <span
               className="rounded-full px-1.5 py-0.5 text-[0.625rem]"
@@ -870,7 +856,7 @@ export function TaskDetailDrawer() {
             </button>
           ) : (
             <>
-              {task.completion_outcome === "failed" || task.failed_at != null ? (
+              {isTaskFailed(task) ? (
                 <button
                   type="button"
                   onClick={() => {

@@ -198,6 +198,8 @@ export interface AppStoreState {
   restoreTask: (id: string) => Promise<void>;
   moveTaskQuadrant: (id: string, quadrant: Quadrant | null) => Promise<Task>;
   undoBatch: (batchId?: string | null) => Promise<UndoSummary>;
+  actionNotice: string | null;
+  setActionNotice: (msg: string | null) => void;
   clearError: () => void;
 }
 
@@ -221,6 +223,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   timezone: detectLocalTimezone(),
   loading: false,
   error: null,
+  actionNotice: null,
 
   setActiveView: async (view, options) => {
     if (options?.recordHistory ?? true) {
@@ -296,6 +299,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         state.selectedTaskId === updated.id ? updated : state.selectedTaskFallback,
       dataVersion: state.dataVersion + 1,
     })),
+  setActionNotice: (msg) => set({ actionNotice: msg }),
   clearError: () => set({ error: null }),
 
   refreshAll: async () => {
@@ -580,6 +584,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         void useEconomyStore
           .getState()
           .claimCompletion(id, state.todayDate, completed.title)
+          .then((res) => {
+            if (completed.completion_outcome === "late" || res?.is_late) {
+              const pts = (res?.spend_awarded ?? 0) + (res?.dream_awarded ?? 0);
+              set({ actionNotice: pts > 0 ? `拖延完成 · 奖励减半 (+${pts})` : "拖延完成 · 奖励减半" });
+            }
+          })
           .catch(() => {});
       }
       get().bumpDataVersion();
@@ -595,7 +605,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const state = get();
       if (typeof api.economyRecordTaskFailure === "function") {
-        await api.economyRecordTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        const res = await api.economyRecordTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        const msg = res && res.penalty_applied > 0
+          ? `已标记失败 · 扣 ${res.penalty_applied} 分`
+          : "已标记失败";
+        set({ actionNotice: msg });
         void useEconomyStore.getState().refreshSummary(state.todayDate).catch(() => {});
       }
       get().bumpDataVersion();
@@ -610,7 +624,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const state = get();
       if (typeof api.economyReverseTaskFailure === "function") {
-        await api.economyReverseTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        const entry = await api.economyReverseTaskFailure(id, state.todayDate, occurrenceKey ?? null);
+        const pts = entry ? Math.abs(entry.spend_delta + entry.dream_delta) : 0;
+        set({ actionNotice: pts > 0 ? `已撤销失败 · 冲正 ${pts} 分` : "已撤销失败" });
         void useEconomyStore.getState().refreshSummary(state.todayDate).catch(() => {});
       }
       get().bumpDataVersion();

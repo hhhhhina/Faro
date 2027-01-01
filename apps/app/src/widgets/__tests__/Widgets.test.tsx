@@ -740,13 +740,36 @@ describe("Task 7: Desktop Widgets, Floating Capsule, Quick-Capture & Strong Aler
       expect(root.getAttribute("data-collapsed")).toBe("true");
       expect(screen.getByTestId("capsule-edge-handle")).toBeTruthy();
 
-      // Hover expands immediately
+      // Hovering transparent root area does NOT trigger expand
       fireEvent.mouseEnter(root);
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(root.getAttribute("data-collapsed")).toBe("true");
+
+      // Brief hover on edge handle cancelled before 200ms does NOT expand
+      const handle = screen.getByTestId("capsule-edge-handle");
+      fireEvent.mouseEnter(handle);
+      await act(async () => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(root.getAttribute("data-collapsed")).toBe("true");
+      fireEvent.mouseLeave(handle);
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(root.getAttribute("data-collapsed")).toBe("true");
+
+      // Sustained hover on edge handle (>= 200ms) expands
+      fireEvent.mouseEnter(handle);
+      await act(async () => {
+        vi.advanceTimersByTime(220);
+      });
       expect(root.getAttribute("data-collapsed")).toBe("false");
       expect(screen.getByTestId("capsule-clock")).toBeTruthy();
 
-      // Mouse leave delays collapse back to edge handle
-      fireEvent.mouseLeave(root);
+      // Mouse leave from capsule body delays collapse back to edge handle
+      fireEvent.mouseLeave(screen.getByTestId("capsule-body"));
       await act(async () => {
         vi.advanceTimersByTime(1700);
       });

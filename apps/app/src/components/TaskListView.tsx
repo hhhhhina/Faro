@@ -1,3 +1,4 @@
+import { TaskOutcomeBadge, isTaskFailed } from "./TaskOutcomeBadge";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -18,6 +19,8 @@ import {
   Sparkles,
   Stethoscope,
   Tag as TagIcon,
+  Ban,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
@@ -316,7 +319,17 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
   const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const completeTask = useAppStore((s) => s.completeTask);
+  const failTask = useAppStore((s) => s.failTask);
+  const reverseTaskFailure = useAppStore((s) => s.reverseTaskFailure);
+  const actionNotice = useAppStore((s) => s.actionNotice);
+  const setActionNotice = useAppStore((s) => s.setActionNotice);
   const deleteTask = useAppStore((s) => s.deleteTask);
+
+  useEffect(() => {
+    if (!actionNotice) return;
+    const t = window.setTimeout(() => setActionNotice(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [actionNotice, setActionNotice]);
   const syncTaskInStore = useAppStore((s) => s.syncTaskInStore);
   const refreshAll = useAppStore((s) => s.refreshAll);
   const economySummary = useEconomyStore((s) => s.summary);
@@ -650,6 +663,7 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
                     }}
                   />
                 )}
+                <TaskOutcomeBadge task={task} compact />
                 {taskList && (
                   <button
                     type="button"
@@ -792,6 +806,28 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
                 void updateTask(task.id, { priority: p }).catch(() => {});
               }}
             />
+            {task.status !== "done" && (
+              <button
+                type="button"
+                aria-label={isTaskFailed(task) ? `撤销失败 ${task.title}` : `标记失败 ${task.title}`}
+                title={isTaskFailed(task) ? "撤销失败" : "未完成 / 失败"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const occKey = task.recurrence_rule_json ? todayDate : null;
+                  if (isTaskFailed(task)) {
+                    void reverseTaskFailure(task.id, occKey).catch(() => {});
+                  } else {
+                    void failTask(task.id, occKey).catch(() => {});
+                  }
+                }}
+                className={`faro-transition flex h-7 w-7 items-center justify-center rounded-lg hover:bg-rose-500/10 hover:text-rose-500 ${
+                  isTaskFailed(task) ? "opacity-100 text-rose-500" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                }`}
+                style={{ color: isTaskFailed(task) ? "#e11d48" : "var(--text-tertiary)" }}
+              >
+                {isTaskFailed(task) ? <RotateCcw size={12} /> : <Ban size={12} />}
+              </button>
+            )}
             <button
               type="button"
               aria-label={`删除任务 ${task.title}`}
@@ -1417,6 +1453,17 @@ export function TaskListView({ embedded = false }: TaskListViewProps = {}) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {actionNotice && (
+        <div
+          role="status"
+          data-testid="action-notice-toast"
+          className="liquid-pill fixed right-6 bottom-6 z-50 px-3.5 py-2 text-xs font-medium"
+          style={{ color: "var(--text-primary)" }}
+        >
+          {actionNotice}
         </div>
       )}
 

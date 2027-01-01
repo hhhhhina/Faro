@@ -63,6 +63,37 @@ struct BackupPayload {
     theme_config: Option<ThemeConfig>,
     #[serde(default)]
     app_preferences: Option<AppPreferences>,
+    #[serde(default)]
+    brain_dump_queue: Vec<BrainDumpRow>,
+    #[serde(default)]
+    ai_proposals: Vec<AiProposalRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BrainDumpRow {
+    id: String, raw_text: String, source: String, kind: String, status: String,
+    #[serde(default)] context_json: Option<String>,
+    #[serde(default)] result_summary: Option<String>,
+    #[serde(default)] batch_id: Option<String>,
+    #[serde(default)] result_task_ids_json: Option<String>,
+    created_at: i64,
+    #[serde(default)] claimed_at: Option<i64>,
+    #[serde(default)] done_at: Option<i64>,
+    updated_at: i64,
+    #[serde(default)] deleted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AiProposalRow {
+    id: String,
+    #[serde(default)] request_id: Option<String>,
+    tool: String, args_json: String, summary: String,
+    #[serde(default)] expected_state_json: Option<String>,
+    status: String,
+    #[serde(default)] stale_reason: Option<String>,
+    created_at: i64,
+    #[serde(default)] decided_at: Option<i64>,
+    #[serde(default)] batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +164,14 @@ struct TaskRow {
     waiting_reason: Option<String>,
     #[serde(default)]
     reminder_message: Option<String>,
+    #[serde(default)]
+    reward_points: Option<i64>,
+    #[serde(default)]
+    estimated_minutes: Option<i64>,
+    #[serde(default)]
+    failed_at: Option<i64>,
+    #[serde(default)]
+    completion_outcome: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +215,10 @@ struct TaskOccurrenceRow {
     override_start_at: Option<i64>,
     override_end_at: Option<i64>,
     subtask_snapshot_json: Option<String>,
+    #[serde(default)]
+    failed_at: Option<i64>,
+    #[serde(default)]
+    completion_outcome: Option<String>,
     created_at: i64,
     updated_at: i64,
     deleted_at: Option<i64>,
@@ -281,7 +324,8 @@ pub fn export_full_backup_json(db: &FaroDb) -> Result<String> {
                     start_at, end_at, timezone, recurrence_rule_json, sort_order,
                     completed_at, created_at, updated_at, deleted_at,
                     resistance_level, postpone_days, ice_broken, ice_broken_at,
-                    micro_step_0, prep_draft_md, waiting_reason, reminder_message
+                    micro_step_0, prep_draft_md, waiting_reason, reminder_message,
+                    reward_points, estimated_minutes, failed_at, completion_outcome
              FROM tasks
              ORDER BY depth ASC, sort_order ASC, created_at ASC, id ASC",
         )?;
@@ -318,6 +362,10 @@ pub fn export_full_backup_json(db: &FaroDb) -> Result<String> {
                     prep_draft_md: r.get(27)?,
                     waiting_reason: r.get(28)?,
                     reminder_message: r.get(29)?,
+                    reward_points: r.get(30)?,
+                    estimated_minutes: r.get(31)?,
+                    failed_at: r.get(32)?,
+                    completion_outcome: r.get(33)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -392,7 +440,7 @@ pub fn export_full_backup_json(db: &FaroDb) -> Result<String> {
         let mut stmt = conn.prepare(
             "SELECT task_id, occurrence_key, status, completed_at,
                     override_start_date, override_start_at, override_end_at,
-                    subtask_snapshot_json, created_at, updated_at, deleted_at
+                    subtask_snapshot_json, created_at, updated_at, deleted_at, failed_at, completion_outcome
              FROM task_occurrences
              ORDER BY task_id ASC, occurrence_key ASC",
         )?;
@@ -410,6 +458,8 @@ pub fn export_full_backup_json(db: &FaroDb) -> Result<String> {
                     created_at: r.get(8)?,
                     updated_at: r.get(9)?,
                     deleted_at: r.get(10)?,
+                    failed_at: r.get(11)?,
+                    completion_outcome: r.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -537,6 +587,16 @@ pub fn export_full_backup_json(db: &FaroDb) -> Result<String> {
         task_tags,
         task_reminders,
         task_occurrences,
+        brain_dump_queue: {
+            let mut st = conn.prepare("SELECT id,raw_text,source,kind,status,context_json,result_summary,batch_id,result_task_ids_json,created_at,claimed_at,done_at,updated_at,deleted_at FROM brain_dump_queue ORDER BY created_at ASC,id ASC")?;
+            let rows = st.query_map([], |r| Ok(BrainDumpRow { id:r.get(0)?,raw_text:r.get(1)?,source:r.get(2)?,kind:r.get(3)?,status:r.get(4)?,context_json:r.get(5)?,result_summary:r.get(6)?,batch_id:r.get(7)?,result_task_ids_json:r.get(8)?,created_at:r.get(9)?,claimed_at:r.get(10)?,done_at:r.get(11)?,updated_at:r.get(12)?,deleted_at:r.get(13)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        },
+        ai_proposals: {
+            let mut st = conn.prepare("SELECT id,request_id,tool,args_json,summary,expected_state_json,status,stale_reason,created_at,decided_at,batch_id FROM ai_proposals ORDER BY created_at ASC,id ASC")?;
+            let rows = st.query_map([], |r| Ok(AiProposalRow { id:r.get(0)?,request_id:r.get(1)?,tool:r.get(2)?,args_json:r.get(3)?,summary:r.get(4)?,expected_state_json:r.get(5)?,status:r.get(6)?,stale_reason:r.get(7)?,created_at:r.get(8)?,decided_at:r.get(9)?,batch_id:r.get(10)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        },
         habits,
         habit_logs,
         focus_sessions,
@@ -605,6 +665,10 @@ pub fn import_full_backup_json(
                 normalized_theme.is_none(),
                 normalized_prefs.is_none(),
             )?;
+            if !payload.brain_dump_queue.is_empty() || !payload.ai_proposals.is_empty() {
+                tx.execute("DELETE FROM ai_proposals", [])?;
+                tx.execute("DELETE FROM brain_dump_queue", [])?;
+            }
         }
 
         let mut summary = BackupRestoreSummary {
@@ -665,6 +729,15 @@ pub fn import_full_backup_json(
             if upsert_focus_session(tx, &device_id, &mut alloc_hlc, row, mode)? {
                 summary.focus_sessions += 1;
             }
+        }
+        let verb = if mode == BackupRestoreMode::Replace { "INSERT OR REPLACE" } else { "INSERT OR IGNORE" };
+        let bd_sql = format!("{verb} INTO brain_dump_queue (id,raw_text,source,kind,status,context_json,result_summary,batch_id,result_task_ids_json,created_at,claimed_at,done_at,updated_at,deleted_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+        for r in &payload.brain_dump_queue {
+            tx.execute(&bd_sql, params![r.id,r.raw_text,r.source,r.kind,r.status,r.context_json,r.result_summary,r.batch_id,r.result_task_ids_json,r.created_at,r.claimed_at,r.done_at,r.updated_at,r.deleted_at])?;
+        }
+        let ap_sql = format!("{verb} INTO ai_proposals (id,request_id,tool,args_json,summary,expected_state_json,status,stale_reason,created_at,decided_at,batch_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)");
+        for r in &payload.ai_proposals {
+            tx.execute(&ap_sql, params![r.id,r.request_id,r.tool,r.args_json,r.summary,r.expected_state_json,r.status,r.stale_reason,r.created_at,r.decided_at,r.batch_id])?;
         }
 
         if let Some(theme) = normalized_theme {
@@ -1327,14 +1400,15 @@ fn upsert_task(
             start_at, end_at, timezone, recurrence_rule_json, sort_order,
             completed_at, created_at, updated_at, deleted_at,
             resistance_level, postpone_days, ice_broken, ice_broken_at,
-            micro_step_0, prep_draft_md, waiting_reason, reminder_message
+            micro_step_0, prep_draft_md, waiting_reason, reminder_message,
+            reward_points, estimated_minutes, failed_at, completion_outcome
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
             ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
             ?19, ?20, ?21, ?22,
             ?23, ?24, ?25, ?26,
-            ?27, ?28, ?29, ?30
+            ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34
         )
         ON CONFLICT(id) DO UPDATE SET
             parent_task_id = excluded.parent_task_id,
@@ -1365,7 +1439,11 @@ fn upsert_task(
             micro_step_0 = excluded.micro_step_0,
             prep_draft_md = excluded.prep_draft_md,
             waiting_reason = excluded.waiting_reason,
-            reminder_message = excluded.reminder_message",
+            reminder_message = excluded.reminder_message,
+            reward_points = excluded.reward_points,
+            estimated_minutes = excluded.estimated_minutes,
+            failed_at = excluded.failed_at,
+            completion_outcome = excluded.completion_outcome",
         params![
             row.id,
             row.parent_task_id,
@@ -1396,7 +1474,11 @@ fn upsert_task(
             row.micro_step_0,
             row.prep_draft_md,
             row.waiting_reason,
-            row.reminder_message
+            row.reminder_message,
+            row.reward_points,
+            row.estimated_minutes,
+            row.failed_at,
+            row.completion_outcome
         ],
     )?;
     let patch = json!({
@@ -1430,6 +1512,10 @@ fn upsert_task(
         "prep_draft_md": row.prep_draft_md,
         "waiting_reason": row.waiting_reason,
         "reminder_message": row.reminder_message,
+        "reward_points": row.reward_points,
+        "estimated_minutes": row.estimated_minutes,
+        "failed_at": row.failed_at,
+        "completion_outcome": row.completion_outcome,
     })
     .to_string();
     FaroDb::record_sync_op(tx, device_id, hlc, "task", &row.id, &patch)?;
@@ -1633,8 +1719,8 @@ fn upsert_task_occurrence(
         "INSERT INTO task_occurrences (
             task_id, occurrence_key, status, completed_at,
             override_start_date, override_start_at, override_end_at,
-            subtask_snapshot_json, created_at, updated_at, deleted_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            subtask_snapshot_json, created_at, updated_at, deleted_at, failed_at, completion_outcome
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
         ON CONFLICT(task_id, occurrence_key) DO UPDATE SET
             status = excluded.status,
             completed_at = excluded.completed_at,
@@ -1644,7 +1730,9 @@ fn upsert_task_occurrence(
             subtask_snapshot_json = excluded.subtask_snapshot_json,
             created_at = excluded.created_at,
             updated_at = excluded.updated_at,
-            deleted_at = excluded.deleted_at",
+            deleted_at = excluded.deleted_at,
+            failed_at = excluded.failed_at,
+            completion_outcome = excluded.completion_outcome",
         params![
             row.task_id,
             row.occurrence_key,
@@ -1656,7 +1744,9 @@ fn upsert_task_occurrence(
             row.subtask_snapshot_json,
             row.created_at,
             row.updated_at,
-            row.deleted_at
+            row.deleted_at,
+            row.failed_at,
+            row.completion_outcome
         ],
     )?;
     let patch = json!({
@@ -2532,5 +2622,62 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_roundtrip_preserves_scoring_failure_late_and_ai_tables() {
+        let src = FaroDb::open_in_memory().unwrap();
+        let now = 1_767_225_600_000_i64;
+        let task = TaskRepo::create(
+            &src, CreateTaskInput {
+                title: "Scored Task".to_string(),
+                reward_points: Some(55),
+                estimated_minutes: Some(90),
+                ..Default::default()
+            })
+            .unwrap();
+        src.conn().execute(
+            "UPDATE tasks SET failed_at = ?1, completion_outcome = 'failed' WHERE id = ?2",
+            params![now, task.id],
+        ).unwrap();
+        src.conn().execute(
+            "INSERT INTO task_occurrences (task_id,occurrence_key,status,failed_at,completion_outcome,created_at,updated_at) VALUES (?1,'2027-01-02','todo',?2,'failed',?2,?2)",
+            params![task.id, now],
+        ).unwrap();
+        src.conn().execute(
+            "INSERT INTO brain_dump_queue (id,raw_text,source,kind,status,created_at,updated_at) VALUES ('bd-1','hello','cli','dump','done',?1,?1)",
+            params![now],
+        ).unwrap();
+        src.conn().execute(
+            "INSERT INTO ai_proposals (id,request_id,tool,args_json,summary,status,created_at) VALUES ('ap-1','bd-1','tasks.create','{}','sum','accepted',?1)",
+            params![now],
+        ).unwrap();
+
+        let json_str = export_full_backup_json(&src).unwrap();
+        let dst = FaroDb::open_in_memory().unwrap();
+        import_full_backup_json(&dst, &json_str, BackupRestoreMode::Replace).unwrap();
+
+        let (pts, mins, failed_at, outcome): (Option<i64>, Option<i64>, Option<i64>, Option<String>) = dst.conn().query_row(
+            "SELECT reward_points, estimated_minutes, failed_at, completion_outcome FROM tasks WHERE id = ?1",
+            params![task.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).unwrap();
+        assert_eq!(pts, Some(55));
+        assert_eq!(mins, Some(90));
+        assert_eq!(failed_at, Some(now));
+        assert_eq!(outcome.as_deref(), Some("failed"));
+
+        let (occ_failed, occ_outcome): (Option<i64>, Option<String>) = dst.conn().query_row(
+            "SELECT failed_at, completion_outcome FROM task_occurrences WHERE task_id = ?1 AND occurrence_key = '2027-01-02'",
+            params![task.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(occ_failed, Some(now));
+        assert_eq!(occ_outcome.as_deref(), Some("failed"));
+
+        let bd_count: i64 = dst.conn().query_row("SELECT COUNT(*) FROM brain_dump_queue WHERE id = 'bd-1'", [], |r| r.get(0)).unwrap();
+        let ap_count: i64 = dst.conn().query_row("SELECT COUNT(*) FROM ai_proposals WHERE id = 'ap-1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(bd_count, 1);
+        assert_eq!(ap_count, 1);
     }
 }
